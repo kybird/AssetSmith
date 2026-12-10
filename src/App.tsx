@@ -82,6 +82,7 @@ function App() {
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [negative, setNegative] = useState(DEFAULT_NEGATIVE);
   const [seed, setSeed] = useState("");
+  const [reference, setReference] = useState(""); // 로컬 파일 경로 (선택 — T3 img2img)
   const [genBusy, setGenBusy] = useState(false);
   const [genMessage, setGenMessage] = useState<string | null>(null);
   const [result, setResult] = useState<GenResult | null>(null);
@@ -161,6 +162,7 @@ function App() {
       height: dims.height,
     };
     if (seed.trim() !== "") params.seed = Number(seed); // omitted = random
+    if (reference.trim() !== "") params.reference_image = reference.trim(); // T3 → img2img
     setGenBusy(true);
     setGenMessage("생성 중… (첫 회는 모델 로드로 수십 초)");
     setResult(null);
@@ -285,6 +287,15 @@ function App() {
               {genBusy ? "생성 중…" : "생성"}
             </button>
           </div>
+          <label className="field">
+            <span>레퍼런스 이미지 경로 (선택 — T3에서 img2img로 반영)</span>
+            <input
+              value={reference}
+              onChange={(e) => setReference(e.currentTarget.value)}
+              placeholder="D:\path\to\reference.png"
+              disabled={!reachable || genBusy}
+            />
+          </label>
         </form>
         {genMessage && <p className="message">{genMessage}</p>}
         {progress && <ProgressBar p={progress} />}

@@ -43,6 +43,9 @@ pub struct GenResult {
     pub image_data_url: String,
     pub filename: String,
     pub seed: u64,
+    /// Effective parameters used for this generation — the anchor record
+    /// T4/T5 and the M2 manifest need for reproducibility.
+    pub params: serde_json::Value,
 }
 
 pub struct ComfyManager {
@@ -197,11 +200,14 @@ impl ComfyManager {
     /// progress events to the frontend while it runs. Returns the finished
     /// PNG as a data URL. Missing/un-substitutable parameters are rejected
     /// by the renderer before anything is submitted.
+    /// `reference_path` (a local file) is uploaded to ComfyUI input first —
+    /// T3's reference variant consumes it via LoadImage.
     pub async fn generate(
         &self,
         template: TemplateKind,
-        params: Map<String, serde_json::Value>,
+        mut params: Map<String, serde_json::Value>,
         app: AppHandle,
+        reference_path: Option<String>,
     ) -> Result<GenResult, String> {
         // A fresh session id per generation: POST /prompt's `client_id` and
         // the WS subscription's `clientId` must be the same value or the
@@ -214,7 +220,7 @@ impl ComfyManager {
             client_id.clone(),
         ));
         let result = self
-            .generate_inner(template, params, &client_id)
+            .generate_inner(template, &mut params, &client_id, reference_path)
             .await;
         // /history polling decided the outcome; the stream is best-effort.
         ws.abort();
@@ -224,8 +230,9 @@ impl ComfyManager {
     async fn generate_inner(
         &self,
         template: TemplateKind,
-        params: Map<String, serde_json::Value>,
+        params: &mut Map<String, serde_json::Value>,
         client_id: &str,
+        reference_path: Option<String>,
     ) -> Result<GenResult, String> {
         let ckpt = params
             .get("ckpt_name")
@@ -250,10 +257,17 @@ impl ComfyManager {
                 return Err(format!("LoRA not found: {}", lora_dir.join(lora).display()));
             }
         }
+        // Reference img2img: upload the local file and swap the path for the
+        // name ComfyUI assigned — LoadImage's `image` input must match the
+        // upload response exactly (name + subfolder prefix).
+        if let Some(path) = reference_path {
+            let name = self.upload_reference(&path).await?;
+            params.insert("reference_image".into(), serde_json::json!(name));
+        }
 
         // Render fails closed: any unresolved placeholder or unknown param
         // errors out here, before the HTTP call below.
-        let workflow = template.render(&params)?;
+        let workflow = template.render(params)?;
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -338,6 +352,7 @@ impl ComfyManager {
                 image_data_url: format!("data:image/png;base64,{b64}"),
                 filename,
                 seed,
+                params: serde_json::Value::Object(params.clone()),
             });
         }
     }
@@ -350,6 +365,73 @@ pub fn random_seed() -> u64 {
         .unwrap()
         .as_nanos() as u64
         % 4_294_967_295
+}
+
+/// ComfyUI LoadImage's `image` input expects "subfolder/name" when the
+/// upload landed in a subfolder; an empty subfolder means the bare name.
+pub fn loadimage_name(name: &str, subfolder: &str) -> String {
+    if subfolder.is_empty() {
+        name.to_string()
+    } else {
+        format!("{subfolder}/{name}")
+    }
+}
+
+impl ComfyManager {
+    /// Upload a local reference image to ComfyUI's input dir and return the
+    /// exact value LoadImage's `image` input expects. Extension is preserved —
+    /// ComfyUI decodes by content, but the name must stay consistent.
+    pub async fn upload_reference(&self, path: &str) -> Result<String, String> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("reference file unreadable: {path}: {e}"))?;
+        let raw_ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png");
+        let mut ext: String = raw_ext
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(6)
+            .collect();
+        ext = ext.to_lowercase();
+        if ext.is_empty() {
+            ext = "png".to_string();
+        }
+        let name = format!("assetsmith-ref-{}.{}", uuid::Uuid::new_v4(), ext);
+
+        let form = reqwest::multipart::Form::new()
+            .text("overwrite", "true")
+            .text("type", "input")
+            .part(
+                "image",
+                reqwest::multipart::Part::bytes(bytes).file_name(name.clone()),
+            );
+        let resp = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("client build failed: {e}"))?
+            .post(format!("{}/upload/image", self.base_url()))
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| format!("POST /upload/image failed: {e} — ComfyUI running?"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("POST /upload/image HTTP {status} — {body}"));
+        }
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("bad /upload/image response: {e}"))?;
+        let name = body
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("upload response missing name: {body}"))?
+            .to_string();
+        let subfolder = body.get("subfolder").and_then(|v| v.as_str()).unwrap_or("");
+        Ok(loadimage_name(&name, subfolder))
+    }
 }
 
 pub fn list_gpus() -> Result<Vec<GpuInfo>, String> {
@@ -374,4 +456,27 @@ pub fn list_gpus() -> Result<Vec<GpuInfo>, String> {
         });
     }
     Ok(gpus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loadimage_name_composes_subfolder_prefix() {
+        assert_eq!(loadimage_name("a.png", ""), "a.png");
+        assert_eq!(loadimage_name("a.png", "assetsmith"), "assetsmith/a.png");
+    }
+
+    #[test]
+    fn reference_path_missing_file_fails_fast() {
+        // Synchronous part of the contract: unreadable reference must never
+        // reach the upload stage as a silent empty payload.
+        let mgr = ComfyManager::default();
+        let err = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(mgr.upload_reference(r"Z:\definitely\missing.png"))
+            .unwrap_err();
+        assert!(err.contains("reference file unreadable"), "{err}");
+    }
 }

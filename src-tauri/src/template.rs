@@ -19,22 +19,36 @@ use std::collections::BTreeSet;
 
 pub const T1_JSON: &str = include_str!("../templates/t1_icon.json");
 pub const T3_JSON: &str = include_str!("../templates/t3_master_still.json");
+pub const T3_REF_JSON: &str = include_str!("../templates/t3_master_still_ref.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateKind {
-    /// T1 — 아이콘 단건 (SDXL, 정사각 1장)
+    /// T1 — 아이콘 단건 (SDXL+pixel-art-xl, 정사각 1장)
     T1Icon,
-    /// T3 — 캐릭터 마스터 스틸 (SDXL, 세로 1장, 승인 단계용 원본)
+    /// T3 — 캐릭터 마스터 스틸, 텍스트 전용 (SDXL, 세로 1장, 승인 단계용 원본)
     T3MasterStill,
+    /// T3 변주 — 레퍼런스 img2img (LoadImage→VAEEncode→KSampler, denoise<1).
+    /// `t3_master_still`에 reference_image가 공급되면 커맨드 계층이 자동 라우팅.
+    T3MasterStillRef,
 }
 
 impl TemplateKind {
-    pub const ALL: [TemplateKind; 2] = [TemplateKind::T1Icon, TemplateKind::T3MasterStill];
+    pub const ALL: [TemplateKind; 3] = [
+        TemplateKind::T1Icon,
+        TemplateKind::T3MasterStill,
+        TemplateKind::T3MasterStillRef,
+    ];
+
+    /// UI 갤러리에 노출할 템플릿만 — 변주는 레퍼런스 입력 유무로 자동 선택된다.
+    pub fn user_facing() -> [TemplateKind; 2] {
+        [TemplateKind::T1Icon, TemplateKind::T3MasterStill]
+    }
 
     pub fn id(self) -> &'static str {
         match self {
             TemplateKind::T1Icon => "t1_icon",
             TemplateKind::T3MasterStill => "t3_master_still",
+            TemplateKind::T3MasterStillRef => "t3_master_still_ref",
         }
     }
 
@@ -42,6 +56,7 @@ impl TemplateKind {
         match self {
             TemplateKind::T1Icon => "T1 · 아이콘 (단건)",
             TemplateKind::T3MasterStill => "T3 · 캐릭터 마스터 스틸",
+            TemplateKind::T3MasterStillRef => "T3 · 캐릭터 마스터 스틸 (레퍼런스)",
         }
     }
 
@@ -49,6 +64,7 @@ impl TemplateKind {
         match self {
             TemplateKind::T1Icon => T1_JSON,
             TemplateKind::T3MasterStill => T3_JSON,
+            TemplateKind::T3MasterStillRef => T3_REF_JSON,
         }
     }
 
@@ -71,7 +87,7 @@ pub struct TemplateInfo {
 
 /// Introspection for the UI (template gallery / parameter forms).
 pub fn templates_list() -> Result<Vec<TemplateInfo>, String> {
-    TemplateKind::ALL
+    TemplateKind::user_facing()
         .iter()
         .map(|k| {
             Ok(TemplateInfo {
@@ -262,6 +278,72 @@ mod tests {
         assert!(!wf.to_string().contains("{{"));
     }
 
+    /// T3 ref variant: NO width/height — img2img latent size comes from the
+    /// reference image itself (VAEEncode), the engine must not be handed
+    /// dimensions it cannot substitute anywhere.
+    fn t3_ref_params(prompt: &str) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("prompt".into(), json!(prompt));
+        m.insert("negative".into(), json!("blurry, low quality, text"));
+        m.insert("seed".into(), json!(42u64));
+        m.insert("ckpt_name".into(), json!("sd_xl_base_1.0.safetensors"));
+        m.insert("reference_image".into(), json!("assetsmith-ref-abc.png"));
+        m.insert("denoise".into(), json!(0.55));
+        m
+    }
+
+    #[test]
+    fn t3_ref_renders_img2img_chain() {
+        let wf = TemplateKind::T3MasterStillRef
+            .render(&t3_ref_params("hero master still"))
+            .expect("t3 ref must render");
+        assert_eq!(wf["11"]["class_type"], json!("LoadImage"));
+        assert_eq!(wf["11"]["inputs"]["image"], json!("assetsmith-ref-abc.png"));
+        assert_eq!(wf["12"]["class_type"], json!("VAEEncode"));
+        assert_eq!(wf["12"]["inputs"]["pixels"], json!(["11", 0]));
+        assert_eq!(wf["12"]["inputs"]["vae"], json!(["4", 2]));
+        assert_eq!(wf["3"]["inputs"]["latent_image"], json!(["12", 0]), "KSampler eats encoded reference latent");
+        assert_eq!(wf["3"]["inputs"]["denoise"], json!(0.55), "denoise stays a number");
+        assert_eq!(wf["9"]["inputs"]["filename_prefix"], json!("assetsmith/t3-master"));
+        assert!(!wf.to_string().contains("{{"));
+    }
+
+    #[test]
+    fn t3_ref_rejects_missing_reference_and_denoise() {
+        let mut p = t3_ref_params("hero master still");
+        p.remove("reference_image");
+        let err = TemplateKind::T3MasterStillRef.render(&p).unwrap_err();
+        assert!(err.contains("reference_image"), "ref variant without reference must fail: {err}");
+
+        let mut p = t3_ref_params("hero master still");
+        p.remove("denoise");
+        let err = TemplateKind::T3MasterStillRef.render(&p).unwrap_err();
+        assert!(err.contains("denoise"), "ref variant needs denoise: {err}");
+    }
+
+    #[test]
+    fn t3_ref_rejects_dimensions_it_cannot_use() {
+        // The frontend always sends width/height; the img2img variant gets
+        // its size from the reference, so the routing layer must strip them
+        // before the strict engine sees dead parameters.
+        let mut p = t3_ref_params("hero master still");
+        p.insert("width".into(), json!(832u32));
+        p.insert("height".into(), json!(1216u32));
+        let err = TemplateKind::T3MasterStillRef.render(&p).unwrap_err();
+        assert!(
+            err.contains("width") || err.contains("height"),
+            "dead dimensions must be rejected: {err}"
+        );
+    }
+
+    #[test]
+    fn t3_ref_variant_rejects_lora_params() {
+        let mut p = t3_ref_params("hero master still");
+        p.insert("lora_name".into(), json!("pixel-art-xl.safetensors"));
+        let err = TemplateKind::T3MasterStillRef.render(&p).unwrap_err();
+        assert!(err.contains("lora_name"), "ref variant is LoRA-less: {err}");
+    }
+
     #[test]
     fn t3_rejects_lora_params_it_does_not_reference() {
         // The strict engine must keep poison defaults out of LoRA-less
@@ -348,13 +430,30 @@ mod tests {
             vec!["ckpt_name", "height", "negative", "prompt", "seed", "width"],
             "T3 stays LoRA-less"
         );
+        let t3_ref = required_params(T3_REF_JSON).unwrap();
+        assert_eq!(
+            t3_ref,
+            vec!["ckpt_name", "denoise", "negative", "prompt", "reference_image", "seed"],
+            "T3 ref swaps LoRA+dims for reference+denoise (img2img size = reference size)"
+        );
         assert!(t1.iter().any(|p| !t3.contains(p)), "surfaces diverged as designed");
     }
 
     #[test]
     fn from_id_rejects_unknown() {
         assert!(TemplateKind::from_id("t1_icon").is_some());
+        assert!(TemplateKind::from_id("t3_master_still_ref").is_some());
         assert!(TemplateKind::from_id("nope").is_none());
+    }
+
+    #[test]
+    fn user_facing_hides_internal_variant() {
+        let ids: Vec<&str> = TemplateKind::user_facing().iter().map(|k| k.id()).collect();
+        assert_eq!(ids, vec!["t1_icon", "t3_master_still"]);
+        assert!(
+            !ids.contains(&"t3_master_still_ref"),
+            "variant must be auto-routed, not user-pickable"
+        );
     }
 
     // AC#2 live acceptance — ignored by default; requires ComfyUI serving on
@@ -363,14 +462,51 @@ mod tests {
     #[ignore = "requires a running ComfyUI on 127.0.0.1:8188"]
     async fn live_prompt_accepts_t1_and_t3_without_node_errors() {
         let client = reqwest::Client::new();
+
+        // Reference for the img2img variant: upload one of ComfyUI's own
+        // outputs under a FIXED name so repeated runs overwrite instead of
+        // accumulating garbage in the input dir.
+        let ref_path =
+            r"D:\Project\ComfyUI\ComfyUI-Easy-Install\ComfyUI\output\assetsmith\t1-icon_00001_.png";
+        let ref_bytes = std::fs::read(ref_path).expect("reference png exists on disk");
+        let upload = reqwest::multipart::Form::new()
+            .text("overwrite", "true")
+            .text("type", "input")
+            .part(
+                "image",
+                reqwest::multipart::Part::bytes(ref_bytes)
+                    .file_name("assetsmith-ref-live.png".to_string()),
+            );
+        let up: Value = client
+            .post("http://127.0.0.1:8188/upload/image")
+            .multipart(upload)
+            .send()
+            .await
+            .expect("upload endpoint reachable")
+            .json()
+            .await
+            .expect("upload returns json");
+        assert_eq!(up["type"], json!("input"), "upload must land in input");
+        let ref_name = crate::comfy::loadimage_name(
+            up["name"].as_str().expect("upload name"),
+            up["subfolder"].as_str().unwrap_or(""),
+        );
+        println!("[upload] reference registered as {ref_name:?}");
+
         for (kind, w, h) in [
             (TemplateKind::T1Icon, 1024u32, 1024u32),
             (TemplateKind::T3MasterStill, 832, 1216),
+            (TemplateKind::T3MasterStillRef, 0, 0), // img2img: size = reference
         ] {
             let prompt = format!("{} smoke test asset", kind.id());
             let params = match kind {
                 TemplateKind::T1Icon => t1_params(&prompt, w, h),
                 TemplateKind::T3MasterStill => full_params(&prompt, w, h),
+                TemplateKind::T3MasterStillRef => {
+                    let mut p = t3_ref_params(&prompt);
+                    p.insert("reference_image".into(), json!(ref_name));
+                    p
+                }
             };
             let wf = kind.render(&params).expect("render must succeed");
             let resp = client

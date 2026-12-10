@@ -75,6 +75,25 @@ async fn comfy_generate(
         Some(serde_json::Value::Object(m)) => m,
         Some(_) => return Err("params must be a JSON object".to_string()),
     };
+    // `reference_image` is a local file path consumed Rust-side (uploaded to
+    // ComfyUI input, then swapped for the assigned name) — never a template
+    // placeholder, so take it out before the strict engine sees the map.
+    let reference_path: Option<String> = match map.remove("reference_image") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s),
+        Some(serde_json::Value::String(_)) => None, // blank = no reference
+        Some(_) => return Err("reference_image must be a file path string".to_string()),
+    };
+    // T3 routes to its img2img variant when a reference is supplied. That
+    // variant takes its latent size from the reference image, so the
+    // always-sent width/height would be dead parameters — strip them.
+    let kind = if kind == TemplateKind::T3MasterStill && reference_path.is_some() {
+        map.remove("width");
+        map.remove("height");
+        TemplateKind::T3MasterStillRef
+    } else {
+        kind
+    };
     let required = template::required_params(kind.json())
         .map_err(|e| format!("template introspection failed: {e}"))?;
     ensure_param(&mut map, &required, "seed", || serde_json::json!(comfy::random_seed()));
@@ -86,7 +105,10 @@ async fn comfy_generate(
     });
     ensure_param(&mut map, &required, "lora_strength_model", || serde_json::json!(0.8));
     ensure_param(&mut map, &required, "lora_strength_clip", || serde_json::json!(1.0));
-    state.generate(kind, map, app).await
+    // img2img keeps part of the reference: denoise below 1.0 (orchestrator
+    // default 0.55). Text-only T3 has no denoise placeholder — skipped.
+    ensure_param(&mut map, &required, "denoise", || serde_json::json!(0.55));
+    state.generate(kind, map, app, reference_path).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
