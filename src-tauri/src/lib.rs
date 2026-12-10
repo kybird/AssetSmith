@@ -1,5 +1,6 @@
 mod comfy;
 mod matte;
+mod pixel;
 mod progress;
 mod template;
 
@@ -20,6 +21,27 @@ fn matte_remove_background(png_base64: String) -> Result<matte::MatteReport, Str
         .decode(png_base64.as_bytes())
         .map_err(|e| format!("invalid base64: {e}"))?;
     matte::remove_background_report(&bytes)
+}
+
+/// M2 post-processing pipeline, pass 2: HD 알파 PNG → 스냅된 픽셀 프레임(논리
+/// 크기) + 격자/팔레트 증거. `preset`은 16/32 논리 규격 (초과 시 kcentroid 축소).
+#[tauri::command]
+fn pixel_snap_frame(
+    png_base64: String,
+    max_pitch: Option<i64>,
+    detail_bias: Option<bool>,
+    preset: Option<u32>,
+) -> Result<pixel::PixelSnapReport, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png_base64.as_bytes())
+        .map_err(|e| format!("invalid base64: {e}"))?;
+    pixel::pixel_snap_report(
+        &bytes,
+        max_pitch.unwrap_or(48),
+        detail_bias.unwrap_or(true),
+        preset,
+    )
 }
 
 #[tauri::command]
@@ -142,6 +164,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             templates_list,
             matte_remove_background,
+            pixel_snap_frame,
             comfy_status,
             comfy_start,
             comfy_stop,
