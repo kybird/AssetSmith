@@ -4,7 +4,9 @@
 // Default target is the existing Easy-Install edition on this machine;
 // the path becomes a persisted setting in a later milestone.
 
+use crate::template::TemplateKind;
 use serde::Serialize;
+use serde_json::Map;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -15,6 +17,7 @@ const DEFAULT_PORT: u16 = 8188;
 const STARTUP_TIMEOUT_SECS: u64 = 120;
 const POLL_INTERVAL_MS: u64 = 2_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const DEFAULT_CHECKPOINT: &str = "sd_xl_base_1.0.safetensors";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GpuInfo {
@@ -187,43 +190,33 @@ impl ComfyManager {
 }
 
 impl ComfyManager {
-    /// Queue one SDXL text-to-image job and return the finished PNG as a data URL.
-    /// Minimal fixed workflow (M0 smoke test); the template engine arrives in M1.
+    /// Render a workflow template with `params` and queue it; return the
+    /// finished PNG as a data URL. Missing/un-substitutable parameters are
+    /// rejected by the renderer before anything is submitted (card AC#3).
     pub async fn generate(
         &self,
-        prompt: &str,
-        negative: &str,
-        seed: Option<u64>,
-        width: u32,
-        height: u32,
+        template: TemplateKind,
+        params: Map<String, serde_json::Value>,
     ) -> Result<GenResult, String> {
+        let ckpt = params
+            .get("ckpt_name")
+            .and_then(|v| v.as_str())
+            .ok_or("missing required parameter `ckpt_name`")?;
+        let seed = params
+            .get("seed")
+            .and_then(|v| v.as_u64())
+            .ok_or("missing required parameter `seed`")?;
         let ckpt_dir = self.root.join("ComfyUI").join("models").join("checkpoints");
-        let ckpt = "sd_xl_base_1.0.safetensors";
         if !ckpt_dir.join(ckpt).is_file() {
             return Err(format!(
                 "checkpoint not found: {} — still downloading?",
                 ckpt_dir.join(ckpt).display()
             ));
         }
-        let seed = seed.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64
-                % 4_294_967_295
-        });
 
-        let workflow = serde_json::json!({
-            "3": {"class_type": "KSampler", "inputs": {"seed": seed, "steps": 20, "cfg": 7.0,
-                  "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
-                  "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]}},
-            "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
-            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}},
-            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
-            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["4", 1]}},
-            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
-            "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "assetsmith/m0-test", "images": ["8", 0]}}
-        });
+        // Render fails closed: any unresolved placeholder or unknown param
+        // errors out here, before the HTTP call below.
+        let workflow = template.render(&params)?;
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -236,8 +229,11 @@ impl ComfyManager {
             .send()
             .await
             .map_err(|e| format!("POST /prompt failed: {e} — ComfyUI running?"))?;
-        if !resp.status().is_success() {
-            return Err(format!("POST /prompt HTTP {}", resp.status()));
+        let status = resp.status();
+        if !status.is_success() {
+            // ComfyUI returns 400 with node_errors for invalid graphs — keep it.
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("POST /prompt HTTP {status} — {body}"));
         }
         let prompt_id = resp
             .json::<serde_json::Value>()
@@ -272,8 +268,16 @@ impl ComfyManager {
             if entry.pointer("/status/status_str").and_then(|v| v.as_str()) == Some("error") {
                 return Err(format!("generation error: {entry}"));
             }
+            // First image across all output nodes — node ids are template
+            // details, not something the polling layer should know.
             let img = entry
-                .pointer("/outputs/9/images/0")
+                .get("outputs")
+                .and_then(|o| o.as_object())
+                .and_then(|outputs| {
+                    outputs.values().find_map(|out| {
+                        out.get("images")?.as_array()?.first().cloned()
+                    })
+                })
                 .ok_or("job completed but no image in outputs")?;
             let filename = img
                 .get("filename")
@@ -300,6 +304,15 @@ impl ComfyManager {
             });
         }
     }
+}
+
+/// Nanotime-derived fallback seed used when the caller leaves it blank.
+pub fn random_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+        % 4_294_967_295
 }
 
 pub fn list_gpus() -> Result<Vec<GpuInfo>, String> {

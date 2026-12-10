@@ -26,6 +26,15 @@ type RuntimeInfo = {
 
 type GenResult = { image_data_url: string; filename: string; seed: number };
 
+type TemplateInfo = { id: string; label: string; required_params: string[] };
+
+// Sensible per-template dimensions; the engine only requires width/height
+// to be supplied, so the UI owns the defaults until a settings screen exists.
+const TEMPLATE_DIMS: Record<string, { width: number; height: number }> = {
+  t1_icon: { width: 1024, height: 1024 },
+  t3_master_still: { width: 832, height: 1216 },
+};
+
 const DEFAULT_PROMPT =
   "a cozy fantasy inn exterior, pixel art style, crisp details, vibrant colors";
 const DEFAULT_NEGATIVE = "blurry, low quality, watermark, text";
@@ -34,6 +43,8 @@ function App() {
   const [status, setStatus] = useState<ComfyStatus | null>(null);
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [templateId, setTemplateId] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -61,6 +72,12 @@ function App() {
   useEffect(() => {
     invoke<GpuInfo[]>("comfy_gpus").then(setGpus).catch(() => setGpus([]));
     invoke<RuntimeInfo>("comfy_runtime_info").then(setRuntime).catch(() => setRuntime(null));
+    invoke<TemplateInfo[]>("templates_list")
+      .then((list) => {
+        setTemplates(list);
+        if (list.length > 0) setTemplateId((cur) => cur || list[0].id);
+      })
+      .catch(() => setTemplates([]));
   }, []);
 
   async function onStart() {
@@ -92,14 +109,21 @@ function App() {
 
   async function onGenerate(e: React.FormEvent) {
     e.preventDefault();
+    const dims = TEMPLATE_DIMS[templateId] ?? { width: 1024, height: 1024 };
+    const params: Record<string, unknown> = {
+      prompt,
+      negative,
+      width: dims.width,
+      height: dims.height,
+    };
+    if (seed.trim() !== "") params.seed = Number(seed); // omitted = random
     setGenBusy(true);
     setGenMessage("생성 중… (첫 회는 모델 로드로 수십 초)");
     setResult(null);
     try {
       const r = await invoke<GenResult>("comfy_generate", {
-        prompt,
-        negative,
-        seed: seed.trim() === "" ? null : Number(seed),
+        template: templateId,
+        params,
       });
       setResult(r);
       setGenMessage(null);
@@ -170,6 +194,21 @@ function App() {
       <section className="card">
         <div className="card-title">테스트 생성 (SDXL)</div>
         <form onSubmit={onGenerate} className="gen-form">
+          <label className="field">
+            <span>템플릿</span>
+            <select
+              value={templateId}
+              onChange={(e) => setTemplateId(e.currentTarget.value)}
+              disabled={!reachable || genBusy || templates.length === 0}
+            >
+              {templates.length === 0 && <option value="">템플릿 없음</option>}
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="field">
             <span>프롬프트</span>
             <textarea

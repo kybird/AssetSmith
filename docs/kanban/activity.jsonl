@@ -40,3 +40,4 @@
 {"ts":"2026-12-10T13:12:00.951Z","action":"created","title":"4walk 품질 한계 확인"}
 {"ts":"2026-12-10T13:12:01.212Z","action":"created","title":"회귀 테스트 스위트"}
 {"ts":"2026-12-10T13:12:01.477Z","action":"created","title":"실전 투입"}
+{"ts":"2026-12-10T13:40:43.477Z","action":"claimed","title":"워크플로 템플릿 엔진","actor":"worker"}
