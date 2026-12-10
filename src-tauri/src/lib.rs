@@ -1,4 +1,5 @@
 mod comfy;
+mod matte;
 mod progress;
 mod template;
 
@@ -8,6 +9,17 @@ use template::TemplateKind;
 #[tauri::command]
 fn templates_list() -> Result<Vec<template::TemplateInfo>, String> {
     template::templates_list()
+}
+
+/// M2 post-processing pipeline, pass 1: HD generation PNG bytes → chroma
+/// matte → alpha PNG + evidence stats. Review·게이트가 소비할 형태.
+#[tauri::command]
+fn matte_remove_background(png_base64: String) -> Result<matte::MatteReport, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png_base64.as_bytes())
+        .map_err(|e| format!("invalid base64: {e}"))?;
+    matte::remove_background_report(&bytes)
 }
 
 #[tauri::command]
@@ -129,6 +141,7 @@ pub fn run() {
         .manage(ComfyManager::default())
         .invoke_handler(tauri::generate_handler![
             templates_list,
+            matte_remove_background,
             comfy_status,
             comfy_start,
             comfy_stop,
