@@ -1,9 +1,11 @@
 ---
 title: 1px 아웃라인
-status: todo
+status: doing
 ordinal: 11000
 created: 2026-12-10
 milestone: M2 후처리·게이트·Unity 출력
+claimed_by: worker
+claimed_at: 2026-12-11T01:22+09:00
 ---
 
 ## Goal

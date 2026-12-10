@@ -31,6 +31,7 @@ fn pixel_snap_frame(
     max_pitch: Option<i64>,
     detail_bias: Option<bool>,
     preset: Option<u32>,
+    outline: Option<bool>,
 ) -> Result<pixel::PixelSnapReport, String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -41,6 +42,7 @@ fn pixel_snap_frame(
         max_pitch.unwrap_or(48),
         detail_bias.unwrap_or(true),
         preset,
+        outline.unwrap_or(true), // 인접색 1px 아웃라인 — 제품 기본 ON (계획 §3.2)
     )
 }
 

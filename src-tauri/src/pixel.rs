@@ -109,6 +109,13 @@ const LUMA_G: i64 = 587;
 const LUMA_B: i64 = 114;
 /// 공유 팔레트 상한 — 자동 팔레트 규격 최대 32색 (AC#2).
 pub const PALETTE_MAX: usize = 32;
+/// 아웃라인 강도 — 0.62 (다운스케일에서 얇은 원본 외곽선이 패치워크로 살아남는
+/// 문제를 결정적으로 어둡게: sprite-gen enforce_outline 기본값과 동일).
+pub const OUTLINE_STRENGTH: i64 = 62; // percent
+/// flat black 금지 하한 (계획 §3.2): 아웃라인 목표 루마는 인접 평균 루마 ×
+/// (1−strength) 이나 이 값(루마 스케일 1000의 3%) 미만으로 내려가면 클램프 —
+/// (0,0,0) 아웃라인은 실루엣을 지우는 것이 아니라 지워버리는 것.
+const OUTLINE_LUMA_FLOOR: i64 = 3000;
 /// register_row_frames 슬랙: dx ∈ [−8, 8], dy ∈ [−3, 3] (보행 흔들림 관측 진폭).
 const REGISTER_SLACK_X: i64 = 8;
 const REGISTER_SLACK_Y: i64 = 3;
@@ -850,10 +857,11 @@ fn dist2(a: &[u8; 3], b: Rgb) -> i64 {
 
 // --- ⑦ row frame registration -------------------------------------------------------
 
-/// 프레임 간 정합: 안정 부위(상체 65% — int 절단)의 알파 겹침을 최대화하는
-/// 정수 시프트(dx∈[−8,8], dy∈[−3,3])를 프레임마다 찾아 공통 캔버스에 앉히고
-/// union bbox 로 크롭. frame 0 은 시프트 0 (기준). strict > — 동점은
-/// (dy 오름, dx 오름) 첫 조합 유지 = 최소 이동.
+/// 프레임 간 정합: 안정 부위(상체 65% — int 절단)의 알파 격자 최대화.
+/// [틀리기 쉬운 곳 정정] 동점 처리: strict > 이므로 첫 발견 조합이 유지된다 —
+/// 루프 순서(dy 오름 → dx 오름)상 동점은 **음극 조합(dy 가장 작음, 그 다음 dx
+/// 가장 작음)**이 이긴다. "최소 이동"이 아니라 "음극 우선"이 정확한 표현이다
+/// (동작 불변, 주석만 정정 — 리뷰어 관찰 ②).
 /// (걷기시트 행 파이프라인(M3)과 본 카드 테스트가 사용 — 단일 프레임 스냅
 /// 경로는 미사용.)
 #[allow(dead_code)]
@@ -938,7 +946,7 @@ pub fn register_row_frames(frames: Vec<(usize, usize, Vec<u8>)>) -> Vec<(usize, 
     }
     // union bbox crop — 슬랙 여백이 셀보다 커져 배치 시 발이 잘리는 것 방지
     let mut union = vec![0u8; canvas_w * canvas_h * 4];
-    for (w, _h, rgba) in &registered {
+    for (_w, _h, rgba) in &registered {
         alpha_over(&mut union, rgba);
     }
     let (bw, bh, bx, by) = bbox_any(&union, canvas_w, canvas_h);
@@ -1027,6 +1035,114 @@ fn alpha_over(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+// --- 1px outline (팔레트 락 이후 최종 단계 — 순서 계약) ------------------------------
+
+/// 균일 1px 실루엣 아웃라인 — 인접색 기반 (계획 §3.2 flat black 금지).
+///
+/// sprite-gen `enforce_outline`(extract.py 2631, strength 0.62, 자기 색
+/// int(r*keep) 절단)의 포팅이되, 우리 계획의 **인접색 규정이 우선**: 아웃라인
+/// 픽셀의 목표 루마를 "인접 불투명 이웃의 평균 루마 × (1−strength)"로 정하고
+/// (하한 OUTLINE_LUMA_FLOOR 클램프 — flat black 금지), 자기 픽셀의 RGB 방향은
+/// 유지한 채 그 루마로 절단 스케일한다. 결과: 아웃라인은 (0,0,0)이 아니라
+/// "옆 재료의 어두운 변형"이며 색조는 자기 픽셀을 따른다. factor는 1.0 캡 —
+/// 아웃라인은 어둡게만 한다(밝히면 외곽선이 아니라 하이라이트).
+///
+/// 경계 집합(불투명 + 4-이웃에 투명)을 패스 전에 확정하고 RGB만 바꾼다 —
+/// alpha는 그대로라 경계 집합이 스캔 중 변하지 않고, 수정도 경계 픽셀 한 줄만
+/// (1px 두께 = 정의상 보장). 반환: 어두워진 경계 픽셀 수.
+pub fn enforce_outline_adjacent(rgba: &mut [u8], w: usize, h: usize) -> usize {
+    let n = w * h;
+    // 클로저가 rgba를 영구 불변 대여하면 이후 가변 쓰기와 충돌한다 — 슬라이스를
+    // 파라미터로 받는 헬퍼로 대여를 호출 단위로 끝낸다.
+    fn opaque_at(slice: &[u8], i: usize) -> bool {
+        slice[i * 4 + 3] >= OPAQUE_ALPHA
+    }
+    fn luma_at(slice: &[u8], i: usize) -> i64 {
+        slice[i * 4] as i64 * LUMA_R
+            + slice[i * 4 + 1] as i64 * LUMA_G
+            + slice[i * 4 + 2] as i64 * LUMA_B
+    }
+    // **사전 스냅샷 2단계** (판정과 처치가 같은 막대 — matte 카드의 원칙과 동일):
+    // 인접 평균 루마를 원본 데이터에서 한 번에 계산하고, 어둡게 하는 처치도 같은
+    // 스냅샷 값을 읽는다. 이렇게 하지 않으면 경계 순회 순서(이미 어두워진 이웃을
+    // 다시 읽음)가 결과를 바꾼다 — 결정론(카드 노트) 위반.
+    let pre = rgba.to_vec();
+    let mut boundary: Vec<usize> = Vec::new();
+    for i in 0..n {
+        if !opaque_at(&pre, i) {
+            continue;
+        }
+        let x = i % w;
+        let y = i / w;
+        let mut neighbors: Vec<usize> = Vec::new();
+        if x > 0 {
+            neighbors.push(i - 1);
+        }
+        if x + 1 < w {
+            neighbors.push(i + 1);
+        }
+        if y > 0 {
+            neighbors.push(i - w);
+        }
+        if y + 1 < h {
+            neighbors.push(i + w);
+        }
+        // 프레임 가장자리 = 접촉으로 본다 (참조: 범위 밖은 비불투명 취급)
+        let edge_contact = neighbors.len() < 4
+            || neighbors.iter().any(|&ni| !opaque_at(&pre, ni));
+        if edge_contact {
+            boundary.push(i);
+        }
+    }
+    let keep_num = 100 - OUTLINE_STRENGTH; // 38 = 1 − 0.62
+    let mut changed = 0usize;
+    for &i in &boundary {
+        let x = i % w;
+        let y = i / w;
+        let mut neighbors: Vec<usize> = Vec::new();
+        if x > 0 {
+            neighbors.push(i - 1);
+        }
+        if x + 1 < w {
+            neighbors.push(i + 1);
+        }
+        if y > 0 {
+            neighbors.push(i - w);
+        }
+        if y + 1 < h {
+            neighbors.push(i + w);
+        }
+        // 인접 불투명 이웃의 평균 루마 — 이웃이 하나도 없으면(고립 픽셀) 자기 루마.
+        // 전부 **사전 스냅샷**에서 읽는다 (순서 무관·결정론).
+        let (mut sum, mut cnt) = (0i64, 0i64);
+        for &ni in &neighbors {
+            if opaque_at(&pre, ni) {
+                sum += luma_at(&pre, ni);
+                cnt += 1;
+            }
+        }
+        let adjacent_mean = if cnt > 0 { sum / cnt } else { luma_at(&pre, i) };
+        // 목표 루마 = 인접 평균 × (1−strength), flat black 금지 하한 클램프
+        let target = std::cmp::max(adjacent_mean * keep_num / 100, OUTLINE_LUMA_FLOOR);
+        let self_luma = luma_at(&pre, i);
+        if self_luma == 0 {
+            continue;
+        }
+        // 자기 RGB 방향 유지 + 절단 스케일 — 1.0 캡으로 어둡게만
+        let factor = f64::min(target as f64 / self_luma as f64, 1.0);
+        if factor >= 1.0 {
+            continue;
+        }
+        // int() 절단 (계약: 반올림 아님 — 포팅 혼용표; 양수 전제라 trunc=floor).
+        // 원본은 스냅샷 `pre`에서 읽고 `rgba`에 쓴다 — 순서 무관.
+        for c in 0..3 {
+            rgba[i * 4 + c] = (pre[i * 4 + c] as f64 * factor) as u8;
+        }
+        changed += 1;
+    }
+    changed
+}
+
 // --- pipeline entry -----------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
@@ -1043,6 +1159,8 @@ pub struct PixelSnapStats {
     pub palette_remapped_px: usize,
     /// 컷 수 (x절단-1)×(y절단-1).
     pub cells: usize,
+    /// 1px 아웃라인이 어둡게 만든 경계 픽셀 수 (outline=false면 0).
+    pub outlined_px: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1060,6 +1178,7 @@ pub fn pixel_snap_report(
     max_pitch: i64,
     detail_bias: bool,
     preset: Option<u32>,
+    outline: bool,
 ) -> Result<PixelSnapReport, String> {
     use base64::Engine;
     let img = image::load_from_memory(png_bytes).map_err(|e| format!("decode failed: {e}"))?;
@@ -1079,6 +1198,7 @@ pub fn pixel_snap_report(
         palette_size: 0,
         palette_remapped_px: 0,
         cells: 0,
+        outlined_px: 0,
     };
 
     let mut frame: Vec<u8>;
@@ -1136,6 +1256,13 @@ pub fn pixel_snap_report(
 
     // ⑥ binarize (α<128 투명, 나머지 255)
     frame = binarize_alpha(&frame);
+
+    // ⑦ 1px 아웃라인 — 팔레트 락 이후 최종 단계 (순서 계약): 아웃라인 색은
+    // 팔레트 재매핑을 거치지 않는 유도색이며, 잠긴 팔레트(≤32)는 이 패스가
+    // 바꾸지 않는다. 통계는 MatteReport가 아니라 본 리포트의 haze 등으로 보고.
+    if outline {
+        stats.outlined_px = enforce_outline_adjacent(&mut frame, stats.snapped_width, stats.snapped_height);
+    }
 
     let img = image::RgbaImage::from_raw(
         stats.snapped_width as u32,
@@ -1373,7 +1500,7 @@ mod tests {
         use base64::Engine;
         let (data, w, h) = pitch_fixture(8);
         let png = encode_for_test(&data, w, h);
-        let report = pixel_snap_report(&png, 48, true, None).expect("pipeline must succeed");
+        let report = pixel_snap_report(&png, 48, true, None, false).expect("pipeline must succeed");
         assert_eq!(report.stats.pitch, 8);
         assert_eq!(report.stats.snapped_width, 10);
         assert_eq!(report.stats.snapped_height, 10);
@@ -1398,6 +1525,176 @@ mod tests {
         assert!(colors.len() <= 2, "flat fixture must snap to ≤2 colours: {colors:?}");
     }
 
+    // --- 1px outline (인접색 기반 — flat black 금지) -------------------------
+
+    const OUTLINE_LUMA_FLOOR_TEST: i64 = 3000;
+
+    /// 균일 색 12×12 주체(210,90,60) + 투명 배경 → 팔레트 락 → binarize 상태에서
+    /// 아웃라인만 적용: 경계 링 전체(44px)가 정확히 (79,34,22)로 절단 스케일된다.
+    /// self_luma 122460 × 0.38 = 46534, 채널별 trunc(210×0.38)=79, trunc(90×0.38)=34,
+    /// trunc(60×0.38)=22 — 인접(자기 재료) 루마 유도 + int 절단 계약의 픽셀 단정.
+    #[test]
+    fn outline_adjacent_not_flat_black() {
+        let (w, h) = (24usize, 24usize);
+        let mut data = solid(w, h, [0, 0, 0, 0]);
+        for y in 6..18 {
+            for x in 6..18 {
+                put(&mut data, w, x, y, [210, 90, 60, 255]);
+            }
+        }
+        let palette = build_shared_palette(&[data.clone()], PALETTE_MAX);
+        let (locked, _) = apply_palette(&data, &palette);
+        let mut frame = binarize_alpha(&locked);
+        let changed = enforce_outline_adjacent(&mut frame, w, h);
+        // 12×12 주체의 1px 경계 링 = 44px, 전부 어두워진다 (factor 0.38 < 1)
+        assert_eq!(changed, 44, "outline must darken exactly the boundary ring");
+        let expected: [u8; 4] = [79, 34, 22, 255];
+        for y in 6..18 {
+            for x in 6..18 {
+                let p = get(&frame, w, x, y);
+                let boundary = x == 6 || x == 17 || y == 6 || y == 17;
+                if boundary {
+                    assert_eq!(p, expected, "outline pixel ({x},{y}) must be the exact adjacent-derived dark variant");
+                    assert_ne!([p[0], p[1], p[2]], [0, 0, 0], "flat black is forbidden");
+                    let luma = p[0] as i64 * 299 + p[1] as i64 * 587 + p[2] as i64 * 114;
+                    assert!(luma >= OUTLINE_LUMA_FLOOR_TEST, "outline luma must clear the floor: {luma}");
+                } else {
+                    assert_eq!(p, [210, 90, 60, 255], "interior must stay byte-identical");
+                }
+            }
+        }
+        // 1px 두께: 경계 바로 안쪽 한 줄은 원본, 두 칸 안쪽도 원본 — 링만 변경
+        assert_eq!(get(&frame, w, 7, 7), [210, 90, 60, 255]);
+    }
+
+    #[test]
+    fn outline_touches_only_the_frame_edge_ring_when_fully_opaque() {
+        // 참조 규칙: 범위 밖은 비불투명 취급 — 완전 불투명 이미지에서 실루엣
+        // 접촉은 프레임 가장자리 링(12×4−4=44px)뿐이고, 내부는 실루엣이 아니라
+        // 건드리지 않는다 (투명 인접이 전제인 실루엣 아웃라인의 정의).
+        let (w, h) = (12usize, 12usize);
+        let mut data = solid(w, h, [230, 230, 230, 255]);
+        let changed = enforce_outline_adjacent(&mut data, w, h);
+        assert_eq!(changed, 4 * w - 4, "only the frame-edge ring is boundary");
+        for y in 0..h {
+            for x in 0..w {
+                let p = get(&data, w, x, y);
+                assert_ne!([p[0], p[1], p[2]], [0, 0, 0], "flat black forbidden at {x},{y}");
+                let on_ring = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+                let luma = p[0] as i64 * 299 + p[1] as i64 * 587 + p[2] as i64 * 114;
+                if on_ring {
+                    assert!(luma < 230000, "ring must darken: {p:?}");
+                } else {
+                    assert_eq!(p, [230, 230, 230, 255], "interior untouched");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outline_after_palette_keeps_palette_spec() {
+        // 순서 계약 고정: 팔레트 락 → binarize → 아웃라인. 잠긴 팔레트(≤32)는
+        // 아웃라인이 바꾸지 않고, 비경계 픽셀은 여전히 팔레트 색이며, 경계 픽셀은
+        // 팔레트색의 채널별 절단 축소 변형(유도색 — 팔레트 밖이지만 추적 가능).
+        let (w, h) = (24usize, 24usize);
+        let mut data = solid(w, h, [0, 0, 0, 0]);
+        for y in 6..18 {
+            for x in 6..12 {
+                put(&mut data, w, x, y, [210, 90, 60, 255]); // warm palette colour
+            }
+        }
+        for y in 6..18 {
+            for x in 12..18 {
+                put(&mut data, w, x, y, [60, 90, 210, 255]); // cool palette colour
+            }
+        }
+        let palette = build_shared_palette(&[data.clone()], PALETTE_MAX);
+        assert!(palette.len() <= 32);
+        let (locked, _) = apply_palette(&data, &palette);
+        let mut frame = binarize_alpha(&locked);
+        enforce_outline_adjacent(&mut frame, w, h);
+        // 팔레트 규격 유지: 아웃라인 패스는 **잠긴 팔레트(≤32)를 만지지 않는다** —
+        // 경계 픽셀은 잠긴 팔레트색의 채널별 절단 축소 '유도색'이며, 유도색은
+        // 팔레트 항목으로 편입되지 않는다(부모 추적 가능이 계약). 아래 경계/내부
+        // 단정이 이 계약을 픽셀 단위로 고정한다.
+        // 비경계(깊이 ≥2) 픽셀: 여전히 잠긴 팔레트 색
+        for y in 8..16 {
+            for x in 8..10 {
+                let p = get(&frame, w, x, y);
+                assert!(
+                    palette.iter().any(|c| *c == [p[0], p[1], p[2]]),
+                    "interior must stay a locked palette colour: {p:?}"
+                );
+            }
+        }
+        // 경계 픽셀: 채널별로 잠긴 팔레트색 이하(절단 축소) + flat black 금지
+        for x in 6..18 {
+            let p = get(&frame, w, x, 6);
+            let parent: [u8; 3] = if x < 12 { [210, 90, 60] } else { [60, 90, 210] };
+            assert_ne!([p[0], p[1], p[2]], [0, 0, 0], "flat black forbidden");
+            for c in 0..3 {
+                assert!(
+                    p[c] <= parent[c],
+                    "outline channel {c} must be a truncated dark variant of the palette colour: {p:?} vs {parent:?}"
+                );
+            }
+            let luma = p[0] as i64 * 299 + p[1] as i64 * 587 + p[2] as i64 * 114;
+            assert!(luma >= OUTLINE_LUMA_FLOOR_TEST);
+        }
+    }
+
+    /// E2E: pixel_snap_report(outline=true) — 완전 불투명 8px 격자 스냅(10×10)
+    /// 에서 아웃라인은 프레임 가장자리 링(36px)에만 적용되고(참조: 범위 밖 접촉),
+    /// 링은 절단 축소(≤87 루마 레벨)·flat black 0·내부 보존이 단정된다.
+    /// (실제 파이프라인 입력은 알파 매팅된 PNG라 실루엣 접촉이 대부분 — 이
+    /// 픽스처는 참조의 프레임 가장자리 접촉 규칙을 고정한다.)
+    #[test]
+    fn outline_e2e_pipeline() {
+        use base64::Engine;
+        let (data, w, h) = pitch_fixture(8);
+        let png = encode_for_test(&data, w, h);
+        let report = pixel_snap_report(&png, 48, true, None, true).expect("pipeline must succeed");
+        // 10×10 스냅 프레임의 가장자리 링 = 36px 중, 인접 평균 루마가 자기 루마
+        // 미만인(어두운 링 픽셀에 밝은 이웃이 붙은) 픽셀은 factor ≥ 1.0 → 스킵이
+        // 정답이다(참조 판정 "not spill"과 동일 논리). 단정: 밝은 링 픽셀은 전부
+        // 절단 축소(≤87 레벨), flat black 0, 비링 내부는 원본 유지.
+        assert!(report.stats.outlined_px > 0, "outline must fire on ring light pixels");
+        let out = image::load_from_memory(
+            &base64::engine::general_purpose::STANDARD
+                .decode(&report.png_base64)
+                .unwrap(),
+        )
+        .unwrap()
+        .to_rgba8()
+        .into_raw();
+        let sw = report.stats.snapped_width;
+        let sh = report.stats.snapped_height;
+        let mut darkened = 0usize;
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = (y * sw + x) * 4;
+                let p: [u8; 4] = out[i..i + 4].try_into().unwrap();
+                assert_ne!([p[0], p[1], p[2]], [0, 0, 0], "flat black forbidden at {x},{y}");
+                let on_ring = x == 0 || y == 0 || x == sw - 1 || y == sh - 1;
+                // 논리 픽셀 (x,y) == 소스 블록 (x,y): 체커보드 색은 (x+y)%2
+                let block_light = (x + y) % 2 == 1;
+                if on_ring && block_light {
+                    let luma = p[0] as i64 * 299 + p[1] as i64 * 587 + p[2] as i64 * 114;
+                    assert!(
+                        luma < 230 * 1000 && luma >= OUTLINE_LUMA_FLOOR,
+                        "light ring pixel must darken without going flat black: {p:?}"
+                    );
+                    darkened += 1;
+                } else if !on_ring {
+                    let expected_v = if (x + y) % 2 == 0 { 20u8 } else { 230u8 };
+                    assert_eq!(p[0], expected_v, "non-ring interior must stay untouched at {x},{y}");
+                }
+            }
+        }
+        assert!(darkened > 0, "light ring pixels must have darkened");
+    }
+
+    /// AC#1: 32 프리셋 — 1024 HD 입력이 32px 논리 프레임으로 규격 축소된다.
     /// AC#1: 32 프리셋 — 1024 HD 입력이 32px 논리 프레임으로 규격 축소된다.
     #[test]
     fn preset_32_conforms_large_input() {
@@ -1405,13 +1702,13 @@ mod tests {
         let (data, w, h) = pitch_fixture(32);
         assert_eq!(detect_pixel_pitch(&data, w, h, 48), 32);
         let png = encode_for_test(&data, w, h);
-        let report = pixel_snap_report(&png, 48, true, Some(32)).expect("pipeline must succeed");
+        let report = pixel_snap_report(&png, 48, true, Some(32), false).expect("pipeline must succeed");
         // 320px 소스 ÷ 32px 블록 = 10×10 논리 픽셀 — 프리셋 32 이내 통과
         assert!(report.stats.snapped_width <= 32 && report.stats.snapped_height <= 32);
         assert_eq!(report.stats.snapped_width, 10);
         assert!(!report.stats.conformed);
         // AC#1 축소 경로: 프리셋 8은 10×10을 8 이내로 kcentroid 규격 축소한다.
-        let report8 = pixel_snap_report(&png, 48, true, Some(8)).expect("conform must succeed");
+        let report8 = pixel_snap_report(&png, 48, true, Some(8), false).expect("conform must succeed");
         assert!(report8.stats.conformed);
         assert!(report8.stats.snapped_width <= 8 && report8.stats.snapped_height <= 8);
     }
