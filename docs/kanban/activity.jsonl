@@ -8,3 +8,10 @@
 {"ts":"2026-12-10T13:03:01.701Z","action":"done","title":"SDXL 체크포인트 확보"}
 {"ts":"2026-12-10T13:03:01.924Z","action":"done","title":"M0 완료조건 실증"}
 {"ts":"2026-12-10T13:03:01.936Z","action":"milestone-done","title":"M0 인프라","detail":"멤버 4장 전원 종결 — 작업 완결·판정 별도(verdict)"}
+{"ts":"2026-12-10T13:07:30.868Z","action":"created","title":"M1 생성 파이프라인"}
+{"ts":"2026-12-10T13:07:31.112Z","action":"created","title":"워크플로 템플릿 엔진"}
+{"ts":"2026-12-10T13:07:31.306Z","action":"created","title":"진행률 WebSocket"}
+{"ts":"2026-12-10T13:07:31.531Z","action":"created","title":"T1 아이콘 템플릿"}
+{"ts":"2026-12-10T13:07:31.745Z","action":"created","title":"T3 마스터 스틸 템플릿"}
+{"ts":"2026-12-10T13:07:31.963Z","action":"created","title":"klein 4B 확보와 16GB 실측"}
+{"ts":"2026-12-10T13:07:32.207Z","action":"created","title":"생성 재시도 정책"}
