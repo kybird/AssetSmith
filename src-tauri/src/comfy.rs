@@ -20,6 +20,7 @@ const STARTUP_TIMEOUT_SECS: u64 = 120;
 const POLL_INTERVAL_MS: u64 = 2_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const DEFAULT_CHECKPOINT: &str = "sd_xl_base_1.0.safetensors";
+pub const DEFAULT_LORA: &str = "pixel-art-xl.safetensors";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GpuInfo {
@@ -240,6 +241,14 @@ impl ComfyManager {
                 "checkpoint not found: {} — still downloading?",
                 ckpt_dir.join(ckpt).display()
             ));
+        }
+        // Templates may chain LoraLoader — fail before submission when the
+        // LoRA file is absent (same fail-early contract as the checkpoint).
+        if let Some(lora) = params.get("lora_name").and_then(|v| v.as_str()) {
+            let lora_dir = self.root.join("ComfyUI").join("models").join("loras");
+            if !lora_dir.join(lora).is_file() {
+                return Err(format!("LoRA not found: {}", lora_dir.join(lora).display()));
+            }
         }
 
         // Render fails closed: any unresolved placeholder or unknown param

@@ -35,13 +35,20 @@ fn comfy_runtime_info(state: tauri::State<'_, ComfyManager>) -> serde_json::Valu
     state.runtime_info()
 }
 
-/// Fill caller-blank parameters with app defaults. A JSON null counts as
-/// blank (the UI sends null for "random seed"), so normalize it too.
+/// Fill caller-blank parameters with app defaults — but only keys the
+/// template actually requires. The engine rejects params a template never
+/// references, so blind injection would poison templates without them
+/// (e.g. LoRA defaults into a LoRA-less template). A JSON null counts as
+/// blank (the UI sends null for "random seed").
 fn ensure_param(
     params: &mut serde_json::Map<String, serde_json::Value>,
+    required: &[String],
     key: &str,
     make: fn() -> serde_json::Value,
 ) {
+    if !required.iter().any(|r| r == key) {
+        return;
+    }
     let blank = params.get(key).map(|v| v.is_null()).unwrap_or(true);
     if blank {
         params.insert(key.to_string(), make());
@@ -68,8 +75,17 @@ async fn comfy_generate(
         Some(serde_json::Value::Object(m)) => m,
         Some(_) => return Err("params must be a JSON object".to_string()),
     };
-    ensure_param(&mut map, "seed", || serde_json::json!(comfy::random_seed()));
-    ensure_param(&mut map, "ckpt_name", || serde_json::json!(comfy::DEFAULT_CHECKPOINT));
+    let required = template::required_params(kind.json())
+        .map_err(|e| format!("template introspection failed: {e}"))?;
+    ensure_param(&mut map, &required, "seed", || serde_json::json!(comfy::random_seed()));
+    ensure_param(&mut map, &required, "ckpt_name", || {
+        serde_json::json!(comfy::DEFAULT_CHECKPOINT)
+    });
+    ensure_param(&mut map, &required, "lora_name", || {
+        serde_json::json!(comfy::DEFAULT_LORA)
+    });
+    ensure_param(&mut map, &required, "lora_strength_model", || serde_json::json!(0.8));
+    ensure_param(&mut map, &required, "lora_strength_clip", || serde_json::json!(1.0));
     state.generate(kind, map, app).await
 }
 

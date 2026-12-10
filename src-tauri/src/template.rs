@@ -222,14 +222,34 @@ mod tests {
         m
     }
 
+    /// T1 additionally requires the LoRA chain parameters.
+    fn t1_params(prompt: &str, w: u32, h: u32) -> Map<String, Value> {
+        let mut m = full_params(prompt, w, h);
+        m.insert("lora_name".into(), json!("pixel-art-xl.safetensors"));
+        m.insert("lora_strength_model".into(), json!(0.8));
+        m.insert("lora_strength_clip".into(), json!(1.0));
+        m
+    }
+
     #[test]
     fn t1_renders_typed_values() {
-        let wf = TemplateKind::T1Icon.render(&full_params("iron key icon, pixel art", 1024, 1024))
+        let wf = TemplateKind::T1Icon
+            .render(&t1_params("iron key icon, pixel art", 1024, 1024))
             .expect("t1 must render");
         assert_eq!(wf["3"]["inputs"]["seed"], json!(42u64), "seed stays a number");
         assert_eq!(wf["5"]["inputs"]["width"], json!(1024u32));
         assert_eq!(wf["4"]["inputs"]["ckpt_name"], json!("sd_xl_base_1.0.safetensors"));
         assert_eq!(wf["9"]["inputs"]["filename_prefix"], json!("assetsmith/t1-icon"));
+        // LoraLoader chain: model/clip flow through node 10.
+        assert_eq!(wf["10"]["class_type"], json!("LoraLoader"));
+        assert_eq!(wf["10"]["inputs"]["lora_name"], json!("pixel-art-xl.safetensors"));
+        assert_eq!(wf["10"]["inputs"]["strength_model"], json!(0.8), "strength stays a number");
+        assert_eq!(wf["10"]["inputs"]["model"], json!(["4", 0]));
+        assert_eq!(wf["3"]["inputs"]["model"], json!(["10", 0]), "KSampler consumes LoRA model");
+        assert_eq!(wf["6"]["inputs"]["clip"], json!(["10", 1]), "positive uses LoRA clip");
+        assert_eq!(wf["7"]["inputs"]["clip"], json!(["10", 1]), "negative uses LoRA clip");
+        assert_eq!(wf["8"]["inputs"]["vae"], json!(["4", 2]), "VAE stays on checkpoint");
+        assert!(wf["6"]["inputs"]["text"].as_str().unwrap().contains("pixelartstyle"));
         assert!(!wf.to_string().contains("{{"), "no placeholder may remain");
     }
 
@@ -243,8 +263,18 @@ mod tests {
     }
 
     #[test]
+    fn t3_rejects_lora_params_it_does_not_reference() {
+        // The strict engine must keep poison defaults out of LoRA-less
+        // templates — this is why lib.rs injects defaults per required_params.
+        let mut p = full_params("hero", 832, 1216);
+        p.insert("lora_name".into(), json!("pixel-art-xl.safetensors"));
+        let err = TemplateKind::T3MasterStill.render(&p).unwrap_err();
+        assert!(err.contains("lora_name"), "unused param must be named: {err}");
+    }
+
+    #[test]
     fn missing_param_rejected_before_submission() {
-        let mut p = full_params("icon", 1024, 1024);
+        let mut p = t1_params("icon", 1024, 1024);
         p.remove("seed");
         let err = TemplateKind::T1Icon.render(&p).unwrap_err();
         assert!(err.contains("seed"), "error must name the missing param: {err}");
@@ -252,7 +282,7 @@ mod tests {
 
     #[test]
     fn null_param_rejected() {
-        let mut p = full_params("icon", 1024, 1024);
+        let mut p = t1_params("icon", 1024, 1024);
         p.insert("seed".into(), Value::Null);
         let err = TemplateKind::T1Icon.render(&p).unwrap_err();
         assert!(err.contains("seed"), "null counts as missing: {err}");
@@ -260,7 +290,7 @@ mod tests {
 
     #[test]
     fn unknown_param_rejected() {
-        let mut p = full_params("icon", 1024, 1024);
+        let mut p = t1_params("icon", 1024, 1024);
         p.insert("seedd".into(), json!(1)); // typo — template never references it
         let err = TemplateKind::T1Icon.render(&p).unwrap_err();
         assert!(err.contains("seedd"), "typo param must be named: {err}");
@@ -299,10 +329,26 @@ mod tests {
         let t1 = required_params(T1_JSON).unwrap();
         assert_eq!(
             t1,
-            vec!["ckpt_name", "height", "negative", "prompt", "seed", "width"]
+            vec![
+                "ckpt_name",
+                "height",
+                "lora_name",
+                "lora_strength_clip",
+                "lora_strength_model",
+                "negative",
+                "prompt",
+                "seed",
+                "width"
+            ],
+            "T1 must expose the LoRA chain in introspection"
         );
         let t3 = required_params(T3_JSON).unwrap();
-        assert_eq!(t1, t3, "both templates share the same parameter surface");
+        assert_eq!(
+            t3,
+            vec!["ckpt_name", "height", "negative", "prompt", "seed", "width"],
+            "T3 stays LoRA-less"
+        );
+        assert!(t1.iter().any(|p| !t3.contains(p)), "surfaces diverged as designed");
     }
 
     #[test]
@@ -321,9 +367,12 @@ mod tests {
             (TemplateKind::T1Icon, 1024u32, 1024u32),
             (TemplateKind::T3MasterStill, 832, 1216),
         ] {
-            let wf = kind
-                .render(&full_params(&format!("{} smoke test asset", kind.id()), w, h))
-                .expect("render must succeed");
+            let prompt = format!("{} smoke test asset", kind.id());
+            let params = match kind {
+                TemplateKind::T1Icon => t1_params(&prompt, w, h),
+                TemplateKind::T3MasterStill => full_params(&prompt, w, h),
+            };
+            let wf = kind.render(&params).expect("render must succeed");
             let resp = client
                 .post("http://127.0.0.1:8188/prompt")
                 .json(&serde_json::json!({

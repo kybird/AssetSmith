@@ -67,9 +67,8 @@ const TEMPLATE_DIMS: Record<string, { width: number; height: number }> = {
   t3_master_still: { width: 832, height: 1216 },
 };
 
-const DEFAULT_PROMPT =
-  "a cozy fantasy inn exterior, pixel art style, crisp details, vibrant colors";
-const DEFAULT_NEGATIVE = "blurry, low quality, watermark, text";
+const DEFAULT_PROMPT = "a red potion bottle, game item icon, crisp pixel art";
+const DEFAULT_NEGATIVE = "blurry, low quality";
 
 function App() {
   const [status, setStatus] = useState<ComfyStatus | null>(null);

@@ -233,6 +233,9 @@ mod tests {
         m.insert("width".into(), serde_json::json!(1024u32));
         m.insert("height".into(), serde_json::json!(1024u32));
         m.insert("ckpt_name".into(), serde_json::json!("sd_xl_base_1.0.safetensors"));
+        m.insert("lora_name".into(), serde_json::json!("pixel-art-xl.safetensors"));
+        m.insert("lora_strength_model".into(), serde_json::json!(0.8));
+        m.insert("lora_strength_clip".into(), serde_json::json!(1.0));
         let wf = crate::template::TemplateKind::T1Icon
             .render(&m)
             .expect("render must succeed");
