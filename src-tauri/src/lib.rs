@@ -61,19 +61,25 @@ async fn comfy_generate(
     app: tauri::AppHandle,
     template: String,
     params: Option<serde_json::Value>,
-) -> Result<comfy::GenResult, String> {
+) -> Result<comfy::GenResult, comfy::GenerationError> {
     let kind = TemplateKind::from_id(&template).ok_or_else(|| {
         let known = TemplateKind::ALL
             .iter()
             .map(|k| k.id())
             .collect::<Vec<_>>()
             .join(", ");
-        format!("unknown template `{template}` (known: {known})")
+        comfy::GenerationError::rejected(format!(
+            "unknown template `{template}` (known: {known})"
+        ))
     })?;
     let mut map = match params {
         None | Some(serde_json::Value::Null) => serde_json::Map::new(),
         Some(serde_json::Value::Object(m)) => m,
-        Some(_) => return Err("params must be a JSON object".to_string()),
+        Some(_) => {
+            return Err(comfy::GenerationError::rejected(
+                "params must be a JSON object",
+            ))
+        }
     };
     // `reference_image` is a local file path consumed Rust-side (uploaded to
     // ComfyUI input, then swapped for the assigned name) — never a template
@@ -82,7 +88,11 @@ async fn comfy_generate(
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s),
         Some(serde_json::Value::String(_)) => None, // blank = no reference
-        Some(_) => return Err("reference_image must be a file path string".to_string()),
+        Some(_) => {
+            return Err(comfy::GenerationError::rejected(
+                "reference_image must be a file path string",
+            ))
+        }
     };
     // T3 routes to its img2img variant when a reference is supplied. That
     // variant takes its latent size from the reference image, so the
@@ -94,8 +104,9 @@ async fn comfy_generate(
     } else {
         kind
     };
-    let required = template::required_params(kind.json())
-        .map_err(|e| format!("template introspection failed: {e}"))?;
+    let required = template::required_params(kind.json()).map_err(|e| {
+        comfy::GenerationError::rejected(format!("template introspection failed: {e}"))
+    })?;
     ensure_param(&mut map, &required, "seed", || serde_json::json!(comfy::random_seed()));
     ensure_param(&mut map, &required, "ckpt_name", || {
         serde_json::json!(comfy::DEFAULT_CHECKPOINT)

@@ -27,6 +27,15 @@ type RuntimeInfo = {
 
 type GenResult = { image_data_url: string; filename: string; seed: number };
 
+type GenError = {
+  status: "held" | "failed";
+  kind: string; // retryable_exhausted | pre_submission_rejected
+  attempts: number;
+  last_error: string;
+  seeds: number[];
+  message: string;
+};
+
 type TemplateInfo = { id: string; label: string; required_params: string[] };
 
 type ComfyProgress = {
@@ -175,7 +184,14 @@ function App() {
       setResult(r);
       setGenMessage(null);
     } catch (err) {
-      setGenMessage(`생성 실패: ${err}`);
+      // Rust가 구조화한 GenerationError(status: held|failed) — 무음 폴밑 금지.
+      const e = err as Partial<GenError> | string;
+      if (typeof e === "object" && e !== null && "message" in e) {
+        const label = e.status === "held" ? "보류" : "실패";
+        setGenMessage(`[${label}] ${e.attempts}회 시도 — ${e.message}`);
+      } else {
+        setGenMessage(`생성 실패: ${err}`);
+      }
     } finally {
       setGenBusy(false);
     }

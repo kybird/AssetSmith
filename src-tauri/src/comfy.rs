@@ -48,6 +48,139 @@ pub struct GenResult {
     pub params: serde_json::Value,
 }
 
+/// Maximum 2 retries after the initial attempt (plan §3.2 — 3 attempts total,
+/// then the generation is parked as `held`). sprite-gen's max-passes 3 is a
+/// reference value only; the plan's max 2 wins here (card note).
+pub const MAX_RETRIES: u32 = 2;
+
+/// Internal failure taxonomy — the retry/non-retry bifurcation as a type.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // prompt_id is serialized evidence, never read Rust-side
+pub(crate) enum GenFail {
+    /// Pre-submission rejection (template render, missing checkpoint/LoRA,
+    /// unreadable reference, graph rejected 4xx). Deterministic — retrying
+    /// reproduces it, so it holds immediately.
+    Fatal(String),
+    /// Runtime failure (transport, queue, execution error, timeout). A fresh
+    /// seed may succeed — retry.
+    Retryable {
+        message: String,
+        /// Set when a job was already queued; evidence for post-mortem.
+        prompt_id: Option<String>,
+    },
+}
+
+impl GenFail {
+    fn message(&self) -> &str {
+        match self {
+            GenFail::Fatal(m) => m,
+            GenFail::Retryable { message, .. } => message,
+        }
+    }
+}
+
+/// Structured terminal state of a generation that did not produce an image.
+/// `held` = retryable failures exhausted MAX_RETRIES (Review screen will pick
+/// these up in M2; until then the UI shows this object verbatim). `failed` =
+/// rejected before submission. The seed history is the evidence record — a
+/// failed attempt must leave nothing else behind ("실패는 아무것도 남기지
+/// 않는다"), and every retry branch is named through `kind` + this struct.
+#[derive(Debug, Clone, Serialize)]
+pub struct GenerationError {
+    /// "held" (retries exhausted) | "failed" (pre-submission rejection)
+    pub status: String,
+    /// "retryable_exhausted" | "pre_submission_rejected"
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: String,
+    /// One seed per attempt, in order — each retry refreshed it (raw Case 11:
+    /// an identical prompt+seed replays ComfyUI's node cache as instant fake
+    /// success, so failed seeds must never be reused).
+    pub seeds: Vec<u64>,
+    pub message: String,
+}
+
+fn trunc(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
+
+impl GenerationError {
+    /// Pre-submission rejection that never entered the retry loop
+    /// (unknown template id, non-object params, introspection failure).
+    pub fn rejected(message: impl Into<String>) -> Self {
+        let m = message.into();
+        GenerationError {
+            status: "failed".into(),
+            kind: "pre_submission_rejected".into(),
+            attempts: 0,
+            last_error: m.clone(),
+            seeds: Vec::new(),
+            message: format!("제출 전 거부(재시도 불가): {m}"),
+        }
+    }
+}
+
+/// Bounded retry loop (card: 생성 재시도 정책). Attempt 1 runs with
+/// `initial_seed`; every retry refreshes the seed. Fatal failures hold
+/// immediately; retryable failures hold after `max_retries`.
+pub(crate) async fn run_with_retry<F, Fut>(
+    initial_seed: u64,
+    max_retries: u32,
+    mut attempt: F,
+) -> Result<GenResult, GenerationError>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<GenResult, GenFail>>,
+{
+    let mut seeds = vec![initial_seed];
+    let mut retries_done = 0u32;
+    loop {
+        let seed = *seeds.last().expect("seed history is never empty");
+        match attempt(seed).await {
+            Ok(result) => return Ok(result),
+            Err(fail) => {
+                let message = fail.message().to_string();
+                match fail {
+                    GenFail::Fatal(_) => {
+                        return Err(GenerationError {
+                            status: "failed".into(),
+                            kind: "pre_submission_rejected".into(),
+                            attempts: seeds.len() as u32,
+                            last_error: message.clone(),
+                            seeds: seeds.clone(),
+                            message: format!("제출 전 거부(재시도 불가): {message}"),
+                        });
+                    }
+                    GenFail::Retryable { .. } if retries_done >= max_retries => {
+                        return Err(GenerationError {
+                            status: "held".into(),
+                            kind: "retryable_exhausted".into(),
+                            attempts: seeds.len() as u32,
+                            last_error: message.clone(),
+                            seeds: seeds.clone(),
+                            message: format!(
+                                "생성 보류: {max_retries}회 재시도 후에도 실패 — 마지막 오류: {message}"
+                            ),
+                        });
+                    }
+                    GenFail::Retryable { .. } => {
+                        retries_done += 1;
+                        let fresh = random_seed();
+                        eprintln!(
+                            "assetsmith: retry {retries_done}/{max_retries} after failure ({message}) — fresh seed {fresh}"
+                        );
+                        seeds.push(fresh);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub struct ComfyManager {
     root: PathBuf,
     port: u16,
@@ -198,33 +331,50 @@ impl ComfyManager {
 impl ComfyManager {
     /// Render a workflow template with `params`, queue it, and stream WS
     /// progress events to the frontend while it runs. Returns the finished
-    /// PNG as a data URL. Missing/un-substitutable parameters are rejected
-    /// by the renderer before anything is submitted.
+    /// PNG as a data URL, or a structured `GenerationError` (held/failed)
+    /// once the bounded retry policy is exhausted. Missing/un-substitutable
+    /// parameters are rejected by the renderer before anything is submitted.
     /// `reference_path` (a local file) is uploaded to ComfyUI input first —
     /// T3's reference variant consumes it via LoadImage.
     pub async fn generate(
         &self,
         template: TemplateKind,
-        mut params: Map<String, serde_json::Value>,
+        params: Map<String, serde_json::Value>,
         app: AppHandle,
         reference_path: Option<String>,
-    ) -> Result<GenResult, String> {
-        // A fresh session id per generation: POST /prompt's `client_id` and
-        // the WS subscription's `clientId` must be the same value or the
-        // progress events for this job are filtered away server-side.
-        let client_id = format!("assetsmith-{}", uuid::Uuid::new_v4());
-        // Subscribe before the POST so execution_start is not missed.
-        let ws = tokio::spawn(progress::stream_until_done(
-            app,
-            self.port,
-            client_id.clone(),
-        ));
-        let result = self
-            .generate_inner(template, &mut params, &client_id, reference_path)
-            .await;
-        // /history polling decided the outcome; the stream is best-effort.
-        ws.abort();
-        result
+    ) -> Result<GenResult, GenerationError> {
+        let initial_seed = params
+            .get("seed")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(random_seed);
+        run_with_retry(initial_seed, MAX_RETRIES, move |seed| {
+            let mut params = params.clone();
+            params.insert("seed".into(), serde_json::json!(seed));
+            // A fresh session id per attempt: POST /prompt's `client_id` and
+            // the WS subscription's `clientId` must be the same value or the
+            // progress events for this job are filtered away server-side.
+            let client_id = format!("assetsmith-{}", uuid::Uuid::new_v4());
+            // Subscribe before the POST so execution_start is not missed.
+            let ws = tokio::spawn(progress::stream_until_done(
+                app.clone(),
+                self.port,
+                client_id.clone(),
+            ));
+            let reference = reference_path.clone();
+            async move {
+                let result = self
+                    .generate_inner(template, &mut params, &client_id, reference)
+                    .await;
+                // Per-attempt teardown ("실패는 아무것도 남기지 않는다"): the
+                // failed attempt's WS subscription and seed die with it — no
+                // app-side artifact survives into the next attempt that a
+                // later attempt could mistake for success. (ComfyUI-side
+                // output files are server territory, not ours.)
+                ws.abort();
+                result
+            }
+        })
+        .await
     }
 
     async fn generate_inner(
@@ -233,28 +383,31 @@ impl ComfyManager {
         params: &mut Map<String, serde_json::Value>,
         client_id: &str,
         reference_path: Option<String>,
-    ) -> Result<GenResult, String> {
+    ) -> Result<GenResult, GenFail> {
         let ckpt = params
             .get("ckpt_name")
             .and_then(|v| v.as_str())
-            .ok_or("missing required parameter `ckpt_name`")?;
+            .ok_or_else(|| GenFail::Fatal("missing required parameter `ckpt_name`".into()))?;
         let seed = params
             .get("seed")
             .and_then(|v| v.as_u64())
-            .ok_or("missing required parameter `seed`")?;
+            .ok_or_else(|| GenFail::Fatal("missing required parameter `seed`".into()))?;
         let ckpt_dir = self.root.join("ComfyUI").join("models").join("checkpoints");
         if !ckpt_dir.join(ckpt).is_file() {
-            return Err(format!(
+            return Err(GenFail::Fatal(format!(
                 "checkpoint not found: {} — still downloading?",
                 ckpt_dir.join(ckpt).display()
-            ));
+            )));
         }
         // Templates may chain LoraLoader — fail before submission when the
         // LoRA file is absent (same fail-early contract as the checkpoint).
         if let Some(lora) = params.get("lora_name").and_then(|v| v.as_str()) {
             let lora_dir = self.root.join("ComfyUI").join("models").join("loras");
             if !lora_dir.join(lora).is_file() {
-                return Err(format!("LoRA not found: {}", lora_dir.join(lora).display()));
+                return Err(GenFail::Fatal(format!(
+                    "LoRA not found: {}",
+                    lora_dir.join(lora).display()
+                )));
             }
         }
         // Reference img2img: upload the local file and swap the path for the
@@ -266,40 +419,80 @@ impl ComfyManager {
         }
 
         // Render fails closed: any unresolved placeholder or unknown param
-        // errors out here, before the HTTP call below.
-        let workflow = template.render(params)?;
+        // errors out here, before the HTTP call below. Deterministic —
+        // retrying would reproduce it, so it is Fatal.
+        let workflow = template
+            .render(params)
+            .map_err(|e| GenFail::Fatal(e))?;
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|e| format!("client build failed: {e}"))?;
+            .map_err(|e| GenFail::Retryable {
+                message: format!("client build failed: {e}"),
+                prompt_id: None,
+            })?;
 
         let resp = client
             .post(format!("{}/prompt", self.base_url()))
             .json(&serde_json::json!({"prompt": workflow, "client_id": client_id}))
             .send()
             .await
-            .map_err(|e| format!("POST /prompt failed: {e} — ComfyUI running?"))?;
+            .map_err(|e| GenFail::Retryable {
+                message: format!("POST /prompt failed: {e} — ComfyUI running?"),
+                prompt_id: None,
+            })?;
         let status = resp.status();
         if !status.is_success() {
             // ComfyUI returns 400 with node_errors for invalid graphs — keep it.
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("POST /prompt HTTP {status} — {body}"));
+            let detail = trunc(&format!("POST /prompt HTTP {status} — {body}"), 500);
+            // 4xx = the graph itself was rejected (deterministic → Fatal);
+            // 5xx = server-side trouble that may recover (→ retryable).
+            return Err(if (400..500).contains(&status.as_u16()) {
+                GenFail::Fatal(detail)
+            } else {
+                GenFail::Retryable {
+                    message: detail,
+                    prompt_id: None,
+                }
+            });
         }
         let prompt_id = resp
             .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("bad /prompt response: {e}"))?
+            .map_err(|e| GenFail::Retryable {
+                message: format!("bad /prompt response: {e}"),
+                prompt_id: None,
+            })?
             .get("prompt_id")
             .and_then(|v| v.as_str())
-            .ok_or("missing prompt_id")?
+            .ok_or_else(|| GenFail::Retryable {
+                message: "missing prompt_id".into(),
+                prompt_id: None,
+            })?
             .to_string();
 
         // Poll /history until the job reports completed (first SDXL run includes model load).
+        // A dead server produces consecutive transport failures — bail out
+        // early instead of burning the full 600s deadline on a corpse.
         let deadline = std::time::Instant::now() + Duration::from_secs(600);
+        let mut consecutive_fail = 0u32;
+        const MAX_CONSECUTIVE_POLL_FAILURES: u32 = 20; // ~30s at the 1.5s cadence
+        let poll_dead = |message: String, consecutive_fail: u32| -> Option<GenFail> {
+            (consecutive_fail >= MAX_CONSECUTIVE_POLL_FAILURES).then(|| GenFail::Retryable {
+                message: format!(
+                    "history poll: {consecutive_fail} consecutive failures ({message})"
+                ),
+                prompt_id: Some(prompt_id.clone()),
+            })
+        };
         loop {
             if std::time::Instant::now() >= deadline {
-                return Err("generation timed out (600s)".to_string());
+                return Err(GenFail::Retryable {
+                    message: "generation timed out (600s)".into(),
+                    prompt_id: Some(prompt_id.clone()),
+                });
             }
             tokio::time::sleep(Duration::from_millis(1500)).await;
             let hist = match client
@@ -307,17 +500,43 @@ impl ComfyManager {
                 .send()
                 .await
             {
-                Ok(r) if r.status().is_success() => {
-                    r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null)
+                Ok(r) if r.status().is_success() => match r.json::<serde_json::Value>().await {
+                    Ok(v) => {
+                        consecutive_fail = 0;
+                        v
+                    }
+                    Err(e) => {
+                        consecutive_fail += 1;
+                        if let Some(f) = poll_dead(e.to_string(), consecutive_fail) {
+                            return Err(f);
+                        }
+                        continue;
+                    }
+                },
+                Ok(r) => {
+                    consecutive_fail += 1;
+                    if let Some(f) = poll_dead(format!("HTTP {}", r.status()), consecutive_fail) {
+                        return Err(f);
+                    }
+                    continue;
                 }
-                _ => continue,
+                Err(e) => {
+                    consecutive_fail += 1;
+                    if let Some(f) = poll_dead(e.to_string(), consecutive_fail) {
+                        return Err(f);
+                    }
+                    continue;
+                }
             };
             let Some(entry) = hist.get(&prompt_id) else { continue };
             if !entry.pointer("/status/completed").and_then(|v| v.as_bool()).unwrap_or(false) {
                 continue;
             }
             if entry.pointer("/status/status_str").and_then(|v| v.as_str()) == Some("error") {
-                return Err(format!("generation error: {entry}"));
+                return Err(GenFail::Retryable {
+                    message: format!("generation error: {}", trunc(&entry.to_string(), 500)),
+                    prompt_id: Some(prompt_id.clone()),
+                });
             }
             // First image across all output nodes — node ids are template
             // details, not something the polling layer should know.
@@ -329,11 +548,13 @@ impl ComfyManager {
                         out.get("images")?.as_array()?.first().cloned()
                     })
                 })
-                .ok_or("job completed but no image in outputs")?;
+                .ok_or_else(|| {
+                    GenFail::Fatal("job completed but no image in outputs".into())
+                })?;
             let filename = img
                 .get("filename")
                 .and_then(|v| v.as_str())
-                .ok_or("missing filename")?
+                .ok_or_else(|| GenFail::Fatal("missing filename".into()))?
                 .to_string();
             let subfolder = img.get("subfolder").and_then(|v| v.as_str()).unwrap_or("");
             let ftype = img.get("type").and_then(|v| v.as_str()).unwrap_or("output");
@@ -342,10 +563,16 @@ impl ComfyManager {
                 .query(&[("filename", filename.as_str()), ("subfolder", subfolder), ("type", ftype)])
                 .send()
                 .await
-                .map_err(|e| format!("GET /view failed: {e}"))?
+                .map_err(|e| GenFail::Retryable {
+                    message: format!("GET /view failed: {e}"),
+                    prompt_id: Some(prompt_id.clone()),
+                })?
                 .bytes()
                 .await
-                .map_err(|e| format!("read image failed: {e}"))?;
+                .map_err(|e| GenFail::Retryable {
+                    message: format!("read image failed: {e}"),
+                    prompt_id: Some(prompt_id.clone()),
+                })?;
             use base64::Engine;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             return Ok(GenResult {
@@ -381,9 +608,9 @@ impl ComfyManager {
     /// Upload a local reference image to ComfyUI's input dir and return the
     /// exact value LoadImage's `image` input expects. Extension is preserved —
     /// ComfyUI decodes by content, but the name must stay consistent.
-    pub async fn upload_reference(&self, path: &str) -> Result<String, String> {
+    pub async fn upload_reference(&self, path: &str) -> Result<String, GenFail> {
         let bytes = std::fs::read(path)
-            .map_err(|e| format!("reference file unreadable: {path}: {e}"))?;
+            .map_err(|e| GenFail::Fatal(format!("reference file unreadable: {path}: {e}")))?;
         let raw_ext = std::path::Path::new(path)
             .extension()
             .and_then(|e| e.to_str())
@@ -409,25 +636,39 @@ impl ComfyManager {
         let resp = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| format!("client build failed: {e}"))?
+            .map_err(|e| GenFail::Retryable {
+                message: format!("client build failed: {e}"),
+                prompt_id: None,
+            })?
             .post(format!("{}/upload/image", self.base_url()))
             .multipart(form)
             .send()
             .await
-            .map_err(|e| format!("POST /upload/image failed: {e} — ComfyUI running?"))?;
+            .map_err(|e| GenFail::Retryable {
+                message: format!("POST /upload/image failed: {e} — ComfyUI running?"),
+                prompt_id: None,
+            })?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("POST /upload/image HTTP {status} — {body}"));
+            return Err(GenFail::Retryable {
+                message: format!("POST /upload/image HTTP {status} — {}", trunc(&body, 300)),
+                prompt_id: None,
+            });
         }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("bad /upload/image response: {e}"))?;
+        let body: serde_json::Value = resp.json().await.map_err(|e| GenFail::Retryable {
+            message: format!("bad /upload/image response: {e}"),
+            prompt_id: None,
+        })?;
         let name = body
             .get("name")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("upload response missing name: {body}"))?
+            .ok_or_else(|| {
+                GenFail::Retryable {
+                    message: format!("upload response missing name: {}", trunc(&body.to_string(), 300)),
+                    prompt_id: None,
+                }
+            })?
             .to_string();
         let subfolder = body.get("subfolder").and_then(|v| v.as_str()).unwrap_or("");
         Ok(loadimage_name(&name, subfolder))
@@ -461,6 +702,7 @@ pub fn list_gpus() -> Result<Vec<GpuInfo>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn loadimage_name_composes_subfolder_prefix() {
@@ -469,14 +711,226 @@ mod tests {
     }
 
     #[test]
-    fn reference_path_missing_file_fails_fast() {
+    fn reference_path_missing_file_fails_fast_as_fatal() {
         // Synchronous part of the contract: unreadable reference must never
-        // reach the upload stage as a silent empty payload.
+        // reach the upload stage as a silent empty payload — and it is
+        // deterministic, so the retry policy must treat it as Fatal.
         let mgr = ComfyManager::default();
         let err = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(mgr.upload_reference(r"Z:\definitely\missing.png"))
             .unwrap_err();
-        assert!(err.contains("reference file unreadable"), "{err}");
+        match err {
+            GenFail::Fatal(m) => assert!(m.contains("reference file unreadable"), "{m}"),
+            other => panic!("missing file must be Fatal, got {other:?}"),
+        }
+    }
+
+    fn ok_result(seed: u64) -> Result<GenResult, GenFail> {
+        Ok(GenResult {
+            image_data_url: format!("data:image/png;base64,placeholder-{seed}"),
+            filename: "out.png".into(),
+            seed,
+            params: serde_json::Value::Null,
+        })
+    }
+
+    fn retryable(msg: &str) -> Result<GenResult, GenFail> {
+        Err(GenFail::Retryable {
+            message: msg.into(),
+            prompt_id: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn retries_twice_then_succeeds_with_fresh_seeds() {
+        // AC#1: two retryable failures then success — 3 attempts, and the
+        // seed must refresh on every retry (Case 11: same seed replays the
+        // node cache as instant fake success).
+        let script: Arc<Mutex<Vec<Result<GenResult, GenFail>>>> =
+            Arc::new(Mutex::new(vec![retryable("boom1"), retryable("boom2")]));
+        let seeds: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seeds.clone();
+        let result = run_with_retry(100, MAX_RETRIES, move |seed| {
+            let script = script.clone();
+            let seeds = s2.clone();
+            async move {
+                seeds.lock().unwrap().push(seed);
+                let mut q = script.lock().unwrap();
+                match q.pop() {
+                    Some(next) => next,
+                    None => ok_result(seed),
+                }
+            }
+        })
+        .await
+        .expect("third attempt must succeed");
+        let history = seeds.lock().unwrap().clone();
+        assert_eq!(history.len(), 3, "1 initial + 2 retries");
+        assert_ne!(history[0], history[1]);
+        assert_ne!(history[1], history[2]);
+        assert_eq!(result.seed, history[2], "reported seed is the successful one");
+    }
+
+    #[tokio::test]
+    async fn exhausted_retries_yield_held_with_evidence() {
+        let seeds: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seeds.clone();
+        let err = run_with_retry(7, MAX_RETRIES, move |seed| {
+            let seeds = s2.clone();
+            async move {
+                seeds.lock().unwrap().push(seed);
+                retryable("stuck")
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, "held", "exhausted retryables must hold");
+        assert_eq!(err.kind, "retryable_exhausted");
+        assert_eq!(err.attempts, 3, "1 initial + MAX_RETRIES(2)");
+        assert_eq!(err.seeds[0], 7, "initial seed preserved in evidence");
+        assert_eq!(err.seeds.len(), 3);
+        assert_ne!(err.seeds[1], err.seeds[0]);
+        assert_ne!(err.seeds[2], err.seeds[1]);
+        assert!(err.last_error.contains("stuck"), "last error is the evidence");
+        assert!(err.message.contains("보류"));
+    }
+
+    #[tokio::test]
+    async fn fatal_fails_immediately_without_retry() {
+        let calls: Arc<Mutex<u32>> = Arc::new(Mutex::new(0));
+        let c2 = calls.clone();
+        let err = run_with_retry(1, MAX_RETRIES, move |_seed| {
+            let calls = c2.clone();
+            async move {
+                *calls.lock().unwrap() += 1;
+                Err(GenFail::Fatal("bad template".into()))
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, "failed", "fatal must not be retried");
+        assert_eq!(err.kind, "pre_submission_rejected");
+        assert_eq!(err.attempts, 1);
+        assert_eq!(*calls.lock().unwrap(), 1, "attempt closure called exactly once");
+        assert!(err.last_error.contains("bad template"));
+    }
+
+    #[tokio::test]
+    async fn fatal_after_retryable_stops_retrying() {
+        let calls: Arc<Mutex<u32>> = Arc::new(Mutex::new(0));
+        let attempt_no: Arc<Mutex<u32>> = Arc::new(Mutex::new(0));
+        let c2 = calls.clone();
+        let a2 = attempt_no.clone();
+        let err = run_with_retry(5, MAX_RETRIES, move |seed| {
+            let calls = c2.clone();
+            let attempt_no = a2.clone();
+            async move {
+                *calls.lock().unwrap() += 1;
+                let n = *attempt_no.lock().unwrap();
+                *attempt_no.lock().unwrap() += 1;
+                let outcome = if n == 0 {
+                    retryable("transient")
+                } else {
+                    Err(GenFail::Fatal("deterministic now".into()))
+                };
+                match outcome {
+                    Ok(r) => Ok(r),
+                    Err(f) => {
+                        let _ = seed; // seed is refreshed on the retryable path
+                        Err(f)
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, "failed", "fatal ends the loop immediately");
+        assert_eq!(*calls.lock().unwrap(), 2, "no attempts after a fatal");
+        assert_eq!(err.attempts, 2);
+    }
+
+    /// Find the ComfyUI PID listening on `port` and taskkill its tree.
+    fn kill_comfyui_on_port(port: u16) -> Option<u32> {
+        let out = std::process::Command::new("netstat").args(["-ano"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.contains(&format!(":{port}")) && line.contains("LISTENING") {
+                if let Some(pid) = line.split_whitespace().last() {
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/PID", pid, "/T", "/F"])
+                        .output();
+                    return pid.parse().ok();
+                }
+            }
+        }
+        None
+    }
+
+    fn t3_kill_params() -> Map<String, serde_json::Value> {
+        let mut m = Map::new();
+        m.insert("prompt".into(), serde_json::json!("retry kill test master still"));
+        m.insert("negative".into(), serde_json::json!("blurry"));
+        m.insert("seed".into(), serde_json::json!(random_seed()));
+        m.insert("width".into(), serde_json::json!(832u32));
+        m.insert("height".into(), serde_json::json!(1216u32));
+        m.insert("ckpt_name".into(), serde_json::json!(DEFAULT_CHECKPOINT));
+        m
+    }
+
+    // AC#1 live evidence — requires ComfyUI on 127.0.0.1:8188 AND KILLS it
+    // mid-flight; run LAST (other live tests need a live server).
+    // Run: cargo test -- --ignored comfy::tests::live_retry --nocapture
+    #[tokio::test]
+    #[ignore = "requires a running ComfyUI on 127.0.0.1:8188 and kills it mid-flight"]
+    async fn live_retry_holds_when_comfyui_dies_midflight() {
+        let mgr = ComfyManager::default();
+        let params = t3_kill_params();
+
+        // Attempt 1 in the background; the server dies while it runs.
+        let mgr2 = ComfyManager::default();
+        let mut p2 = params.clone();
+        let job = tokio::spawn(async move {
+            mgr2
+                .generate_inner(TemplateKind::T3MasterStill, &mut p2, "assetsmith-kill-test", None)
+                .await
+        });
+        tokio::time::sleep(Duration::from_secs(10)).await; // POST done, job executing
+        let killed = kill_comfyui_on_port(8188);
+        assert!(killed.is_some(), "expected a ComfyUI process listening on 8188");
+        println!("[live-retry] killed ComfyUI pid {killed:?} mid-generation");
+
+        let first = job.await.expect("task join");
+        match &first {
+            Err(GenFail::Retryable { message, .. }) => assert!(
+                message.contains("consecutive failures"),
+                "server death must surface as unreachable, got: {message}"
+            ),
+            other => panic!("expected retryable server-death failure, got {other:?}"),
+        }
+        println!("[live-retry] attempt 1 classified Retryable: {}", first.err().map(|f| f.message().to_string()).unwrap_or_default());
+
+        // The real policy: fresh-seed retries against a still-dead server → held.
+        let mgr = Arc::new(mgr);
+        let initial_seed = params.get("seed").and_then(|v| v.as_u64()).expect("seed");
+        let err = run_with_retry(initial_seed, MAX_RETRIES, move |_seed| {
+            let mgr = mgr.clone();
+            let mut p = params.clone();
+            async move {
+                mgr.generate_inner(TemplateKind::T3MasterStill, &mut p, "assetsmith-kill-test", None)
+                    .await
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, "held", "exhausted retries must hold: {err:?}");
+        assert_eq!(err.attempts, 3, "1 initial + 2 retries");
+        assert_eq!(err.seeds.len(), 3);
+        assert_ne!(err.seeds[0], err.seeds[1]);
+        assert_ne!(err.seeds[1], err.seeds[2]);
+        println!(
+            "[live-retry] held after {} attempts — last_error={}",
+            err.attempts, err.last_error
+        );
     }
 }
