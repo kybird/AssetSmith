@@ -15,3 +15,28 @@
 {"ts":"2026-12-10T13:07:31.745Z","action":"created","title":"T3 마스터 스틸 템플릿"}
 {"ts":"2026-12-10T13:07:31.963Z","action":"created","title":"klein 4B 확보와 16GB 실측"}
 {"ts":"2026-12-10T13:07:32.207Z","action":"created","title":"생성 재시도 정책"}
+{"ts":"2026-12-10T13:11:40.915Z","action":"created","title":"M2 후처리·게이트·Unity 출력"}
+{"ts":"2026-12-10T13:11:41.135Z","action":"created","title":"배경 제거"}
+{"ts":"2026-12-10T13:11:41.336Z","action":"created","title":"픽셀 스냅과 팔레트 락"}
+{"ts":"2026-12-10T13:11:41.548Z","action":"created","title":"1px 아웃라인"}
+{"ts":"2026-12-10T13:11:41.798Z","action":"created","title":"품질 게이트 G1~G7"}
+{"ts":"2026-12-10T13:11:42.036Z","action":"created","title":"Unity 메타·manifest 생성기"}
+{"ts":"2026-12-10T13:11:42.265Z","action":"created","title":"Unity 임포트 실증"}
+{"ts":"2026-12-10T13:11:42.483Z","action":"created","title":"M3 전 템플릿·큐"}
+{"ts":"2026-12-10T13:11:42.720Z","action":"created","title":"T2 아이콘 배치"}
+{"ts":"2026-12-10T13:11:42.950Z","action":"created","title":"T4 4방향 정지"}
+{"ts":"2026-12-10T13:11:43.173Z","action":"created","title":"T5 4방향 걷기시트"}
+{"ts":"2026-12-10T13:11:43.395Z","action":"created","title":"T6 타일·타일셋"}
+{"ts":"2026-12-10T13:11:43.609Z","action":"created","title":"T7 시밀러 텍스처"}
+{"ts":"2026-12-10T13:11:43.864Z","action":"created","title":"T8 절차 VFX"}
+{"ts":"2026-12-10T13:11:44.104Z","action":"created","title":"생성 큐 매니저"}
+{"ts":"2026-12-10T13:11:44.355Z","action":"created","title":"배치 30건 무인 실증"}
+{"ts":"2026-12-10T13:11:59.219Z","action":"created","title":"M4 Kenney·폴리시"}
+{"ts":"2026-12-10T13:11:59.474Z","action":"created","title":"Kenney 인덱서"}
+{"ts":"2026-12-10T13:11:59.791Z","action":"created","title":"Kenney 검색·컨택트시트 UI"}
+{"ts":"2026-12-10T13:12:00.045Z","action":"created","title":"스타일 앵커 주입"}
+{"ts":"2026-12-10T13:12:00.331Z","action":"created","title":"오류 복구 정책"}
+{"ts":"2026-12-10T13:12:00.661Z","action":"created","title":"M5 검증·정리"}
+{"ts":"2026-12-10T13:12:00.951Z","action":"created","title":"4walk 품질 한계 확인"}
+{"ts":"2026-12-10T13:12:01.212Z","action":"created","title":"회귀 테스트 스위트"}
+{"ts":"2026-12-10T13:12:01.477Z","action":"created","title":"실전 투입"}
