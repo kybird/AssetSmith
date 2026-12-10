@@ -21,6 +21,7 @@ sheet.png.meta와 manifest.json을 규격대로 생성한다
 
 ## Notes
 - 2026-12-10T23:00+09:00 — 지시서(sprite-gen 조사 2026-12-10): [할 것] manifest에 ① frame_layout을 상태별 rect 배열(x,y,w,h)로 ② durations_ms 배열 계약(fps 등간격보다 우선) ③ 셀 재사용 허용(동일 프레임 인스턴스는 rect 공유 — 아틀라스 절약) ④ degraded_static_fallback 불리언(폴백 남발 방지 명시 필드). [건드리지 말 것] 런타임은 rect만 소비 — 알파에서 격자 추론 금지 원칙. [틀리기 쉬운 곳] rect와 Unity meta sprite rect의 좌표계(좌하 원점) 차이. 참조: sprite_gen\compose\compose_atlas.py 241-255행
+- 2026-12-10T23:59+09:00 — 보강(2차 조사 D 2026-12-10): durations_ms는 균등 round(1000/fps) 원칙 — **프레임별 지속시간 변화는 프레임 복제가 담당**(복제는 셀 rect 공유라 비용 0, per-frame duration 이중 진실 금지). 셀 재사용 키=(소스인덱스, 변형, 픽셀편집, 위상). plain 변종 파일 부재는 조용한 pixel 폴백 금지 — 에러로 굽기 중단. 참조: compose\compose_atlas.py:84-208
 
 ## Handoff
 
