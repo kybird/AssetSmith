@@ -684,6 +684,7 @@ pub enum GateId {
     G4FrameRegistration,
     G5FrameCount,
     G6Palette,
+    G7Meta,
 }
 
 impl GateId {
@@ -695,6 +696,7 @@ impl GateId {
             GateId::G4FrameRegistration => "G4 프레임 bbox 정합",
             GateId::G5FrameCount => "G5 프레임 수",
             GateId::G6Palette => "G6 팔레트 준수",
+            GateId::G7Meta => "G7 Unity .meta 유효성",
         }
     }
 }
@@ -890,17 +892,75 @@ pub fn g6_palette(frames: &[RgbaFrame], preset: Option<&[[u8; 3]]>, policy: &Gat
     }
 }
 
-/// G7 stub — Unity .meta 유효성은 meta 생성기 카드로 이월 (계획 §4.3 G7).
-/// 이 함수는 Named만 반환한다 — 게이트 나머지와 동일 인터페이스로 소비 가능.
-pub fn g7_meta_stub() -> GateOutcome {
-    GateOutcome {
-        gate: GateId::G6Palette, // GateId에 G7이 없다 — 이월 사유는 detail로
-        verdict: GateVerdict::Named {
-            reason: "G7 Unity .meta 유효성 — meta 생성기 카드로 이월 (stub)".into(),
-        },
-        action: None,
-        detail: "meta 카드 구현 시 GateId::G7 추가 예정".into(),
+/// G7 Unity .meta 유효성 (게이트 카드에서 이월 — stub 교체 완료):
+/// ① 캔버스 2^n (NPOT이면 npotScale에 따라 슬라이스 무시 — 조사문서 §4.7)
+/// ② spriteID/internalID 유니크·비영 ③ rect 커버리지(모든 유니크 칸이 캔버스
+/// 안, 격자라 중복 없음). 생성기(unity_meta)와 같은 SheetLayout 타입을 공유해
+/// 검사 대상이 생성 결과와 정확히 일치한다. 실패 조치: Regenerate(meta 재생성).
+pub fn g7_unity_meta(
+    layout: &crate::unity_meta::SheetLayout,
+    internal_ids: &[i64],
+    policy: &GatePolicy,
+) -> GateOutcome {
+    let pot = layout.sheet_width.is_power_of_two() && layout.sheet_height.is_power_of_two();
+    let ids_unique = internal_ids
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        == internal_ids.len();
+    let ids_nonzero = internal_ids.iter().all(|&i| i != 0);
+    let ids_count_match = internal_ids.len() == layout.cells.len();
+    let rects_in_bounds = layout.cells.iter().all(|(_, r)| {
+        r.x + r.w <= layout.sheet_width && r.y + r.h <= layout.sheet_height
+    });
+    let rects_unique = layout
+        .cells
+        .iter()
+        .map(|(_, r)| (r.x, r.y))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        == layout.cells.len();
+    let mut problems: Vec<String> = Vec::new();
+    if !pot {
+        problems.push(format!(
+            "canvas {}x{} is not power-of-two",
+            layout.sheet_width, layout.sheet_height
+        ));
     }
+    if !ids_unique {
+        problems.push("internalID 중복".into());
+    }
+    if !ids_nonzero {
+        problems.push("internalID 0 포함".into());
+    }
+    if !ids_count_match {
+        problems.push("internalID 수 ≠ 유니크 칸 수".into());
+    }
+    if !rects_in_bounds {
+        problems.push("rect가 캔버스 밖".into());
+    }
+    if !rects_unique {
+        problems.push("서로 다른 칸이 같은 rect".into());
+    }
+    let failed = !problems.is_empty();
+    let detail = if problems.is_empty() {
+        format!(
+            "layout {}x{} (2^n), {} cells, {} unique ids — all valid",
+            layout.sheet_width,
+            layout.sheet_height,
+            layout.cells.len(),
+            internal_ids.len()
+        )
+    } else {
+        format!("G7 위반: {}", problems.join("; "))
+    };
+    finalize(
+        GateId::G7Meta,
+        GateAction::Regenerate,
+        failed,
+        detail,
+        policy,
+    )
 }
 
 /// G8 stub — 이음새 검사는 T6(타일)·T7(텍스처) 카드로 이월 (계획 §4.3 G8).
@@ -1223,13 +1283,10 @@ mod tests {
         let g2 = outcomes.iter().find(|o| o.gate == GateId::G2PixelSizeGcd).unwrap();
         assert!(matches!(g2.verdict, GateVerdict::Named { .. }), "pitch 1 must be named, not judged");
         assert!(g2.action.is_none(), "named carries no action");
-        // G7/G8 stubs
-        let g7 = g7_meta_stub();
-        assert!(matches!(g7.verdict, GateVerdict::Named { .. }));
-        assert!(g7.detail.contains("meta"), "이월 사유가 detail에 남는다");
+        // G8 stub (T6·T7 이월)
         let g8 = g8_seam_stub();
         assert!(matches!(g8.verdict, GateVerdict::Named { .. }));
-        assert!(g8.detail.contains("T6"));
+        assert!(g8.detail.contains("T6"), "이월 사유가 detail에 남는다");
     }
 
     #[test]

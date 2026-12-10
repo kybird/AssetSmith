@@ -4,6 +4,7 @@ mod matte;
 mod pixel;
 mod progress;
 mod template;
+mod unity_meta;
 
 use comfy::{ComfyManager, ComfyStatus, GpuInfo};
 use template::TemplateKind;
@@ -22,6 +23,72 @@ fn matte_remove_background(png_base64: String) -> Result<matte::MatteReport, Str
         .decode(png_base64.as_bytes())
         .map_err(|e| format!("invalid base64: {e}"))?;
     matte::remove_background_report(&bytes)
+}
+
+/// M2 post-processing pipeline, pass 3: 스냅 프레임들 → Unity 납품물 3종
+/// (sheet.png + sheet.png.meta + manifest.json, curated/ 계층) + G7 판정.
+#[tauri::command]
+fn unity_generate_deliverable(
+    frames: Vec<String>,
+    states: Vec<String>,
+    instances: Vec<Vec<usize>>,
+    cell_width: usize,
+    cell_height: usize,
+    fps: Option<u32>,
+    tile_size: Option<u32>,
+    asset_id: String,
+    base_name: Option<String>,
+    game_input: String,
+    frame_variant: String,
+    curation_applied: Option<bool>,
+    generation_params: Option<serde_json::Value>,
+    detail_bias: Option<bool>,
+    strict: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let mut sources: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    for (idx, b64) in frames.iter().enumerate() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| format!("frame {idx} invalid base64: {e}"))?;
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("frame {idx} decode failed: {e}"))?;
+        sources.push((img.width() as usize, img.height() as usize, img.to_rgba8().into_raw()));
+    }
+    let timelines: Vec<unity_meta::StateTimeline> = states
+        .iter()
+        .zip(instances.iter())
+        .map(|(state, idxs)| unity_meta::StateTimeline {
+            state: state.clone(),
+            instances: idxs.iter().map(|&i| unity_meta::CellKey::at(i, 0.0)).collect(),
+        })
+        .collect();
+    let req = unity_meta::DeliverableRequest {
+        sources: &sources,
+        states: &timelines,
+        cell_width,
+        cell_height,
+        tile_size: tile_size.unwrap_or(32),
+        fps: fps.unwrap_or(unity_meta::DEFAULT_FPS),
+        asset_id: &asset_id,
+        base_name: base_name.as_deref().unwrap_or(&asset_id),
+        game_input: &game_input,
+        frame_variant: &frame_variant,
+        curation_applied: curation_applied.unwrap_or(false),
+        generation_params: &generation_params.unwrap_or(serde_json::Value::Null),
+        detail_bias: detail_bias.unwrap_or(true),
+    };
+    let deliverable = unity_meta::generate_deliverable(req)?;
+    let policy = gates::GatePolicy { strict: strict.unwrap_or(false) };
+    let ids = deliverable.layout.internal_ids(&asset_id);
+    let g7 = gates::g7_unity_meta(&deliverable.layout, &ids, &policy);
+    use base64::Engine;
+    Ok(serde_json::json!({
+        "sheet_png_base64": base64::engine::general_purpose::STANDARD.encode(&deliverable.sheet_png),
+        "sheet_meta_yaml": deliverable.sheet_meta_yaml,
+        "manifest_json": deliverable.manifest_json,
+        "g7": g7,
+        "layout": deliverable.layout,
+    }))
 }
 
 /// M2 post-processing pipeline, pass 2: HD 알파 PNG → 스냅된 픽셀 프레임(논리
@@ -168,6 +235,7 @@ pub fn run() {
             templates_list,
             matte_remove_background,
             pixel_snap_frame,
+            unity_generate_deliverable,
             comfy_status,
             comfy_start,
             comfy_stop,
