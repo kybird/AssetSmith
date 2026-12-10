@@ -1,4 +1,5 @@
 mod comfy;
+mod gates;
 mod matte;
 mod pixel;
 mod progress;

@@ -1470,7 +1470,7 @@ mod tests {
         out.into_inner()
     }
 
-    fn decode(png: &[u8], w: usize, h: usize) -> Vec<u8> {
+    fn decode(png: &[u8], _w: usize, _h: usize) -> Vec<u8> {
         image::load_from_memory(png).unwrap().to_rgba8().into_raw()
     }
 

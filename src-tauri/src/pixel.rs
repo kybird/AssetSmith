@@ -1448,7 +1448,7 @@ mod tests {
     fn register_row_frames_removes_body_sway() {
         // 16×20 프레임 3개: 상체는 같은 위치, 하체(다리)가 좌우로 흔들린다.
         let (w, h) = (16usize, 20usize);
-        let mut make = |leg_dx: i64| -> (usize, usize, Vec<u8>) {
+        let make = |leg_dx: i64| -> (usize, usize, Vec<u8>) {
             let mut data = solid(w, h, [0, 0, 0, 0]);
             // 상체: x 4..12, y 2..12
             for y in 2..12 {
