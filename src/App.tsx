@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 
 type GpuInfo = { index: number; name: string; vram_mb: number };
@@ -28,6 +29,37 @@ type GenResult = { image_data_url: string; filename: string; seed: number };
 
 type TemplateInfo = { id: string; label: string; required_params: string[] };
 
+type ComfyProgress = {
+  kind: string; // execution_start | executing | progress | execution_success | execution_error | ws_closed
+  node: string | null;
+  value: number | null;
+  max: number | null;
+  prompt_id: string | null;
+  message: string | null;
+};
+
+function progressLabel(p: ComfyProgress): string {
+  switch (p.kind) {
+    case "execution_start":
+      return "실행 시작";
+    case "executing":
+      return p.node ? `노드 ${p.node} 실행 중` : "실행 종료 대기";
+    case "progress": {
+      const pct =
+        p.value != null && p.max ? Math.round((p.value / p.max) * 100) : null;
+      return `샘플링 ${p.value ?? "?"}/${p.max ?? "?"}${pct != null ? ` (${pct}%)` : ""}`;
+    }
+    case "execution_success":
+      return "완료 (execution_success)";
+    case "execution_error":
+      return `실패 (execution_error)${p.message ? `: ${p.message}` : ""}`;
+    case "ws_closed":
+      return `스트림 종료${p.message ? ` — ${p.message}` : ""}`;
+    default:
+      return p.kind;
+  }
+}
+
 // Sensible per-template dimensions; the engine only requires width/height
 // to be supplied, so the UI owns the defaults until a settings screen exists.
 const TEMPLATE_DIMS: Record<string, { width: number; height: number }> = {
@@ -54,6 +86,19 @@ function App() {
   const [genBusy, setGenBusy] = useState(false);
   const [genMessage, setGenMessage] = useState<string | null>(null);
   const [result, setResult] = useState<GenResult | null>(null);
+  const [progress, setProgress] = useState<ComfyProgress | null>(null);
+
+  // ComfyUI WS 이벤트는 Rust가 emit하는 "comfy-progress"로 도착한다.
+  // 항상 구독해 둔다 — 이벤트는 세션 uuid로 필터링되어 온다.
+  useEffect(() => {
+    let unlisten: UnlistenFn | undefined;
+    listen<ComfyProgress>("comfy-progress", (e) => setProgress(e.payload)).then(
+      (u) => {
+        unlisten = u;
+      },
+    );
+    return () => unlisten?.();
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -120,6 +165,7 @@ function App() {
     setGenBusy(true);
     setGenMessage("생성 중… (첫 회는 모델 로드로 수십 초)");
     setResult(null);
+    setProgress(null);
     try {
       const r = await invoke<GenResult>("comfy_generate", {
         template: templateId,
@@ -242,6 +288,7 @@ function App() {
           </div>
         </form>
         {genMessage && <p className="message">{genMessage}</p>}
+        {progress && <ProgressBar p={progress} />}
         {result && (
           <div className="result">
             <img src={result.image_data_url} alt="generated" />
@@ -265,6 +312,28 @@ function App() {
         </div>
       </section>
     </main>
+  );
+}
+
+function ProgressBar({ p }: { p: ComfyProgress }) {
+  const pct =
+    p.kind === "progress" && p.value != null && p.max
+      ? Math.min(100, Math.round((p.value / p.max) * 100))
+      : p.kind === "execution_success"
+        ? 100
+        : null;
+  const indeterminate = pct == null && (p.kind === "executing" || p.kind === "execution_start");
+  const cls = p.kind === "execution_error" ? "err" : p.kind === "execution_success" ? "ok" : "";
+  return (
+    <div className="progress">
+      <div className="progress-track">
+        <div
+          className={`progress-fill ${cls}${indeterminate ? " indet" : ""}`}
+          style={{ width: pct != null ? `${pct}%` : undefined }}
+        />
+      </div>
+      <span className="progress-label">{progressLabel(p)}</span>
+    </div>
   );
 }
 

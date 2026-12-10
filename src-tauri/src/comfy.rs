@@ -4,6 +4,7 @@
 // Default target is the existing Easy-Install edition on this machine;
 // the path becomes a persisted setting in a later milestone.
 
+use crate::progress;
 use crate::template::TemplateKind;
 use serde::Serialize;
 use serde_json::Map;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
+use tauri::AppHandle;
 
 const DEFAULT_RUNTIME_ROOT: &str = r"D:\Project\ComfyUI\ComfyUI-Easy-Install";
 const DEFAULT_PORT: u16 = 8188;
@@ -190,13 +192,39 @@ impl ComfyManager {
 }
 
 impl ComfyManager {
-    /// Render a workflow template with `params` and queue it; return the
-    /// finished PNG as a data URL. Missing/un-substitutable parameters are
-    /// rejected by the renderer before anything is submitted (card AC#3).
+    /// Render a workflow template with `params`, queue it, and stream WS
+    /// progress events to the frontend while it runs. Returns the finished
+    /// PNG as a data URL. Missing/un-substitutable parameters are rejected
+    /// by the renderer before anything is submitted.
     pub async fn generate(
         &self,
         template: TemplateKind,
         params: Map<String, serde_json::Value>,
+        app: AppHandle,
+    ) -> Result<GenResult, String> {
+        // A fresh session id per generation: POST /prompt's `client_id` and
+        // the WS subscription's `clientId` must be the same value or the
+        // progress events for this job are filtered away server-side.
+        let client_id = format!("assetsmith-{}", uuid::Uuid::new_v4());
+        // Subscribe before the POST so execution_start is not missed.
+        let ws = tokio::spawn(progress::stream_until_done(
+            app,
+            self.port,
+            client_id.clone(),
+        ));
+        let result = self
+            .generate_inner(template, params, &client_id)
+            .await;
+        // /history polling decided the outcome; the stream is best-effort.
+        ws.abort();
+        result
+    }
+
+    async fn generate_inner(
+        &self,
+        template: TemplateKind,
+        params: Map<String, serde_json::Value>,
+        client_id: &str,
     ) -> Result<GenResult, String> {
         let ckpt = params
             .get("ckpt_name")
@@ -225,7 +253,7 @@ impl ComfyManager {
 
         let resp = client
             .post(format!("{}/prompt", self.base_url()))
-            .json(&serde_json::json!({"prompt": workflow, "client_id": "assetsmith"}))
+            .json(&serde_json::json!({"prompt": workflow, "client_id": client_id}))
             .send()
             .await
             .map_err(|e| format!("POST /prompt failed: {e} — ComfyUI running?"))?;

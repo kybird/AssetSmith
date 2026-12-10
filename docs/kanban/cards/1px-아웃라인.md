@@ -19,6 +19,7 @@ milestone: M2 후처리·게이트·Unity 출력
 ## Plan
 
 ## Notes
+- 2026-12-10T23:00+09:00 — 지시서(sprite-gen 조사 2026-12-10): [할 것] enforce_outline 포팅 — 균일 1px 실루엣 아웃라인, strength 0.62 기본. [건드리지 말 것] flat black 금지 원칙 유지(계획 §3.2). [틀리기 쉬운 곳] 아웃라인이 스냅된 팔레트 색 수에 끼는 것 — 팔레트 락 이후 순서 확인. 참조: extract.py enforce_outline()
 
 ## Handoff
 

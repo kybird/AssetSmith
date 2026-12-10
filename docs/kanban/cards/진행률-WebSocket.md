@@ -1,9 +1,11 @@
 ---
 title: 진행률 WebSocket
-status: todo
+status: doing
 ordinal: 3000
 created: 2026-12-10
 milestone: M1 생성 파이프라인
+claimed_by: worker
+claimed_at: 2026-12-10T22:57+09:00
 ---
 
 ## Goal

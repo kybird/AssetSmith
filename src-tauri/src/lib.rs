@@ -1,4 +1,5 @@
 mod comfy;
+mod progress;
 mod template;
 
 use comfy::{ComfyManager, ComfyStatus, GpuInfo};
@@ -50,6 +51,7 @@ fn ensure_param(
 #[tauri::command]
 async fn comfy_generate(
     state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
     template: String,
     params: Option<serde_json::Value>,
 ) -> Result<comfy::GenResult, String> {
@@ -68,7 +70,7 @@ async fn comfy_generate(
     };
     ensure_param(&mut map, "seed", || serde_json::json!(comfy::random_seed()));
     ensure_param(&mut map, "ckpt_name", || serde_json::json!(comfy::DEFAULT_CHECKPOINT));
-    state.generate(kind, map).await
+    state.generate(kind, map, app).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -212,3 +212,56 @@ button:disabled {
   color: #8fa3c0;
   font-family: Consolas, monospace;
 }
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.progress-track {
+  flex: 1;
+  height: 10px;
+  border-radius: 6px;
+  background: #232833;
+  border: 1px solid #323949;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #5b8def;
+  transition: width 200ms ease;
+}
+
+.progress-fill.ok {
+  background: #3fc380;
+}
+
+.progress-fill.err {
+  background: #e06c6c;
+}
+
+.progress-fill.indet {
+  width: 100%;
+  background: linear-gradient(90deg, #33415e, #5b8def, #33415e);
+  background-size: 200% 100%;
+  animation: indet 1.2s linear infinite;
+}
+
+@keyframes indet {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.progress-label {
+  font-size: 0.82rem;
+  color: #8fa3c0;
+  font-family: Consolas, monospace;
+  white-space: nowrap;
+}
