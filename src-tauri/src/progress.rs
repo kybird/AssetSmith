@@ -94,8 +94,14 @@ fn emit(app: &AppHandle, ev: ProgressEvent) {
 }
 
 /// Pure parser: raw WS text + owning client_id -> filtered progress event.
-/// None = not for this session (another client's job) or not interesting
-/// (global `status` broadcasts, `execution_cached`, garbage, binary).
+/// None = not for this session or not interesting (global `status`
+/// broadcasts, `execution_cached`, garbage, binary).
+///
+/// Routing reality: ComfyUI sends per-session events to the socket
+/// registered under the matching `clientId` (sid) — the payload data does
+/// NOT carry client_id. Some forks broadcast instead; when client_id is
+/// present in data we require it to match, otherwise we trust the socket
+/// routing that the ws?clientId= subscription established.
 pub(crate) fn parse_ws_event(raw: &str, client_id: &str) -> Option<ProgressEvent> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let kind = v.get("type")?.as_str()?;
@@ -104,9 +110,10 @@ pub(crate) fn parse_ws_event(raw: &str, client_id: &str) -> Option<ProgressEvent
         "progress" | "executing" | "execution_start" | "execution_success" | "execution_error" => {}
         _ => return None,
     }
-    let cid = data.get("client_id").and_then(|x| x.as_str()).unwrap_or("");
-    if cid != client_id {
-        return None;
+    if let Some(cid) = data.get("client_id").and_then(|x| x.as_str()) {
+        if cid != client_id {
+            return None;
+        }
     }
     let node = data
         .get("node")
@@ -158,6 +165,19 @@ mod tests {
     }
 
     #[test]
+    fn sid_routed_events_without_client_id_accepted() {
+        // Upstream ComfyUI routes per-session events by socket sid — the
+        // data payload has no client_id field. These must parse.
+        let raw = r#"{"type":"progress","data":{"value":3,"max":20,"prompt_id":"p1","node":"3"}}"#;
+        let ev = parse_ws_event(raw, CID).expect("sid-routed progress must parse");
+        assert_eq!(ev.value, Some(3));
+        assert_eq!(ev.max, Some(20));
+        let start = r#"{"type":"execution_start","data":{"prompt_id":"p1"}}"#;
+        let ev = parse_ws_event(start, CID).expect("sid-routed execution_start must parse");
+        assert_eq!(ev.prompt_id, Some("p1".into()));
+    }
+
+    #[test]
     fn status_broadcasts_and_cached_skipped() {
         let status = r#"{"type":"status","data":{"status":{"exec_info":{"queue_remaining":1}},"sid":null}}"#;
         let cached = format!(r#"{{"type":"execution_cached","data":{{"nodes":["4"],"prompt_id":"p1","client_id":"{CID}"}}}}"#);
@@ -198,10 +218,18 @@ mod tests {
         use tokio_tungstenite::tungstenite::Message;
 
         // Render T1 with a complete parameter set (same surface as the app).
+        // Fresh seed per run: an identical prompt+seed is fully node-cached
+        // by ComfyUI on re-run — it completes instantly with zero progress
+        // events, which would defeat this test's purpose.
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64
+            % 4_294_967_295;
         let mut m = serde_json::Map::new();
         m.insert("prompt".into(), serde_json::json!("ws progress smoke test icon"));
         m.insert("negative".into(), serde_json::json!("blurry"));
-        m.insert("seed".into(), serde_json::json!(7u64));
+        m.insert("seed".into(), serde_json::json!(seed));
         m.insert("width".into(), serde_json::json!(1024u32));
         m.insert("height".into(), serde_json::json!(1024u32));
         m.insert("ckpt_name".into(), serde_json::json!("sd_xl_base_1.0.safetensors"));
@@ -241,6 +269,9 @@ mod tests {
             let Ok(Some(Ok(Message::Text(text)))) = next else {
                 continue; // idle timeout / binary preview / ping
             };
+            if std::env::var("WS_RAW_LOG").is_ok() {
+                println!("[raw] {}", &text.as_str()[..text.as_str().len().min(160)]);
+            }
             let Some(ev) = parse_ws_event(text.as_str(), &client_id) else {
                 continue;
             };
