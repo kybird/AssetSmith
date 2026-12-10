@@ -1,0 +1,10 @@
+{"ts":"2026-12-10T12:26:37.047Z","action":"created","title":"M0 인프라"}
+{"ts":"2026-12-10T12:26:37.267Z","action":"created","title":"ComfyUI 라이프사이클 모듈"}
+{"ts":"2026-12-10T12:26:37.491Z","action":"created","title":"Home 상태 UI"}
+{"ts":"2026-12-10T12:26:37.706Z","action":"created","title":"SDXL 체크포인트 확보"}
+{"ts":"2026-12-10T12:26:37.936Z","action":"created","title":"M0 완료조건 실증"}
+{"ts":"2026-12-10T13:03:01.160Z","action":"done","title":"ComfyUI 라이프사이클 모듈"}
+{"ts":"2026-12-10T13:03:01.428Z","action":"done","title":"Home 상태 UI"}
+{"ts":"2026-12-10T13:03:01.701Z","action":"done","title":"SDXL 체크포인트 확보"}
+{"ts":"2026-12-10T13:03:01.924Z","action":"done","title":"M0 완료조건 실증"}
+{"ts":"2026-12-10T13:03:01.936Z","action":"milestone-done","title":"M0 인프라","detail":"멤버 4장 전원 종결 — 작업 완결·판정 별도(verdict)"}
