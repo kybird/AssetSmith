@@ -2,6 +2,7 @@ mod batch;
 mod comfy;
 mod t4;
 mod t5;
+mod tile;
 mod curation;
 mod gates;
 mod matte;
@@ -483,6 +484,112 @@ async fn t5_generate_walksheet(
     Ok(report)
 }
 
+// ── T6 타일·타일셋 (M3 — 시밀러 합성·blob 47컷·G8 이음새 게이트) ────────
+
+/// 프롬프트 → SDXL 타일 1장 → G8 이음새 실측(어긋남 픽셀 수) → 오프셋 블렌드
+/// 시밀러 합성(노드가 없는 설치의 결정론 대안 — 조사 2026-12-11) → G8 재측정
+/// → 프리셋 스냅 → blob 47+풀타일 48컷 파생 → 시트 조립. 타일은 매트 경로
+/// 아님(크로마 없음 — 원본 텍스처 유지).
+#[tauri::command]
+async fn t6_generate_tileset(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    prompt: String,
+    negative: Option<String>,
+    seed: Option<u64>,
+    tile_size: Option<u32>,
+    asset_id: Option<String>,
+    output_dir: Option<String>,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    let tile_size = tile_size.unwrap_or(32);
+    if tile_size != 16 && tile_size != 32 {
+        return Err(format!("tile_size {tile_size}는 프리셋 밖이다 — 16|32 중 하나다"));
+    }
+    let manager = state.inner();
+    let negative = negative.unwrap_or_else(|| DEFAULT_NEGATIVE.to_string());
+    let asset = asset_id.unwrap_or_else(|| "t6-tileset".to_string());
+    let _ = app.emit("t6-progress", serde_json::json!({"stage": "tile", "detail": "generating"}));
+    let mut params = serde_json::Map::new();
+    params.insert("prompt".into(), serde_json::json!(prompt.trim()));
+    params.insert("negative".into(), serde_json::json!(negative));
+    params.insert("width".into(), serde_json::json!(1024));
+    params.insert("height".into(), serde_json::json!(1024));
+    params.insert("seed".into(), serde_json::json!(seed.unwrap_or_else(comfy::random_seed)));
+    ensure_param(&mut params, &template::required_params(TemplateKind::T6Tile.json())?, "ckpt_name", || serde_json::json!(comfy::DEFAULT_CHECKPOINT));
+    ensure_param(&mut params, &template::required_params(TemplateKind::T6Tile.json())?, "lora_name", || serde_json::json!(comfy::DEFAULT_LORA));
+    ensure_param(&mut params, &template::required_params(TemplateKind::T6Tile.json())?, "lora_strength_model", || serde_json::json!(0.8));
+    ensure_param(&mut params, &template::required_params(TemplateKind::T6Tile.json())?, "lora_strength_clip", || serde_json::json!(1.0));
+    let generated = manager
+        .generate(TemplateKind::T6Tile, params, app.clone(), None)
+        .await
+        .map_err(|e| format!("타일 생성 실패({}회 시도): {}", e.attempts, e.message))?;
+    let png = generated
+        .image_data_url
+        .split(',')
+        .nth(1)
+        .map(|s| s.to_string())
+        .ok_or("생성 결과가 data URL이 아니다")?;
+    let hd = base64::engine::general_purpose::STANDARD
+        .decode(png.as_bytes())
+        .map_err(|e| format!("타일 PNG 디코딩 실패: {e}"))?;
+    let img = image::load_from_memory(&hd)
+        .map_err(|e| format!("타일 재디코딩 실패: {e}"))?
+        .to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let raw = img.into_raw();
+
+    // ① G8 — seamless 미적용 생성의 이음새 실측 (게이트 먼저, 최적화 나중).
+    let _ = app.emit("t6-progress", serde_json::json!({"stage": "g8", "detail": "before"}));
+    let before = gates::g8_inspect_seam(&raw, w, h, 48);
+
+    // ② 오프셋 블렌드 시밀러 합성 (결정론 — Case 33).
+    let _ = app.emit("t6-progress", serde_json::json!({"stage": "seamless", "detail": "offset-blend"}));
+    let blended = tile::offset_blend_seamless(&raw, w, h, w / 8);
+    let after = gates::g8_inspect_seam(&blended, w, h, 48);
+    let g8_before = gates::g8_tile_seam(&before, &gates::GatePolicy { strict: false });
+    let g8_after = gates::g8_tile_seam(&after, &gates::GatePolicy { strict: false });
+
+    // ③ 프리셋 스냅 — tile_size 프리셋 (16|32).
+    let _ = app.emit("t6-progress", serde_json::json!({"stage": "snap", "detail": "preset"}));
+    // 타일은 bbox-crop하면 안 된다 — kcentroid 직접 호출로 정확히 프리셋 크기.
+    let (tile_img, _tw, _th) =
+        pixel::kcentroid_downscale(&blended, w, h, tile_size as usize, tile_size as usize, true);
+
+    // ④ blob 47+풀타일 파생 (결정론) + 시트 조립.
+    let _ = app.emit("t6-progress", serde_json::json!({"stage": "blob", "detail": "derive"}));
+    let tiles = tile::derive_tileset_48(&tile_img, tile_size as usize);
+    let deliverable =
+        tile::assemble_tileset_sheet(&tiles, tile_size as usize, &asset)?;
+    if let Some(dir) = output_dir {
+        let written =
+            unity_meta::write_deliverable(std::path::Path::new(&dir), &deliverable)?;
+        eprintln!("assetsmith: t6 deliverable written to {}", written.display());
+    }
+    Ok(serde_json::json!({
+        "tileSize": tile_size,
+        "seed": generated.seed,
+        "g8Before": {
+            "wrapMismatchPx": before.wrap_mismatch_px,
+            "seamMeanDist": before.seam_mean_dist,
+            "interiorBaseline": before.interior_baseline,
+            "continuous": before.continuous,
+            "verdict": g8_before.verdict,
+        },
+        "g8After": {
+            "wrapMismatchPx": after.wrap_mismatch_px,
+            "seamMeanDist": after.seam_mean_dist,
+            "interiorBaseline": after.interior_baseline,
+            "continuous": after.continuous,
+            "verdict": g8_after.verdict,
+        },
+        "cuts": tiles.len(),
+        "sheetPngBase64": base64::engine::general_purpose::STANDARD.encode(&deliverable.sheet_png),
+        "manifestJson": deliverable.manifest_json,
+    }))
+}
+
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
@@ -900,6 +1007,7 @@ pub fn run() {
             batch_generate_icons,
             t4_generate_sheet,
             t5_generate_walksheet,
+            t6_generate_tileset,
             curation_open,
             curation_save,
             curation_frame,

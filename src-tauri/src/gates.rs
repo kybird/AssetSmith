@@ -49,8 +49,8 @@
 // │ G5 프레임 수 expected==found│ qa inspect rows (expected vs found)          │
 // │ G6 팔레트 ≤32/프리셋       │ pixel-draw G2 (palette limit + off-palette)   │
 // │ G7 Unity .meta             │ (대응 없음 — meta 생성기 카드로 이월, stub)   │
-// │ G8 이음새 (T6·T7 한정)     │ pixel-draw G4 (tile seam, warning) — T6/T7    │
-// │                            │ 카드로 이월, stub                             │
+// │ G8 타일 이음새 (T6)        │ pixel-draw G4 (tile seam, warning) — T6에서   │
+// │                            │ 구현 완료 (g8_tile_seam), T7은 같은 함수 재사용│
 // └───────────────────────────┴───────────────────────────────────────────────┘
 //
 // Gate failure NEVER falls back silently (No Silent Fallback): every fail
@@ -685,6 +685,7 @@ pub enum GateId {
     G5FrameCount,
     G6Palette,
     G7Meta,
+    G8Tile,
 }
 
 impl GateId {
@@ -697,6 +698,7 @@ impl GateId {
             GateId::G5FrameCount => "G5 프레임 수",
             GateId::G6Palette => "G6 팔레트 준수",
             GateId::G7Meta => "G7 Unity .meta 유효성",
+            GateId::G8Tile => "G8 타일 이음새",
         }
     }
 }
@@ -963,17 +965,114 @@ pub fn g7_unity_meta(
     )
 }
 
-/// G8 stub — 이음새 검사는 T6(타일)·T7(텍스처) 카드로 이월 (계획 §4.3 G8).
-pub fn g8_seam_stub() -> GateOutcome {
-    GateOutcome {
-        gate: GateId::G6Palette, // 동일 — 이월 사유는 detail로
-        verdict: GateVerdict::Named {
-            reason: "G8 이음새 — T6·T7 타일/텍스처 카드로 이월 (stub)".into(),
-        },
-        action: None,
-        detail: "T6·T7 이음새 검사는 background-tile 측정 이식 시 추가".into(),
+// ── G8 타일 이음새 (T6 — 게이트 카드 이월분, stub 교체 완료) ───────────
+
+/// 2×2 반복 배열의 경계 연속성 실측 — inspect (판정 없는 측정).
+///
+/// 시밀러 계약: 타일의 아래 끝행이 위 첫행과, 오른 끝열이 왼 첫열과 이어져야
+/// 한다. 2×2 배열에서 그 이음새는 (row h-1 ↔ row h)·(col w-1 ↔ col w)의
+/// 인접 픽셀 거리로 측정되고, **내부 기준선**(타일 안의 인접 행·열 거리
+/// 평균)과 비교해 이음새가 얼마나 더 어긋나는지로 정규화한다 — 텍스처가
+/// 거칠수록 기준선도 커지므로 절대 픽셀 수만으로 판단하지 않는다.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SeamInspect {
+    /// 에지 랩 어긋남 픽셀 수 — 이음새(아래→위·오른→왼)에서 임계값을 넘는
+    /// 픽셀 수 (세로·가로 이음새 합계, 가로+세로 각 w/h당).
+    pub wrap_mismatch_px: usize,
+    /// 이음새 임계값 초과 비율(%) — 어긋남 픽셀 / 이음새 픽셀 총수.
+    pub seam_mismatch_ratio: i64,
+    /// 내부 기준선 — 인접 내부 픽셀 거리 평균 (제곱 근 제외 제곱합).
+    pub interior_baseline: i64,
+    /// 이음새 평균 거리 (내부 기준선과 같은 척도).
+    pub seam_mean_dist: i64,
+    /// 판정 입력 — seam_mean_dist ≤ interior_baseline × 비율이면 연속.
+    pub continuous: bool,
+}
+
+pub fn g8_inspect_seam(tile_rgba: &[u8], w: usize, h: usize, mismatch_threshold: i64) -> SeamInspect {
+    let dist2 = |i: usize, j: usize| -> i64 {
+        let dr = tile_rgba[i] as i64 - tile_rgba[j] as i64;
+        let dg = tile_rgba[i + 1] as i64 - tile_rgba[j + 1] as i64;
+        let db = tile_rgba[i + 2] as i64 - tile_rgba[j + 2] as i64;
+        dr * dr + dg * dg + db * db
+    };
+    // 이음새 — 아래 끝행(row h-1) ↔ 위 첫행(row 0)·오른 끝열 ↔ 왼 첫열.
+    let mut seam_mismatch = 0usize;
+    let mut seam_total = 0usize;
+    let mut seam_sum = 0i64;
+    for x in 0..w {
+        let below = (x) * 4; // row 0
+        let above = ((h - 1) * w + x) * 4; // row h-1
+        let d = dist2(above, below);
+        seam_sum += d;
+        seam_total += 1;
+        if d > mismatch_threshold * mismatch_threshold {
+            seam_mismatch += 1;
+        }
+    }
+    for y in 0..h {
+        let right = (y * w) * 4; // col 0
+        let left = (y * w + w - 1) * 4; // col w-1
+        let d = dist2(left, right);
+        seam_sum += d;
+        seam_total += 1;
+        if d > mismatch_threshold * mismatch_threshold {
+            seam_mismatch += 1;
+        }
+    }
+    // 내부 기준선 — 인접 내부 행·열 거리 평균 (이음새 제외).
+    let mut interior_sum = 0i64;
+    let mut interior_n = 0i64;
+    for y in 0..h - 1 {
+        for x in 0..w {
+            interior_sum += dist2((y * w + x) * 4, ((y + 1) * w + x) * 4);
+            interior_n += 1;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w - 1 {
+            interior_sum += dist2((y * w + x) * 4, (y * w + x + 1) * 4);
+            interior_n += 1;
+        }
+    }
+    let interior_baseline = if interior_n == 0 { 0 } else { interior_sum / interior_n };
+    let seam_mean_dist = if seam_total == 0 { 0 } else { seam_sum / seam_total as i64 };
+    // 연속 판정 — 이음새 평균이 내부 기준선의 3배 이내 (거친 텍스처의 자연
+    // 변주를 실패로 세지 않는다; 3배면 시각적으로도 끊긴다).
+    let continuous = seam_total > 0
+        && interior_baseline == 0
+        || seam_mean_dist <= interior_baseline * 3;
+    SeamInspect {
+        wrap_mismatch_px: seam_mismatch,
+        seam_mismatch_ratio: if seam_total == 0 { 0 } else { seam_mismatch as i64 * 100 / seam_total as i64 },
+        interior_baseline,
+        seam_mean_dist,
+        continuous,
     }
 }
+
+/// G8 타일 이음새 게이트 — inspect 결과를 판정으로 (strict=false 기본 Warn,
+/// strict=true Fail). 실패 조치: Regenerate (seamless 재합성).
+pub fn g8_tile_seam(inspect: &SeamInspect, policy: &GatePolicy) -> GateOutcome {
+    let failed = !inspect.continuous;
+    let detail = format!(
+        "seam: mean {} vs interior {} (ratio {:.2}), wrap mismatch {}px ({}% of seam edge) — {}",
+        inspect.seam_mean_dist,
+        inspect.interior_baseline,
+        if inspect.interior_baseline == 0 { 0.0 } else { inspect.seam_mean_dist as f64 / inspect.interior_baseline as f64 },
+        inspect.wrap_mismatch_px,
+        inspect.seam_mismatch_ratio,
+        if inspect.continuous { "연속" } else { "이음새 어긋남 — seamless 재합성 필요" }
+    );
+    finalize(
+        GateId::G8Tile,
+        GateAction::Regenerate,
+        failed,
+        detail,
+        policy,
+    )
+}
+
 
 /// 전 게이트 독립 실행 (AC#1) — 각 게이트는 서로를 모르고 각자 판정한다.
 pub fn run_gates(
@@ -1283,10 +1382,10 @@ mod tests {
         let g2 = outcomes.iter().find(|o| o.gate == GateId::G2PixelSizeGcd).unwrap();
         assert!(matches!(g2.verdict, GateVerdict::Named { .. }), "pitch 1 must be named, not judged");
         assert!(g2.action.is_none(), "named carries no action");
-        // G8 stub (T6·T7 이월)
-        let g8 = g8_seam_stub();
-        assert!(matches!(g8.verdict, GateVerdict::Named { .. }));
-        assert!(g8.detail.contains("T6"), "이월 사유가 detail에 남는다");
+        // G8 — T6에서 실측 게이트로 교체 완료 (이월 해제): solid 타일은 통과.
+        let solid_tile = vec![90u8; 32 * 32 * 4];
+        let g8 = g8_tile_seam(&g8_inspect_seam(&solid_tile, 32, 32, 48), &GatePolicy { strict: false });
+        assert!(matches!(g8.verdict, GateVerdict::Pass), "solid 타일은 이음새 연속");
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub const T1_JSON: &str = include_str!("../templates/t1_icon.json");
 pub const T3_JSON: &str = include_str!("../templates/t3_master_still.json");
 pub const T3_REF_JSON: &str = include_str!("../templates/t3_master_still_ref.json");
 pub const T4_JSON: &str = include_str!("../templates/t4_direction.json");
+pub const T6_JSON: &str = include_str!("../templates/t6_tile.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateKind {
@@ -35,19 +36,28 @@ pub enum TemplateKind {
     /// 4컷은 t4.rs 2단계 앵커 드라이버가 이 템플릿을 방향별로 4번 구동한다 —
     /// 스테이지1은 마스터 스틸 참조, 스테이지2는 앵커 참조(base 재부착 금지).
     T4Direction,
+    /// T6 — 시밀러 타일 단건 (SDXL+pixel-art-xl, 접미사 없음 — 타일 프롬프트는
+    /// 파라미터가 온전히 소유한다: centered 접미사는 타일에 독이다).
+    T6Tile,
 }
 
 impl TemplateKind {
-    pub const ALL: [TemplateKind; 4] = [
+    pub const ALL: [TemplateKind; 5] = [
         TemplateKind::T1Icon,
         TemplateKind::T3MasterStill,
         TemplateKind::T3MasterStillRef,
         TemplateKind::T4Direction,
+        TemplateKind::T6Tile,
     ];
 
     /// UI 갤러리에 노출할 템플릿만 — 변주는 레퍼런스 입력 유무로 자동 선택된다.
-    pub fn user_facing() -> [TemplateKind; 3] {
-        [TemplateKind::T1Icon, TemplateKind::T3MasterStill, TemplateKind::T4Direction]
+    pub fn user_facing() -> [TemplateKind; 4] {
+        [
+            TemplateKind::T1Icon,
+            TemplateKind::T3MasterStill,
+            TemplateKind::T4Direction,
+            TemplateKind::T6Tile,
+        ]
     }
 
     pub fn id(self) -> &'static str {
@@ -56,6 +66,7 @@ impl TemplateKind {
             TemplateKind::T3MasterStill => "t3_master_still",
             TemplateKind::T3MasterStillRef => "t3_master_still_ref",
             TemplateKind::T4Direction => "t4_direction",
+            TemplateKind::T6Tile => "t6_tile",
         }
     }
 
@@ -65,6 +76,7 @@ impl TemplateKind {
             TemplateKind::T3MasterStill => "T3 · 캐릭터 마스터 스틸",
             TemplateKind::T3MasterStillRef => "T3 · 캐릭터 마스터 스틸 (레퍼런스)",
             TemplateKind::T4Direction => "T4 · 방향 정지 1컷 (klein base)",
+            TemplateKind::T6Tile => "T6 · 시밀러 타일 (SDXL)",
         }
     }
 
@@ -74,6 +86,7 @@ impl TemplateKind {
             TemplateKind::T3MasterStill => T3_JSON,
             TemplateKind::T3MasterStillRef => T3_REF_JSON,
             TemplateKind::T4Direction => T4_JSON,
+            TemplateKind::T6Tile => T6_JSON,
         }
     }
 
@@ -458,7 +471,7 @@ mod tests {
     #[test]
     fn user_facing_hides_internal_variant() {
         let ids: Vec<&str> = TemplateKind::user_facing().iter().map(|k| k.id()).collect();
-        assert_eq!(ids, vec!["t1_icon", "t3_master_still", "t4_direction"]);
+        assert_eq!(ids, vec!["t1_icon", "t3_master_still", "t4_direction", "t6_tile"]);
         assert!(
             !ids.contains(&"t3_master_still_ref"),
             "variant must be auto-routed, not user-pickable"
@@ -524,6 +537,11 @@ mod tests {
                     p.insert("lora_strength".into(), json!(1.0));
                     p.insert("clip_name".into(), json!("qwen_3_4b.safetensors"));
                     p.insert("vae_name".into(), json!("flux2-vae.safetensors"));
+                    p
+                }
+                TemplateKind::T6Tile => {
+                    let mut p = t1_params(&prompt, 1024, 1024);
+                    p.insert("negative".into(), json!("borders, frame, centered subject"));
                     p
                 }
             };
