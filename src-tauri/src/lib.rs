@@ -3,6 +3,7 @@ mod comfy;
 mod loopcheck;
 mod kenney_indexer;
 mod queue;
+mod style_anchor;
 mod t4;
 mod t5;
 mod t7;
@@ -1389,10 +1390,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(ComfyManager::default())
-        .manage(
-            queue::QueueStore::open(&std::path::PathBuf::from("queue.sqlite"))
-                .unwrap_or_else(|_| queue::QueueStore::in_memory().unwrap()),
-        )
+        .manage(queue::QueueStore::open(
+            &kenney_indexer::app_data_dir().join("queue.sqlite"),
+        ).unwrap_or_else(|_| queue::QueueStore::in_memory().unwrap()))
         .manage(curation::CurationManager::default())
         .invoke_handler(tauri::generate_handler![
             templates_list,
