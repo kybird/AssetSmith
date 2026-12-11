@@ -29,7 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-type SourceFrame = (usize, usize, Vec<u8>); // (w, h, RGBA8)
+pub type SourceFrame = (usize, usize, Vec<u8>); // (w, h, RGBA8)
 // --- constants — every number carries its story --------------------------------
 
 /// R3 계약: Unity LTS 버전 고정 (meta 포맷 회귀 시 이 상수로 원인 한정).

@@ -591,3 +591,25 @@ button:disabled {
   padding: 5px 14px;
   cursor: pointer;
 }
+
+/* T2 배치 */
+.batch-results {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  font-size: 0.82rem;
+}
+
+.batch-results li.ok {
+  color: #86efac;
+}
+
+.batch-results li.err {
+  color: #fca5a5;
+}
+
+.sheet-preview {
+  image-rendering: pixelated;
+  max-width: 256px;
+  border-radius: 6px;
+}

@@ -336,11 +336,11 @@ impl ComfyManager {
     /// parameters are rejected by the renderer before anything is submitted.
     /// `reference_path` (a local file) is uploaded to ComfyUI input first —
     /// T3's reference variant consumes it via LoadImage.
-    pub async fn generate(
+    pub async fn generate<R: tauri::Runtime>(
         &self,
         template: TemplateKind,
         params: Map<String, serde_json::Value>,
-        app: AppHandle,
+        app: AppHandle<R>,
         reference_path: Option<String>,
     ) -> Result<GenResult, GenerationError> {
         let initial_seed = params

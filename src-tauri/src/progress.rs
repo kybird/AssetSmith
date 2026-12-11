@@ -30,7 +30,7 @@ pub struct ProgressEvent {
 /// Subscribe to ComfyUI's WS stream and forward this session's events to the
 /// frontend until the job succeeds/fails or the socket drops. Spawned per
 /// generation; the caller aborts it once /history has decided the outcome.
-pub async fn stream_until_done(app: AppHandle, port: u16, client_id: String) {
+pub async fn stream_until_done<R: tauri::Runtime>(app: AppHandle<R>, port: u16, client_id: String) {
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -89,7 +89,7 @@ pub async fn stream_until_done(app: AppHandle, port: u16, client_id: String) {
     );
 }
 
-fn emit(app: &AppHandle, ev: ProgressEvent) {
+fn emit<R: tauri::Runtime>(app: &AppHandle<R>, ev: ProgressEvent) {
     let _ = app.emit(EVENT_NAME, ev);
 }
 

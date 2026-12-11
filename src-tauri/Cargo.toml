@@ -39,3 +39,7 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# mock_app — ignored 라이브 배치 테스트가 AppHandle emit을 흡수한다.
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

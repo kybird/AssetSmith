@@ -1,3 +1,4 @@
+mod batch;
 mod comfy;
 mod curation;
 mod gates;
@@ -9,6 +10,8 @@ mod unity_meta;
 
 use comfy::{ComfyManager, ComfyStatus, GpuInfo};
 use template::TemplateKind;
+
+const DEFAULT_NEGATIVE: &str = "blurry, low quality";
 
 #[tauri::command]
 fn templates_list() -> Result<Vec<template::TemplateInfo>, String> {
@@ -225,6 +228,115 @@ async fn comfy_generate(
     // default 0.55). Text-only T3 has no denoise placeholder — skipped.
     ensure_param(&mut map, &required, "denoise", || serde_json::json!(0.55));
     state.generate(kind, map, app, reference_path).await
+}
+
+// ── T2 아이콘 배치 (M3 첫 멤버 — 순차 루프, 큐 인프라는 큐-매니저 카드 소관) ──
+
+/// 목록(N줄: 이름·개별 프롬프트) → 아이콘 순차 생성 → 항목별 후처리(매트→
+/// 프리셋 스냅·아이콘별 독립 팔레트·아웃라인) → SheetLayout 2^n 그리드 조립 →
+/// 납품물 3종. 항목별 진행은 batch-progress 이벤트, 전 항목 상태는 결과에
+/// 기록된다(조용한 누락 금지). 실패 아이콘은 시트에서 제외되고 이유가 남는다.
+#[tauri::command]
+async fn batch_generate_icons(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    items: Vec<batch::BatchItem>,
+    cell_size: u32,
+    asset_id: String,
+    negative: Option<String>,
+    detail_bias: Option<bool>,
+    output_dir: Option<String>,
+) -> Result<batch::BatchReport, String> {
+    use tauri::Emitter;
+    if items.is_empty() {
+        return Err("빈 목록 — 배치 항목이 1개 이상 필요하다 (loud reject)".into());
+    }
+    if cell_size != 16 && cell_size != 32 {
+        return Err(format!(
+            "cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다 (클램프 금지)"
+        ));
+    }
+    let required =
+        template::required_params(TemplateKind::T1Icon.json()).map_err(|e| {
+            format!("template introspection failed: {e}")
+        })?;
+    let manager = state.inner();
+    let negative = negative.unwrap_or_else(|| DEFAULT_NEGATIVE.to_string());
+    let detail_bias = detail_bias.unwrap_or(true);
+    let report = batch::run_batch(
+        &items,
+        cell_size as usize,
+        &asset_id,
+        "keyboard",
+        detail_bias,
+        |i, total, name, phase| {
+            let _ = app.emit(
+                "batch-progress",
+                serde_json::json!({ "index": i, "total": total, "item": name, "phase": phase }),
+            );
+        },
+        |_i, item| {
+            let mut params = serde_json::Map::new();
+            params.insert("prompt".into(), serde_json::json!(item.prompt));
+            params.insert("negative".into(), serde_json::json!(negative.clone()));
+            params.insert("width".into(), serde_json::json!(1024));
+            params.insert("height".into(), serde_json::json!(1024));
+            // 독립 시드 — 항목마다 새로 뽑는다. 같은 프롬프트+같은 시드 재제출은
+            // 노드 캐시히트(progress 0)로 보인다 (Case 11).
+            params.insert("seed".into(), serde_json::json!(comfy::random_seed()));
+            ensure_param(&mut params, &required, "ckpt_name", || {
+                serde_json::json!(comfy::DEFAULT_CHECKPOINT)
+            });
+            ensure_param(&mut params, &required, "lora_name", || {
+                serde_json::json!(comfy::DEFAULT_LORA)
+            });
+            ensure_param(&mut params, &required, "lora_strength_model", || {
+                serde_json::json!(0.8)
+            });
+            ensure_param(&mut params, &required, "lora_strength_clip", || {
+                serde_json::json!(1.0)
+            });
+            let manager = manager;
+            let app = app.clone();
+            async move {
+                let generated = manager
+                    .generate(TemplateKind::T1Icon, params, app, None)
+                    .await
+                    .map_err(|e| batch::ItemFail::Generate {
+                        attempts: e.attempts,
+                        message: e.message,
+                        seeds: e.seeds,
+                    })?;
+                // GenResult.image_data_url은 data URL — base64 본문만 떼어낸다.
+                let png = generated
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| batch::ItemFail::Process {
+                        message: "생성 결과가 data:image/png;base64 형태가 아니다".into(),
+                    })?;
+                Ok(batch::Generated {
+                    png_base64: png,
+                    seed: generated.seed,
+                    // 성공 = 마지막 시도 — 총 시도 수는 GenerationError 증거로만 기록된다.
+                    attempts: 1,
+                    params: generated.params,
+                })
+            }
+        },
+    )
+    .await?;
+    if let Some(dir) = output_dir {
+        let deliverable = report
+            .deliverable
+            .as_ref()
+            .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
+        let written =
+            unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
+        eprintln!("assetsmith: batch deliverable written to {}", written.display());
+    }
+    Ok(report)
 }
 
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
@@ -486,6 +598,7 @@ pub fn run() {
             comfy_gpus,
             comfy_runtime_info,
             comfy_generate,
+            batch_generate_icons,
             curation_open,
             curation_save,
             curation_frame,

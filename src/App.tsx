@@ -347,6 +347,8 @@ function App() {
         {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
       </section>
 
+      <BatchSection reachable={reachable} />
+
       <section className="card">
         <div className="card-title">GPU</div>
         <div className="chips">
@@ -361,6 +363,168 @@ function App() {
         </>
       )}
     </main>
+  );
+}
+
+// T2 아이콘 배치 — 목록(이름|프롬프트 한 줄씩) → 순차 생성 → 시트.
+// 항목별 진행은 batch-progress 이벤트, 결과 상태는 전 항목이 보인다(조용한
+// 누락 금지 — 실패 아이콘은 시트에서 제외되고 이유가 목록에 남는다).
+type BatchItemInput = { name: string; prompt: string };
+
+type BatchItemResultWire = {
+  name: string;
+  status: "success" | "failed";
+  seed?: number | null;
+  attempts: number;
+  reason?: string | null;
+};
+
+type BatchReportWire = {
+  results: BatchItemResultWire[];
+  asset_id: string;
+  cell_size: number;
+  success_count: number;
+  sheet_png_base64?: string | null;
+  written_dir?: string | null;
+};
+
+type BatchProgress = {
+  index: number;
+  total: number;
+  item: string;
+  phase: string;
+};
+
+function BatchSection({ reachable }: { reachable: boolean }) {
+  const [listText, setListText] = useState(
+    "red potion|a red potion bottle, game item icon, crisp pixel art\nblue potion|a blue potion bottle, game item icon, crisp pixel art\nsmall sword|a small sword, game item icon, crisp pixel art",
+  );
+  const [cellSize, setCellSize] = useState(32);
+  const [outputDir, setOutputDir] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<BatchProgress | null>(null);
+  const [report, setReport] = useState<BatchReportWire | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let unlisten: UnlistenFn | undefined;
+    listen<BatchProgress>("batch-progress", (e) => setProgress(e.payload)).then((u) => {
+      unlisten = u;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  const items: BatchItemInput[] = listText
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .map((l) => {
+      const [name, ...rest] = l.split("|");
+      return { name: (name ?? "").trim(), prompt: rest.join("|").trim() };
+    });
+  const invalid = items.filter((i) => !i.name || !i.prompt);
+
+  async function onRun() {
+    setBusy(true);
+    setMessage(null);
+    setReport(null);
+    setProgress(null);
+    try {
+      const r = await invoke<BatchReportWire>("batch_generate_icons", {
+        items,
+        cellSize,
+        assetId: `batch-${new Date().toISOString().slice(0, 10)}`,
+        negative: null,
+        detailBias: null,
+        outputDir: outputDir.trim() || null,
+      });
+      setReport(r);
+      setMessage(`배치 완료 — 성공 ${r.success_count}/${r.results.length}`);
+    } catch (e) {
+      setMessage(`배치 실패: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const phaseLabel = (p: string) =>
+    p === "generating" ? "생성" : p === "processing" ? "후처리" : p === "assembling" ? "조립" : "완료";
+
+  return (
+    <section className="card">
+      <div className="card-title">T2 아이콘 배치 (목록 → 순차 생성 → 시트)</div>
+      <label className="field">
+        <span>목록 — 한 줄에 하나: 이름|프롬프트</span>
+        <textarea
+          rows={4}
+          value={listText}
+          onChange={(e) => setListText(e.currentTarget.value)}
+          disabled={!reachable || busy}
+        />
+      </label>
+      {invalid.length > 0 && (
+        <p className="message">
+          {invalid.length}줄이 "이름|프롬프트" 형태가 아니다 — 조용히 건너뛰지 않는다
+        </p>
+      )}
+      <div className="field-row">
+        <label className="field small">
+          <span>셀 프리셋</span>
+          <select
+            value={cellSize}
+            onChange={(e) => setCellSize(Number(e.currentTarget.value))}
+            disabled={!reachable || busy}
+          >
+            <option value={16}>16</option>
+            <option value={32}>32</option>
+          </select>
+        </label>
+        <label className="field small">
+          <span>출력 폴더 (선택 — curated/ 납품)</span>
+          <input
+            value={outputDir}
+            onChange={(e) => setOutputDir(e.currentTarget.value)}
+            placeholder="D:\game\Assets\Art\icons"
+            disabled={!reachable || busy}
+          />
+        </label>
+        <button type="button" onClick={onRun} disabled={!reachable || busy || items.length === 0 || invalid.length > 0}>
+          {busy ? "배치 실행 중…" : `배치 실행 (${items.length}건)`}
+        </button>
+      </div>
+      {progress && busy && (
+        <p className="message">
+          [{progress.index + 1}/{progress.total}] {progress.item} — {phaseLabel(progress.phase)}
+        </p>
+      )}
+      {report && (
+        <>
+          <ul className="batch-results">
+            {report.results.map((r) => (
+              <li key={r.name} className={r.status === "success" ? "ok" : "err"}>
+                {r.status === "success"
+                  ? `${r.name} — 성공 (seed ${r.seed}, ${r.attempts}회)`
+                  : `${r.name} — 실패: ${r.reason}`}
+              </li>
+            ))}
+          </ul>
+          {report.sheet_png_base64 && (
+            <div className="result">
+              <img
+                src={`data:image/png;base64,${report.sheet_png_base64}`}
+                alt="batch sheet"
+                className="sheet-preview"
+              />
+              <div className="result-meta">
+                시트 {report.success_count}아이콘 · 셀 {report.cell_size}px · 2^n 캔버스
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {message && <p className="message">{message}</p>}
+      {!reachable && <p className="muted">ComfyUI 기동 후 배치 가능</p>}
+    </section>
   );
 }
 
