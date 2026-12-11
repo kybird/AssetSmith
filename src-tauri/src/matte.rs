@@ -790,7 +790,8 @@ pub struct KeyChoice {
 /// 우선순위를 주고, 안전 점수가 검증한다(어느 후보도 안전하지 않으면 랭킹+경고).
 /// The dominant flat colour on the 1px border (mode 8-wide bin mean) — the
 /// background estimate `choose_chroma_key` excludes from subject sampling.
-fn border_mode_colour(data: &[u8], w: usize, h: usize) -> Option<Rgb> {
+/// 크로마 실험 하니스가 이탈률 판정에 재사용한다 (테스트 전용 소비).
+pub(crate) fn border_mode_colour(data: &[u8], w: usize, h: usize) -> Option<Rgb> {
     let mut bins: BTreeMap<i64, Bin> = BTreeMap::new();
     let mut sampled = 0i64;
     let mut push = |x: usize, y: usize| {
@@ -833,6 +834,124 @@ fn border_mode_colour(data: &[u8], w: usize, h: usize) -> Option<Rgb> {
     ])
 }
 
+/// 경계 연결 크로마 패밀리 홍수 — 배경 샘플 오염 차단 (Case 30 실험).
+///
+/// 회화적 크로마(클라인의 (26,210,12) 류)는 모드 반경 96을 벗어나 변주돼,
+/// 변주 그린이 subject 샘플로 새어 들어가 녹색 키 후보의 안전 판정을 깨고
+/// 마젠타 폴백(keyed_px 0)을 낳았다. 배경은 '경계에서 시작해 같은 크로마
+/// 패밀리 안으로만 번지는 영역'으로 판정한다 — 소재 **내부** 크로마 소재
+/// (녹색 망토 등)는 외곽선에 막혀 홍수가 도달하지 못한다
+/// (large_green_material_inside_subject_is_not_despilled 회귀가 지키는 선).
+/// 3패스(하드컷·언믹스·디필) 불변 — 샘플 수집의 검출 규칙만이다.
+fn chroma_border_flood(data: &[u8], w: usize, h: usize) -> Option<Vec<bool>> {
+    // 경계 링에서 패밀리별 점유율을 직접 잰다 — border_mode_colour의 33% flat
+    // 게이트는 회화적 크로마의 변주를 None으로 만든다(실측: klein 그린은 모드
+    // 점유 <33%). 패밀리 점유 ≥25%면 그 패밀리로 홍수한다.
+    #[derive(Clone, Copy)]
+    enum Family {
+        Green,
+        Magenta,
+        Cyan,
+        Blue,
+    }
+    let family_of = |c: &Rgb| -> Option<Family> {
+        if c[1] >= 64 && c[0].min(c[2]) < 64 && c[1] >= c[0] && c[1] >= c[2] {
+            Some(Family::Green) // 발령 규칙: G≥64·min(R,B)<64·G 우세
+        } else if c[0] >= 64 && c[2] >= 64 && c[1] < 64 {
+            Some(Family::Magenta)
+        } else if c[1] >= 64 && c[2] >= 64 && c[0] < 64 {
+            Some(Family::Cyan)
+        } else if c[2] >= 64 && c[2] >= c[0] && c[2] >= c[1] && c[0].min(c[1]) < 64 {
+            Some(Family::Blue)
+        } else {
+            None
+        }
+    };
+    let mut total = 0i64;
+    let mut counts = [0i64; 4];
+    let count_border = |x: usize, y: usize, total: &mut i64, counts: &mut [i64; 4]| {
+        let i = (y * w + x) * 4;
+        if data[i + 3] == 0 {
+            return;
+        }
+        let rgb: Rgb = data[i..i + 3].try_into().unwrap();
+        *total += 1;
+        if let Some(f) = family_of(&rgb) {
+            counts[match f {
+                Family::Green => 0,
+                Family::Magenta => 1,
+                Family::Cyan => 2,
+                Family::Blue => 3,
+            }] += 1;
+        }
+    };
+    for x in 0..w {
+        count_border(x, 0, &mut total, &mut counts);
+        count_border(x, h - 1, &mut total, &mut counts);
+    }
+    for y in 0..h {
+        count_border(0, y, &mut total, &mut counts);
+        count_border(w - 1, y, &mut total, &mut counts);
+    }
+    if total == 0 {
+        return None;
+    }
+    const FLOOD_MIN_BORDER_SHARE: i64 = 25; // percent
+    let family = [
+        Family::Green,
+        Family::Magenta,
+        Family::Cyan,
+        Family::Blue,
+    ]
+    .into_iter()
+    .zip(counts)
+    .max_by_key(|(_, count)| *count)
+    .filter(|(_, count)| count * 100 >= total * FLOOD_MIN_BORDER_SHARE)
+    .map(|(f, _)| f);
+    let predicate: fn(&Rgb) -> bool = match family? {
+        Family::Green => |c: &Rgb| c[1] >= 64 && c[0].min(c[2]) < 64 && c[1] >= c[0] && c[1] >= c[2],
+        Family::Magenta => |c: &Rgb| c[0] >= 64 && c[2] >= 64 && c[1] < 64,
+        Family::Cyan => |c: &Rgb| c[1] >= 64 && c[2] >= 64 && c[0] < 64,
+        Family::Blue => |c: &Rgb| c[2] >= 64 && c[2] >= c[0] && c[2] >= c[1] && c[0].min(c[1]) < 64,
+    };
+    let mut mask = vec![false; w * h];
+    let mut queue = std::collections::VecDeque::new();
+    let mut push = |i: usize, queue: &mut std::collections::VecDeque<usize>| {
+        if !mask[i] {
+            let rgb: Rgb = data[i * 4..i * 4 + 3].try_into().unwrap();
+            if predicate(&rgb) {
+                mask[i] = true;
+                queue.push_back(i);
+            }
+        }
+    };
+    for x in 0..w {
+        push(x, &mut queue);
+        push((h - 1) * w + x, &mut queue);
+    }
+    for y in 0..h {
+        push(y * w, &mut queue);
+        push(y * w + w - 1, &mut queue);
+    }
+    while let Some(i) = queue.pop_front() {
+        let x = i % w;
+        let y = i / w;
+        if x > 0 {
+            push(i - 1, &mut queue);
+        }
+        if x + 1 < w {
+            push(i + 1, &mut queue);
+        }
+        if y > 0 {
+            push(i - w, &mut queue);
+        }
+        if y + 1 < h {
+            push(i + w, &mut queue);
+        }
+    }
+    Some(mask)
+}
+
 pub fn choose_chroma_key(data: &[u8], w: usize, h: usize) -> KeyChoice {
     // Subject samples: a grid of ≤256 opaque pixels beyond the erase radius of
     // the detected flat background (sprite-gen auto: "excludes the detected
@@ -842,6 +961,9 @@ pub fn choose_chroma_key(data: &[u8], w: usize, h: usize) -> KeyChoice {
     let thr2 = DEFAULT_KEY_THRESHOLD * DEFAULT_KEY_THRESHOLD;
     let total = w * h;
     let stride = std::cmp::max(1, total / 256);
+    // 배경 판정은 두 층: (1) 모드 근접(기존 규칙) + (2) 경계 연결 크로마
+    // 패밀리 홍수(신규 — 회화적 변주를 샘플 오염에서 차단, Case 30).
+    let flood = chroma_border_flood(data, w, h);
     let mut samples: Vec<[u8; 3]> = Vec::new();
     let mut i = 0usize;
     while i < total && samples.len() < 256 {
@@ -849,7 +971,8 @@ pub fn choose_chroma_key(data: &[u8], w: usize, h: usize) -> KeyChoice {
             let rgb: [u8; 3] = data[i * 4..i * 4 + 3].try_into().unwrap();
             let is_background = bg_estimate
                 .map(|bg| dist2(&rgb, bg) <= thr2)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || flood.as_ref().map(|f| f[i]).unwrap_or(false);
             if !is_background {
                 samples.push(rgb);
             }

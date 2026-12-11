@@ -872,4 +872,215 @@ mod tests {
         std::fs::write(&out, &bytes).expect("sheet write");
         eprintln!("[t4] sheet saved: {}", out.display());
     }
+
+    // ── 크로마 배경 이탈률 실험 (무소속 카드 — 수치 비교가 본체) ─────────
+    //
+    // 대안 (a) 프롬프트 강화 / (b) 매트 폴백 확장을 같은 raw 입력 위에서
+    // 수치 비교한다. raw는 첫 실행에 생성·저장되고(시드 갱신 — 노드 캐시
+    // Case 11), 이후 실행은 raw를 재사용해 매트 규칙만 바꿔 재측정한다
+    // (before/after 공정 통제).
+    //
+    // 측정: border_mode 녹색 패밀리(G≥64·min(R,B)<64) 여부 = 이탈,
+    // keyed_px, 가시 커버리지(α≥128 비율 — 0% 과다키, >90% 무키),
+    // haze_overkey_px. raw는 %TEMP%/asm-chroma-exp/ 에 남는다.
+
+    /// raw PNG 한 장의 크로마 지표 한 줄 — 이탈률·keyed_px·커버리지·overkey.
+    fn chroma_measure_line(name: &str, png_bytes: &[u8]) -> String {
+        use base64::Engine;
+        let img = image::load_from_memory(png_bytes).unwrap().to_rgba8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let data = img.into_raw();
+        // 이탈 판정: 경계 링의 녹색 패밀리(G≥64·min(R,B)<64) 점유율 ≥60%면
+        // 크로마 배경이 존재한다 — 모드 flatness는 회화적 그린에 오답을 낸다.
+        let mut border_total = 0usize;
+        let mut border_green = 0usize;
+        for x in 0..w {
+            for y in [0usize, h - 1] {
+                let i = (y * w + x) * 4;
+                border_total += 1;
+                let (r, g, b) = (data[i], data[i + 1], data[i + 2]);
+                if g >= 64 && r.min(b) < 64 {
+                    border_green += 1;
+                }
+            }
+        }
+        for y in 0..h {
+            for x in [0usize, w - 1] {
+                let i = (y * w + x) * 4;
+                border_total += 1;
+                let (r, g, b) = (data[i], data[i + 1], data[i + 2]);
+                if g >= 64 && r.min(b) < 64 {
+                    border_green += 1;
+                }
+            }
+        }
+        let green_share = if border_total > 0 {
+            border_green * 100 / border_total
+        } else {
+            0
+        };
+        let green_family = green_share >= 60;
+        let mode = crate::matte::border_mode_colour(&data, w, h);
+        let report = crate::matte::remove_background_report(png_bytes)
+            .unwrap_or_else(|e| panic!("{name}: matte failed: {e}"));
+        let st = &report.stats;
+        // 가시 커버리지 — 매트 후 α≥128 비율 (0% 과다키, >90% 무키).
+        let alpha = base64::engine::general_purpose::STANDARD
+            .decode(report.png_base64.as_bytes())
+            .unwrap();
+        let visible = alpha.chunks_exact(4).filter(|p| p[3] >= 128).count();
+        let coverage = visible * 100 / (alpha.len() / 4).max(1);
+        let key_name = st
+            .key
+            .map(|k| format!("{:?}", k))
+            .unwrap_or_else(|| "none".into());
+        format!(
+            "{name}: escape={} green_share={green_share}% mode={:?} key={} sel={:?} keyed_px={} coverage={coverage}% haze_overkey={}",
+            !green_family, mode, key_name, st.key_selection, st.keyed_px, report.haze_overkey_px
+        )
+    }
+
+    #[test]
+    fn chroma_measure_saved_raws() {
+        // 저장된 raw 전부를 현재 매트 규칙으로 재측정한다 (ignored 아님 —
+        // 파일이 없으면 조용히 건너뛴다; 수치는 live 실행의 콘솔/Case 참조).
+        use base64::Engine;
+        let dir = std::env::temp_dir().join("asm-chroma-exp");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            eprintln!("[chroma] no saved raws at {} — live_chroma_escape_experiment 먼저", dir.display());
+            return;
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".png"))
+            .collect();
+        names.sort();
+        eprintln!("[chroma] === AFTER-measure of {} raws (current rules) ===", names.len());
+        for name in names {
+            let Ok(bytes) = std::fs::read(dir.join(&name)) else { continue };
+            let line = chroma_measure_line(&name, &bytes);
+            eprintln!("[chroma] {line}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ComfyUI on 8188 (SDXL for T1, klein base+4walk for T4)"]
+    async fn live_chroma_escape_experiment() {
+        let dir = std::env::temp_dir().join("asm-chroma-exp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+
+        // ── T1 (SDXL+pixel-art-xl): 3 변주 × 6 시드 ────────────────────
+        let variants: [(&str, &str, &str); 3] = [
+            ("v0", "", ""), // 기준선 — 템플릿 내장 접미사만
+            (
+                "v1",
+                ", uniform solid color #00FF00 backdrop covering the entire background, absolutely flat",
+                "",
+            ),
+            (
+                "v2",
+                ", solid uniform chroma key green #00FF00 background, absolutely flat, no texture, no gradient",
+                ", textured background, gradient background, background details, background shadows",
+            ),
+        ];
+        for (vi, suffix, neg_suffix) in variants {
+            for i in 0..6usize {
+                let out_path = dir.join(format!("t1-{vi}-{i}.png"));
+                if out_path.exists() {
+                    continue; // raw 재사용 — 재측정 공정 통제
+                }
+                let mut params = serde_json::Map::new();
+                params.insert(
+                    "prompt".into(),
+                    serde_json::json!(format!(
+                        "a red potion bottle, game item icon, crisp pixel art{suffix}"
+                    )),
+                );
+                params.insert(
+                    "negative".into(),
+                    serde_json::json!(format!("blurry, low quality{neg_suffix}")),
+                );
+                params.insert("width".into(), serde_json::json!(1024));
+                params.insert("height".into(), serde_json::json!(1024));
+                params.insert(
+                    "seed".into(),
+                    serde_json::json!(crate::comfy::random_seed()),
+                );
+                // T1 필수 파라미터 — comfy_generate 명령의 ensure_param 기본과 같다.
+                params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+                params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA));
+                params.insert("lora_strength_model".into(), serde_json::json!(0.8));
+                params.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+                let generated = manager
+                    .generate(crate::template::TemplateKind::T1Icon, params, handle.clone(), None)
+                    .await
+                    .expect("t1 generation");
+                let png = generated.image_data_url.split(',').nth(1).unwrap();
+                let bytes = base64::engine::general_purpose::STANDARD.decode(png).unwrap();
+                std::fs::write(&out_path, &bytes).unwrap();
+                eprintln!("[chroma] saved {} ({} bytes)", out_path.display(), bytes.len());
+            }
+        }
+
+        // ── T4 (klein base+4walk): 6 시드 (앵커 프롬프트) ───────────────
+        let master = cut_png([180, 60, 30], 0);
+        let tmp_master = dir.join("master-fixture.png");
+        std::fs::write(
+            &tmp_master,
+            base64::engine::general_purpose::STANDARD.decode(&master).unwrap(),
+        )
+        .unwrap();
+        let master_name = manager
+            .upload_reference(tmp_master.to_str().unwrap())
+            .await
+            .expect("master upload");
+        for i in 0..6usize {
+            let out_path = dir.join(format!("t4-{i}.png"));
+            if out_path.exists() {
+                continue;
+            }
+            let mut params = serde_json::Map::new();
+            params.insert(
+                "prompt".into(),
+                serde_json::json!(format!(
+                    "a knight in armor with a red plume — {}",
+                    Direction::Front.prompt_suffix()
+                )),
+            );
+            params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+            params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+            params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+            params.insert("lora_strength".into(), serde_json::json!(1.0));
+            params.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+            params.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+            params.insert("reference_image".into(), serde_json::json!(master_name));
+            params.insert("seed".into(), serde_json::json!(crate::comfy::random_seed()));
+            let generated = manager
+                .generate(crate::template::TemplateKind::T4Direction, params, handle.clone(), None)
+                .await
+                .expect("t4 generation");
+            let png = generated.image_data_url.split(',').nth(1).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(png).unwrap();
+            std::fs::write(&out_path, &bytes).unwrap();
+            eprintln!("[chroma] saved {} ({} bytes)", out_path.display(), bytes.len());
+        }
+
+        // ── 기준(현재 규칙) 측정 ────────────────────────────────────────
+        eprintln!("[chroma] === BEFORE-measure (current rules) ===");
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".png") || name.starts_with("master") {
+                continue;
+            }
+            let bytes = std::fs::read(entry.path()).unwrap();
+            let line = chroma_measure_line(&name, &bytes);
+            eprintln!("[chroma] {line}");
+        }
+    }
+
+
 }
