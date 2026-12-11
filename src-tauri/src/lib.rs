@@ -3,6 +3,7 @@ mod comfy;
 mod loopcheck;
 mod kenney_indexer;
 mod queue;
+mod recovery;
 mod style_anchor;
 mod t4;
 mod t5;
