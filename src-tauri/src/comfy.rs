@@ -21,6 +21,12 @@ const POLL_INTERVAL_MS: u64 = 2_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const DEFAULT_CHECKPOINT: &str = "sd_xl_base_1.0.safetensors";
 pub const DEFAULT_LORA: &str = "pixel-art-xl.safetensors";
+/// T4 세트 — klein base 4B + 4walk LoRA (Apache-2.0, HF svntax-dev).
+/// distilled는 4walk LoRA 품질을 파괴한다(README 명시) — base만 사용.
+pub const DEFAULT_KLEIN_BASE: &str = "flux-2-klein-base-4b.safetensors";
+pub const DEFAULT_LORA_4WALK: &str = "pixel_4walk_small_flux2_klein_base_4b_v1.safetensors";
+pub const DEFAULT_CLIP_QWEN: &str = "qwen_3_4b.safetensors";
+pub const DEFAULT_VAE_FLUX2: &str = "flux2-vae.safetensors";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GpuInfo {
@@ -71,7 +77,7 @@ pub(crate) enum GenFail {
 }
 
 impl GenFail {
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             GenFail::Fatal(m) => m,
             GenFail::Retryable { message, .. } => message,
@@ -615,7 +621,18 @@ impl ComfyManager {
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("png");
-        let mut ext: String = raw_ext
+        self.upload_reference_bytes(&bytes, raw_ext).await
+    }
+
+    /// In-memory reference upload (T4 2단계: 앵커 컷을 스테이지2 참조로).
+    /// 파일 경로 없이 바이트를 ComfyUI input으로 올린다 — LoadImage 이름 반환은
+    /// upload_reference와 같은 계약.
+    pub async fn upload_reference_bytes(
+        &self,
+        bytes: &[u8],
+        ext_hint: &str,
+    ) -> Result<String, GenFail> {
+        let mut ext: String = ext_hint
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
             .take(6)
@@ -631,7 +648,7 @@ impl ComfyManager {
             .text("type", "input")
             .part(
                 "image",
-                reqwest::multipart::Part::bytes(bytes).file_name(name.clone()),
+                reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(name.clone()),
             );
         let resp = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))

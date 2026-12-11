@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 pub const T1_JSON: &str = include_str!("../templates/t1_icon.json");
 pub const T3_JSON: &str = include_str!("../templates/t3_master_still.json");
 pub const T3_REF_JSON: &str = include_str!("../templates/t3_master_still_ref.json");
+pub const T4_JSON: &str = include_str!("../templates/t4_direction.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateKind {
@@ -30,18 +31,23 @@ pub enum TemplateKind {
     /// T3 변주 — 레퍼런스 img2img (LoadImage→VAEEncode→KSampler, denoise<1).
     /// `t3_master_still`에 reference_image가 공급되면 커맨드 계층이 자동 라우팅.
     T3MasterStillRef,
+    /// T4 — 방향 정지 1컷 (klein base 4B + 4walk LoRA, 512², 레퍼런스 edit).
+    /// 4컷은 t4.rs 2단계 앵커 드라이버가 이 템플릿을 방향별로 4번 구동한다 —
+    /// 스테이지1은 마스터 스틸 참조, 스테이지2는 앵커 참조(base 재부착 금지).
+    T4Direction,
 }
 
 impl TemplateKind {
-    pub const ALL: [TemplateKind; 3] = [
+    pub const ALL: [TemplateKind; 4] = [
         TemplateKind::T1Icon,
         TemplateKind::T3MasterStill,
         TemplateKind::T3MasterStillRef,
+        TemplateKind::T4Direction,
     ];
 
     /// UI 갤러리에 노출할 템플릿만 — 변주는 레퍼런스 입력 유무로 자동 선택된다.
-    pub fn user_facing() -> [TemplateKind; 2] {
-        [TemplateKind::T1Icon, TemplateKind::T3MasterStill]
+    pub fn user_facing() -> [TemplateKind; 3] {
+        [TemplateKind::T1Icon, TemplateKind::T3MasterStill, TemplateKind::T4Direction]
     }
 
     pub fn id(self) -> &'static str {
@@ -49,6 +55,7 @@ impl TemplateKind {
             TemplateKind::T1Icon => "t1_icon",
             TemplateKind::T3MasterStill => "t3_master_still",
             TemplateKind::T3MasterStillRef => "t3_master_still_ref",
+            TemplateKind::T4Direction => "t4_direction",
         }
     }
 
@@ -57,6 +64,7 @@ impl TemplateKind {
             TemplateKind::T1Icon => "T1 · 아이콘 (단건)",
             TemplateKind::T3MasterStill => "T3 · 캐릭터 마스터 스틸",
             TemplateKind::T3MasterStillRef => "T3 · 캐릭터 마스터 스틸 (레퍼런스)",
+            TemplateKind::T4Direction => "T4 · 방향 정지 1컷 (klein base)",
         }
     }
 
@@ -65,6 +73,7 @@ impl TemplateKind {
             TemplateKind::T1Icon => T1_JSON,
             TemplateKind::T3MasterStill => T3_JSON,
             TemplateKind::T3MasterStillRef => T3_REF_JSON,
+            TemplateKind::T4Direction => T4_JSON,
         }
     }
 
@@ -449,7 +458,7 @@ mod tests {
     #[test]
     fn user_facing_hides_internal_variant() {
         let ids: Vec<&str> = TemplateKind::user_facing().iter().map(|k| k.id()).collect();
-        assert_eq!(ids, vec!["t1_icon", "t3_master_still"]);
+        assert_eq!(ids, vec!["t1_icon", "t3_master_still", "t4_direction"]);
         assert!(
             !ids.contains(&"t3_master_still_ref"),
             "variant must be auto-routed, not user-pickable"
@@ -505,6 +514,16 @@ mod tests {
                 TemplateKind::T3MasterStillRef => {
                     let mut p = t3_ref_params(&prompt);
                     p.insert("reference_image".into(), json!(ref_name));
+                    p
+                }
+                TemplateKind::T4Direction => {
+                    let mut p = t3_ref_params(&prompt);
+                    p.insert("reference_image".into(), json!(ref_name));
+                    p.insert("ckpt_name".into(), json!("flux-2-klein-base-4b.safetensors"));
+                    p.insert("lora_name".into(), json!("pixel_4walk_small_flux2_klein_base_4b_v1.safetensors"));
+                    p.insert("lora_strength".into(), json!(1.0));
+                    p.insert("clip_name".into(), json!("qwen_3_4b.safetensors"));
+                    p.insert("vae_name".into(), json!("flux2-vae.safetensors"));
                     p
                 }
             };

@@ -107,7 +107,8 @@ pub fn check_cell_fit(name: &str, w: usize, h: usize, cell_size: usize) -> Resul
 
 /// HD PNG 한 장 → 매트(크로마키) → 프리셋 스냅(아이콘별 독립 팔레트·아웃라인)
 /// → RGBA. 반환 (w, h, rgba). 항목 단위 실패는 Process로 흡수된다.
-fn process_icon(
+/// T4가 컷 처리에 재사용한다(팔레트는 t4가 컷 후 shared 재적용한다).
+pub(crate) fn process_icon(
     name: &str,
     png_base64: &str,
     cell_size: usize,

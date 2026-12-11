@@ -349,6 +349,8 @@ function App() {
 
       <BatchSection reachable={reachable} />
 
+      <T4Section reachable={reachable} />
+
       <section className="card">
         <div className="card-title">GPU</div>
         <div className="chips">
@@ -524,6 +526,180 @@ function BatchSection({ reachable }: { reachable: boolean }) {
       )}
       {message && <p className="message">{message}</p>}
       {!reachable && <p className="muted">ComfyUI 기동 후 배치 가능</p>}
+    </section>
+  );
+}
+
+// T4 4방향 정지 — 승인된 마스터 스틸 → 2단계 앵커(front=마스터 참조 →
+// left/right/back=앵커 참조, base 재부착 금지) → shared 팔레트 → 4방향 시트.
+// 방향 게이트는 기록 전용 — 판정이 어긋나도 실패로 만들지 않는다.
+type T4GateWire = { direction: string; detected: string; verdict: string };
+
+type T4CutResultWire = {
+  direction: string;
+  status: "success" | "failed";
+  reference?: string | null;
+  seed?: number | null;
+  attempts: number;
+  reason?: string | null;
+};
+
+type T4ReportWire = {
+  results: T4CutResultWire[];
+  gates: T4GateWire[];
+  shared_palette_size: number;
+  success_count: number;
+  cell_size: number;
+  sheet_png_base64?: string | null;
+};
+
+type T4Progress = { stage: number; direction: string; phase: string };
+
+function T4Section({ reachable }: { reachable: boolean }) {
+  const [masterPath, setMasterPath] = useState("");
+  const [prompt, setPrompt] = useState("a knight in armor with a red plume");
+  const [cellSize, setCellSize] = useState(32);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<T4Progress | null>(null);
+  const [report, setReport] = useState<T4ReportWire | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let unlisten: UnlistenFn | undefined;
+    listen<T4Progress>("t4-progress", (e) => setProgress(e.payload)).then((u) => {
+      unlisten = u;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  async function onRun() {
+    setBusy(true);
+    setMessage(null);
+    setReport(null);
+    setProgress(null);
+    try {
+      const r = await invoke<T4ReportWire>("t4_generate_sheet", {
+        masterStillPath: masterPath.trim(),
+        characterPrompt: prompt.trim(),
+        negative: null,
+        seed: null,
+        cellSize,
+        assetId: null,
+        directions: null,
+        detailBias: null,
+        outputDir: null,
+      });
+      setReport(r);
+      setMessage(
+        `4방향 시트 완료 — 성공 ${r.success_count}/4 · shared 팔레트 ${r.shared_palette_size}색`,
+      );
+    } catch (e) {
+      setMessage(`T4 실패: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const phaseLabel = (p: string) =>
+    p === "generating"
+      ? "생성"
+      : p === "processing"
+        ? "후처리"
+        : p === "palette"
+          ? "shared 팔레트"
+          : p === "assembling"
+            ? "조립"
+            : "완료";
+  const verdictLabel = (v: string) =>
+    v === "match" ? "일치" : v === "mismatch" ? "불일치" : "판단보류";
+
+  return (
+    <section className="card">
+      <div className="card-title">
+        T4 · 4방향 정지 (klein base 4B + 4walk LoRA — 2단계 앵커·shared 팔레트)
+      </div>
+      <div className="field-row">
+        <label className="field">
+          <span>승인된 마스터 스틸 경로 (큐레이션 curated/ 또는 샘플)</span>
+          <input
+            value={masterPath}
+            onChange={(e) => setMasterPath(e.currentTarget.value)}
+            placeholder="D:\game\curated\master-still.png"
+            disabled={!reachable || busy}
+          />
+        </label>
+      </div>
+      <label className="field">
+        <span>캐릭터 프롬프트</span>
+        <input
+          value={prompt}
+          onChange={(e) => setPrompt(e.currentTarget.value)}
+          disabled={!reachable || busy}
+        />
+      </label>
+      <div className="field-row">
+        <label className="field small">
+          <span>셀 프리셋</span>
+          <select
+            value={cellSize}
+            onChange={(e) => setCellSize(Number(e.currentTarget.value))}
+            disabled={!reachable || busy}
+          >
+            <option value={16}>16</option>
+            <option value={32}>32</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={onRun}
+          disabled={!reachable || busy || !masterPath.trim()}
+        >
+          {busy ? "4컷 생성 중…" : "4방향 시트 생성"}
+        </button>
+      </div>
+      {progress && busy && (
+        <p className="message">
+          [스테이지 {progress.stage}] {progress.direction} — {phaseLabel(progress.phase)}
+        </p>
+      )}
+      {report && (
+        <>
+          <ul className="batch-results">
+            {report.results.map((r) => (
+              <li key={r.direction} className={r.status === "success" ? "ok" : "err"}>
+                {r.direction} ({r.reference ?? "?"} 참조) —{" "}
+                {r.status === "success" ? `성공 (seed ${r.seed})` : `실패: ${r.reason}`}
+              </li>
+            ))}
+          </ul>
+          <div className="chips">
+            {report.gates.map((g) => (
+              <span
+                key={g.direction}
+                className={`chip ${g.verdict === "match" ? "chip-ok" : g.verdict === "mismatch" ? "chip-warn" : "chip-pending"}`}
+                title="방향 게이트 — 기록 전용 (디텍터는 틀릴 수 있다)"
+              >
+                {g.direction}: 판독 {g.detected} · {verdictLabel(g.verdict)}
+              </span>
+            ))}
+          </div>
+          {report.sheet_png_base64 && (
+            <div className="result">
+              <img
+                src={`data:image/png;base64,${report.sheet_png_base64}`}
+                alt="t4 sheet"
+                className="sheet-preview"
+              />
+              <div className="result-meta">
+                4방향 시트 · 셀 {report.cell_size}px · shared 팔레트{" "}
+                {report.shared_palette_size}색
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {message && <p className="message">{message}</p>}
+      {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
     </section>
   );
 }

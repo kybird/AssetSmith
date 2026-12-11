@@ -1,5 +1,6 @@
 mod batch;
 mod comfy;
+mod t4;
 mod curation;
 mod gates;
 mod matte;
@@ -351,6 +352,161 @@ fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManife
 /// 런 스냅샷 — Review 화면이 한 번 받는 것. 격자 피치는 여기서 **서버 1회**
 /// 측정한다(계약 ⑪ — 검출은 서버, 워프만 클라 미러). 표시 계약 4요소의
 /// 충족 여부도 함께 돌려 화면 기동 시 self-report 한다.
+// ── T4 4방향 정지 (M3 — 2단계 앵커 + shared 팔레트) ───────────────────
+
+/// 승인된 마스터 스틸 → 4컷 정지 시트(front/left/right/back).
+/// 스테이지1 앵커는 마스터 참조, 스테이지2는 앵커 참조(base 재부착 금지 —
+/// 드라이버가 CutReference로 강제). 4컷은 shared 팔레트를 공유한다.
+/// 진행은 t4-progress 이벤트, 전 컷 상태+방향 게이트(기록 전용)는 결과에.
+#[tauri::command]
+async fn t4_generate_sheet(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    master_still_path: String,
+    character_prompt: String,
+    negative: Option<String>,
+    seed: Option<u64>,
+    cell_size: Option<u32>,
+    asset_id: Option<String>,
+    directions: Option<Vec<String>>,
+    detail_bias: Option<bool>,
+    output_dir: Option<String>,
+) -> Result<t4::T4Report, String> {
+    use tauri::Emitter;
+    use base64::Engine;
+    let master_path = master_still_path.trim().to_string();
+    if master_path.is_empty() {
+        return Err("마스터 스틸 경로가 비어 있다 — 승인된 스틸(또는 샘플)이 필요하다".into());
+    }
+    if !std::path::Path::new(&master_path).is_file() {
+        return Err(format!("마스터 스틸을 못 읽는다: {master_path}"));
+    }
+    let cell_size = cell_size.unwrap_or(32);
+    if cell_size != 16 && cell_size != 32 {
+        return Err(format!("cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다"));
+    }
+    let dirs: Vec<t4::Direction> = match directions {
+        None => t4::DIRECTIONS_ALL.to_vec(),
+        Some(list) => {
+            let mut out = Vec::new();
+            for d in &list {
+                let dir = t4::Direction::from_str(d).ok_or_else(|| {
+                    format!("모르는 방향 '{d}' — front|left|right|back 중 하나다 (loud reject)")
+                })?;
+                if !out.contains(&dir) {
+                    out.push(dir);
+                }
+            }
+            if out.is_empty() {
+                return Err("빈 방향 목록 — 최소 front가 필요하다".into());
+            }
+            out
+        }
+    };
+    let manager = state.inner();
+    let negative = negative.unwrap_or_else(|| DEFAULT_NEGATIVE.to_string());
+    let detail_bias = detail_bias.unwrap_or(true);
+    let asset = asset_id.unwrap_or_else(|| "t4-sheet".to_string());
+    let report = t4::run_t4(
+        &master_path,
+        character_prompt.trim(),
+        &dirs,
+        cell_size as usize,
+        &asset,
+        "keyboard",
+        detail_bias,
+        |stage, dir, phase| {
+            let _ = app.emit(
+                "t4-progress",
+                serde_json::json!({ "stage": stage, "direction": dir, "phase": phase }),
+            );
+        },
+        |item, reference| {
+            let manager = manager;
+            let app = app.clone();
+            let negative = negative.clone();
+            let seed = seed;
+            async move {
+                // 참조 결합 — 스테이지1은 마스터 파일(경로가 참조명), 스테이지2는
+                // 앵커 바이트. base 재부착은 드라이버가 구조적으로 못 하게 한다.
+                let reference_name = match &reference {
+                    t4::CutReference::Master(path) => manager
+                        .upload_reference(path)
+                        .await
+                        .map_err(|e| t4::ItemFail::Generate {
+                            attempts: 1,
+                            message: e.message().to_string(),
+                            seeds: vec![],
+                        })?,
+                    t4::CutReference::Anchor(b64) => {
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(b64.as_bytes())
+                            .map_err(|e| t4::ItemFail::Process {
+                                message: format!("앵커 base64 디코딩 실패: {e}"),
+                            })?;
+                        manager
+                            .upload_reference_bytes(&bytes, "png")
+                            .await
+                            .map_err(|e| t4::ItemFail::Generate {
+                                attempts: 1,
+                                message: e.message().to_string(),
+                                seeds: vec![],
+                            })?
+                    }
+                };
+                let mut params = serde_json::Map::new();
+                params.insert("prompt".into(), serde_json::json!(item.prompt));
+                params.insert("negative".into(), serde_json::json!(negative));
+                // klein base 4B만 — distilled는 4walk LoRA 품질을 파괴한다 (README 명시).
+                params.insert("ckpt_name".into(), serde_json::json!(comfy::DEFAULT_KLEIN_BASE));
+                params.insert("lora_name".into(), serde_json::json!(comfy::DEFAULT_LORA_4WALK));
+                params.insert("lora_strength".into(), serde_json::json!(1.0));
+                params.insert("clip_name".into(), serde_json::json!(comfy::DEFAULT_CLIP_QWEN));
+                params.insert("vae_name".into(), serde_json::json!(comfy::DEFAULT_VAE_FLUX2));
+                params.insert("reference_image".into(), serde_json::json!(reference_name));
+                // 시드+latent 조합 — latent는 템플릿이 512²로 고정, 시드는
+                // 지정 또는 무작위 (하나로 제한 금지 — 둘 다 고정 계약).
+                params.insert(
+                    "seed".into(),
+                    serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
+                );
+                let generated = manager
+                    .generate(TemplateKind::T4Direction, params, app, None)
+                    .await
+                    .map_err(|e| t4::ItemFail::Generate {
+                        attempts: e.attempts,
+                        message: e.message,
+                        seeds: e.seeds,
+                    })?;
+                let png = generated
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| t4::ItemFail::Process {
+                        message: "생성 결과가 data URL이 아니다".into(),
+                    })?;
+                Ok(t4::Generated {
+                    png_base64: png,
+                    seed: generated.seed,
+                    attempts: 1,
+                    params: generated.params,
+                })
+            }
+        },
+    )
+    .await?;
+    if let Some(dir) = output_dir {
+        let deliverable = report
+            .deliverable
+            .as_ref()
+            .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
+        let written = unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
+        eprintln!("assetsmith: t4 deliverable written to {}", written.display());
+    }
+    Ok(report)
+}
+
 #[tauri::command]
 fn curation_open(run_dir: String) -> Result<serde_json::Value, String> {
     let (dir, run, manifest) = resolve_run(&run_dir)?;
@@ -599,6 +755,7 @@ pub fn run() {
             comfy_runtime_info,
             comfy_generate,
             batch_generate_icons,
+            t4_generate_sheet,
             curation_open,
             curation_save,
             curation_frame,

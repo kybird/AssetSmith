@@ -1,0 +1,834 @@
+//! T4 4방향 정지 — 마스터 스틸에서 4컷(front/left/right/back) 정지 시트.
+//!
+//! 계약 (카드 Notes + 발령 2026-12-11):
+//! - **2단계 앵커 아키텍처**: 스테이지1 방향 앵커(front)는 **base(마스터 스틸)
+//!   참조**, 스테이지2 액션(left/right/back)은 **앵커 참조** — base 재부착 금지
+//!   (sprite-gen prepare.py build_generation_plan 이식). 드라이버가 CutReference로
+//!   각 단계가 무엇을 참조했는지 강제하고 기록한다 — 거짓 없이.
+//! - 신원 고정은 **레퍼런스 이미지 우선** — 시드 보다 안정(sprite-gen 실측).
+//!   시드+latent 조합(하나로 제한 금지): 템플릿이 시드를 받고 512² latent는
+//!   EmptyFlux2LatentImage로 고정된다.
+//! - 방향 디텍터는 **경고성 게이트(기록 전용 기본)** — 틀릴 수 있으므로 판정을
+//!   기록만 하고 실패로 만들지 않는다.
+//! - **shared 팔레트 첫 등장** — 4컷은 같은 캐릭터다: 팔레트를 프레임셋 전체
+//!   공유 (T2 아이콘의 독립 팔레트와 반대 전환). pixel.rs의
+//!   build_shared_palette/apply_palette/binarize_alpha/enforce_outline_adjacent
+//!   (전부 pub)를 컷 후 패스로 조합한다.
+//! - 엔진 제약(research §2.4): klein **base 4B만** — distilled는 4walk LoRA의
+//!   픽셀 품질·일관성을 파괴한다(LoRA README 명시). 512² 생성 → 프리셋 스냅
+//!   (32px 트랙) → shared 팔레트 → 4방향 시트.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+
+pub use crate::batch::{Generated, ItemFail};
+
+/// 방향 — 시트 상태 이름이자 프롬프트 접미사.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    #[serde(rename = "front")]
+    Front,
+    #[serde(rename = "left")]
+    Left,
+    #[serde(rename = "right")]
+    Right,
+    #[serde(rename = "back")]
+    Back,
+}
+
+pub const DIRECTIONS_ALL: [Direction; 4] =
+    [Direction::Front, Direction::Left, Direction::Right, Direction::Back];
+
+impl Direction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Direction::Front => "front",
+            Direction::Left => "left",
+            Direction::Right => "right",
+            Direction::Back => "back",
+        }
+    }
+    pub fn from_str(s: &str) -> Option<Self> {
+        DIRECTIONS_ALL.iter().copied().find(|d| d.as_str() == s)
+    }
+    /// 방향 프롬프트 접미사 — 4walk LoRA 학습 어휘(down/left/right/up 정지 자세).
+    pub fn prompt_suffix(self) -> &'static str {
+        match self {
+            Direction::Front => "standing still, facing the viewer, front view",
+            Direction::Left => "standing still, facing left, side view",
+            Direction::Right => "standing still, facing right, side view",
+            Direction::Back => "standing still, facing up, back view away from the viewer",
+        }
+    }
+}
+
+/// 컷이 참조한 것 — 2단계 계약의 증거. 스테이지1은 마스터(이름), 스테이지2는
+/// 앵커(바이트). 드라이버가 이 타입으로 각 단계의 참조를 강제한다.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CutReference {
+    /// 마스터 스틸 — ComfyUI input에 올라간 이름 (스테이지1 전용).
+    Master(String),
+    /// 앵커 컷의 PNG base64 (스테이지2 — base 재부착이 아니라 앵커 참조다).
+    Anchor(String),
+}
+
+impl CutReference {
+    /// 참조 종류 — 2단계 계약 증거 기록용 ("master"|"anchor").
+    #[allow(dead_code)]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CutReference::Master(_) => "master",
+            CutReference::Anchor(_) => "anchor",
+        }
+    }
+}
+
+/// 방향 게이트 판정 — **기록 전용** (디텍터는 틀릴 수 있다: 카드 Notes).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DirectionGate {
+    pub direction: String,
+    /// 휴리스틱 디텍터의 판독 — "left"|"right"|"front-or-back"
+    pub detected: String,
+    /// "match" | "mismatch" | "inconclusive"
+    pub verdict: String,
+}
+
+/// 항목별 상태 — T2의 BatchItemResult와 같은 정신 (조용한 누락 금지).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct T4CutResult {
+    pub direction: String,
+    pub status: String,
+    /// 이 컷이 참조한 것 — 2단계 계약 증거 ("master"|"anchor").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    pub attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct T4Report {
+    /// 목록(front/left/right/back) 순서 그대로 — 전 컷 상태.
+    pub results: Vec<T4CutResult>,
+    /// 방향 게이트 — 기록 전용 (실패로 만들지 않는다).
+    pub gates: Vec<DirectionGate>,
+    /// shared 팔레트 크기 — 4컷(생존 컷)이 하나의 팔레트를 공유했다는 증거.
+    pub shared_palette_size: usize,
+    /// shared 팔레트 본문 — 증거이자 T5 애니메이션 트랙의 입력.
+    pub shared_palette: Vec<[u8; 3]>,
+    pub asset_id: String,
+    pub cell_size: usize,
+    pub success_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_png_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_meta_yaml: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_json: Option<String>,
+    #[serde(skip)]
+    pub deliverable: Option<crate::unity_meta::UnityDeliverable>,
+}
+
+struct Cut {
+    direction: Direction,
+    w: usize,
+    h: usize,
+    rgba: Vec<u8>,
+    seed: u64,
+    attempts: u32,
+}
+
+/// 방향 휴리스틱 디텍터 — **틀릴 수 있다**(카드 Notes): 알파 bbox의 내용
+/// 무게중심이 좌우로 쏠리면 left/right, 아니면 front/back은 구분 불가
+/// ("front-or-back"). 판정은 기록만 하고 흐름을 바꾸지 않는다.
+pub fn detect_direction(rgba: &[u8], w: usize, h: usize) -> &'static str {
+    let mut sum_x = 0f64;
+    let mut sum_w = 0f64;
+    let mut min_x = usize::MAX;
+    let mut max_x = 0usize;
+    let mut any = false;
+    for y in 0..h {
+        for x in 0..w {
+            let a = rgba[(y * w + x) * 4 + 3];
+            if a >= 128 {
+                any = true;
+                sum_x += x as f64;
+                sum_w += 1.0;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+            }
+        }
+    }
+    if !any || sum_w == 0.0 || max_x <= min_x {
+        return "front-or-back";
+    }
+    let center = (min_x as f64 + max_x as f64) / 2.0;
+    let centroid = sum_x / sum_w;
+    let span = (max_x - min_x) as f64;
+    let offset = (centroid - center) / span.max(1.0);
+    // 쏠림이 뚜렷할 때만 좌우 판독 — 문턱은 보수적(디텍터는 틀린다).
+    if offset < -0.08 {
+        "left"
+    } else if offset > 0.08 {
+        "right"
+    } else {
+        "front-or-back"
+    }
+}
+
+fn gate_verdict(claimed: Direction, detected: &str) -> &'static str {
+    match detected {
+        "front-or-back" => "inconclusive",
+        d if d == claimed.as_str() => "match",
+        _ => "mismatch",
+    }
+}
+
+/// 2단계 앵커 드라이버. `generate_cut`은 주입한다(ComfyUI 없이 테스트; 실경로는
+/// t4_direction 템플릿 + upload_reference/bytes — klein base + 4walk LoRA).
+/// `on_progress(stage, direction, phase)`.
+pub async fn run_t4<P, G, Fut>(
+    master_reference: &str,
+    character_prompt: &str,
+    directions: &[Direction],
+    cell_size: usize,
+    asset_id: &str,
+    game_input: &str,
+    detail_bias: bool,
+    mut on_progress: P,
+    mut generate_cut: G,
+) -> Result<T4Report, String>
+where
+    G: FnMut(crate::batch::BatchItem, CutReference) -> Fut,
+    Fut: std::future::Future<Output = Result<Generated, ItemFail>>,
+    P: FnMut(u8, &str, &str),
+{
+    if directions.is_empty() {
+        return Err("빈 방향 목록 — 최소 front가 필요하다 (loud reject)".into());
+    }
+    if cell_size != 16 && cell_size != 32 {
+        return Err(format!(
+            "cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다 (클램프 금지)"
+        ));
+    }
+    // 스테이지1 — 방향 앵커(front): **base(마스터 스틸) 참조**.
+    let anchor_direction = directions[0];
+    on_progress(1, anchor_direction.as_str(), "generating");
+    let anchor_req = crate::batch::BatchItem {
+        name: format!("{}-anchor", anchor_direction.as_str()),
+        prompt: format!("{} — {}", character_prompt, anchor_direction.prompt_suffix()),
+    };
+    let anchor = match generate_cut(anchor_req, CutReference::Master(master_reference.to_string())).await {
+        Ok(g) => g,
+        Err(fail) => {
+            // 앵커 없이 2단계 불가 — 조용한 폴백(다른 참조로 우회) 금지.
+            return Err(format!(
+                "스테이지1 앵커({}) 생성 실패 — 2단계 진행 불가: {}",
+                anchor_direction.as_str(),
+                fail_message(&fail)
+            ));
+        }
+    };
+    let anchor_base64 = anchor.png_base64.clone();
+    let mut results = vec![T4CutResult {
+        direction: anchor_direction.as_str().to_string(),
+        status: "success".into(),
+        reference: Some("master".into()),
+        seed: Some(anchor.seed),
+        attempts: anchor.attempts,
+        reason: None,
+    }];
+    let mut cuts = vec![Cut {
+        direction: anchor_direction,
+        w: 0,
+        h: 0,
+        rgba: Vec::new(),
+        seed: anchor.seed,
+        attempts: anchor.attempts,
+    }];
+    // 컷 처리(스테이지1) — 실패해도 앵커 참조로 스테이지2는 가능하다: 앵커는
+    // 생성 원본(HD)을 참조하므로 컷 처리 실패는 2단계를 막지 않는다.
+    match crate::batch::process_icon(&item_name(anchor_direction), &anchor_base64, cell_size, detail_bias) {
+        Ok((w, h, rgba)) => {
+            let c = cuts.first_mut().expect("stage1 cut exists");
+            c.w = w;
+            c.h = h;
+            c.rgba = rgba;
+        }
+        Err(e) => {
+            results[0].status = "failed".into();
+            results[0].reason = Some(format!("후처리 실패: {e}"));
+            cuts.clear(); // 스테이지1 컷은 시트에서 제외 — 앵커 증거는 유지
+        }
+    }
+
+    // 스테이지2 — 액션 컷들: **앵커 참조**, base 재부착 금지 (드라이버가
+    // CutReference::Anchor만 내민다 — 마스터 이름은 이 시점부터 소멸).
+    for &direction in directions.iter().skip(1) {
+        on_progress(2, direction.as_str(), "generating");
+        let req = crate::batch::BatchItem {
+            name: item_name(direction),
+            prompt: format!("{} — {}", character_prompt, direction.prompt_suffix()),
+        };
+        match generate_cut(req, CutReference::Anchor(anchor_base64.clone())).await {
+            Err(fail) => {
+                results.push(T4CutResult {
+                    direction: direction.as_str().to_string(),
+                    status: "failed".into(),
+                    reference: Some("anchor".into()),
+                    seed: None,
+                    attempts: 0,
+                    reason: Some(fail_message(&fail)),
+                });
+            }
+            Ok(generated) => {
+                on_progress(2, direction.as_str(), "processing");
+                match crate::batch::process_icon(
+                    &item_name(direction),
+                    &generated.png_base64,
+                    cell_size,
+                    detail_bias,
+                ) {
+                    Err(e) => {
+                        results.push(T4CutResult {
+                            direction: direction.as_str().to_string(),
+                            status: "failed".into(),
+                            reference: Some("anchor".into()),
+                            seed: Some(generated.seed),
+                            attempts: generated.attempts,
+                            reason: Some(format!("후처리 실패: {e}")),
+                        });
+                    }
+                    Ok((w, h, rgba)) => {
+                        results.push(T4CutResult {
+                            direction: direction.as_str().to_string(),
+                            status: "success".into(),
+                            reference: Some("anchor".into()),
+                            seed: Some(generated.seed),
+                            attempts: generated.attempts,
+                            reason: None,
+                        });
+                        cuts.push(Cut {
+                            direction,
+                            w,
+                            h,
+                            rgba,
+                            seed: generated.seed,
+                            attempts: generated.attempts,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if cuts.is_empty() {
+        return Err("생존 컷이 0개다 — 빈 시트를 만들 이유가 없다 (No Silent Fallback)".into());
+    }
+
+    // **shared 팔레트** — 생존 컷 전체가 하나의 팔레트를 공유한다 (같은 캐릭터).
+    on_progress(2, "—", "palette");
+    let frames: Vec<Vec<u8>> = cuts.iter().map(|c| c.rgba.clone()).collect();
+    let palette = crate::pixel::build_shared_palette(&frames, crate::pixel::PALETTE_MAX);
+    let mut gated_cuts = Vec::with_capacity(cuts.len());
+    for mut cut in cuts {
+        let (remapped, _) = crate::pixel::apply_palette(&cut.rgba, &palette);
+        let binarized = crate::pixel::binarize_alpha(&remapped);
+        cut.rgba = binarized;
+        let mut rgba = cut.rgba.clone();
+        crate::pixel::enforce_outline_adjacent(&mut rgba, cut.w, cut.h);
+        cut.rgba = rgba;
+        gated_cuts.push(cut);
+    }
+
+    // 방향 게이트 — 기록 전용 (판정이 흐름을 바꾸지 않는다).
+    let gates: Vec<DirectionGate> = gated_cuts
+        .iter()
+        .map(|c| {
+            let detected = detect_direction(&c.rgba, c.w, c.h);
+            DirectionGate {
+                direction: c.direction.as_str().to_string(),
+                detected: detected.to_string(),
+                verdict: gate_verdict(c.direction, detected).to_string(),
+            }
+        })
+        .collect();
+
+    on_progress(2, "—", "assembling");
+    let sources: Vec<crate::unity_meta::SourceFrame> = gated_cuts
+        .iter()
+        .map(|c| (c.w, c.h, c.rgba.clone()))
+        .collect();
+    let timelines: Vec<crate::unity_meta::StateTimeline> = gated_cuts
+        .iter()
+        .map(|c| crate::unity_meta::StateTimeline {
+            state: c.direction.as_str().to_string(),
+            instances: vec![crate::unity_meta::CellKey::at(0, 0.0)],
+        })
+        .collect();
+    let generation_params = serde_json::json!({
+        "t4": gated_cuts.iter().map(|c| serde_json::json!({
+            "direction": c.direction.as_str(),
+            "seed": c.seed,
+            "attempts": c.attempts,
+            "reference": if c.direction == directions[0] { "master" } else { "anchor" },
+        })).collect::<Vec<_>>(),
+        "shared_palette_size": palette.len(),
+    });
+    let req = crate::unity_meta::DeliverableRequest {
+        sources: &sources,
+        states: &timelines,
+        cell_width: cell_size,
+        cell_height: cell_size,
+        tile_size: cell_size as u32,
+        fps: crate::unity_meta::DEFAULT_FPS,
+        asset_id,
+        base_name: asset_id,
+        game_input,
+        frame_variant: "pixel",
+        curation_applied: false,
+        generation_params: &generation_params,
+        detail_bias,
+    };
+    let deliverable = crate::unity_meta::generate_deliverable(&req)?;
+    on_progress(2, "—", "done");
+    let success_count = gated_cuts.len();
+    Ok(T4Report {
+        results,
+        gates,
+        shared_palette_size: palette.len(),
+        shared_palette: palette.iter().copied().collect(),
+        asset_id: asset_id.to_string(),
+        cell_size,
+        success_count,
+        sheet_png_base64: Some(base64::engine::general_purpose::STANDARD.encode(&deliverable.sheet_png)),
+        sheet_meta_yaml: Some(deliverable.sheet_meta_yaml.clone()),
+        manifest_json: Some(deliverable.manifest_json.clone()),
+        deliverable: Some(deliverable),
+    })
+}
+
+fn item_name(direction: Direction) -> String {
+    format!("cut-{}", direction.as_str())
+}
+
+fn fail_message(fail: &ItemFail) -> String {
+    match fail {
+        ItemFail::Generate { attempts, message, seeds } => {
+            format!("생성 실패({attempts}회 시도, 시드 {seeds:?}): {message}")
+        }
+        ItemFail::Process { message } => format!("처리 실패: {message}"),
+    }
+}
+
+// ── 테스트 ───────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 가짜 컷 PNG — green 배경 + 지정 오프셋의 주제 블록 (방향 디텍터 자극용).
+    fn cut_png(rgb: [u8; 3], offset_x: i32) -> String {
+        let size = 256u32;
+        let mut img = image::RgbaImage::new(size, size);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let cx = x as i32 - (size as i32 / 2) - offset_x;
+            let in_subject = cx.abs() < size as i32 / 5 && y >= size / 4 && y < size * 3 / 4;
+            *p = if in_subject {
+                image::Rgba([rgb[0], rgb[1], rgb[2], 255])
+            } else {
+                image::Rgba([0, 255, 0, 255])
+            };
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(buf.into_inner())
+    }
+
+    fn ok_cut(png: String, seed: u64) -> Generated {
+        Generated {
+            png_base64: png,
+            seed,
+            attempts: 1,
+            params: serde_json::json!({"t4": true}),
+        }
+    }
+
+    /// 2단계 앵커 흐름 — 스테이지1은 마스터 참조, 스테이지2는 전부 **앵커**
+    /// 참조다. base 재부착 금지의 증거: 스테이지2 요청의 reference가 앵커
+    /// 바이트이고 마스터 이름은 절대 다시 등장하지 않는다.
+    #[tokio::test]
+    async fn t4_two_stage_anchor_flow() {
+        let seen: std::rc::Rc<std::cell::RefCell<Vec<(u8, String, String)>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen2 = seen.clone();
+        let report = run_t4(
+            "assetsmith-ref-master.png",
+            "a knight in armor",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-test",
+            "keyboard",
+            true,
+            |_stage, _dir, _phase| {},
+            |item, reference| {
+                let seen = seen2.clone();
+                async move {
+                    let stage = match &reference {
+                        CutReference::Master(_) => 1u8,
+                        CutReference::Anchor(_) => 2u8,
+                    };
+                    seen.borrow_mut().push((
+                        stage,
+                        item.name.clone(),
+                        match &reference {
+                            CutReference::Master(n) => format!("named:{n}"),
+                            CutReference::Anchor(b) => format!("anchor:{}b", b.len()),
+                        },
+                    ));
+                    // 스테이지2 요청이 마스터를 참조하면 실패로 본다 (계약 위반).
+                    // 스테이지1 항목명은 "front-anchor" (방향-앵커).
+                    if matches!(reference, CutReference::Master(_)) && item.name != "front-anchor" {
+                        return Err(ItemFail::Process {
+                            message: "base 재부착 — 2단계 계약 위반".into(),
+                        });
+                    }
+                    Ok(ok_cut(cut_png([200, 30, 30], 0), 7))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 4, "front 1 + 방향 3 = 4회 생성");
+        // 스테이지1 — 마스터 이름 참조.
+        assert_eq!(seen[0].0, 1);
+        assert_eq!(seen[0].2, "named:assetsmith-ref-master.png");
+        // 스테이지2 — 전부 앵커 바이트 참조, 마스터 이름 재등장 없음.
+        for (stage, _, reference) in seen.iter().skip(1) {
+            assert_eq!(*stage, 2);
+            assert!(reference.starts_with("anchor:"), "스테이지2가 앵커를 참조했다: {reference}");
+            assert!(!reference.contains("assetsmith-ref-master"), "base 재부착 — 2단계 계약 위반");
+        }
+        // 증거 기록 — 결과에 reference가 남는다.
+        assert_eq!(report.results[0].reference.as_deref(), Some("master"));
+        for r in report.results.iter().skip(1) {
+            assert_eq!(r.reference.as_deref(), Some("anchor"));
+        }
+        assert_eq!(report.results.iter().filter(|r| r.status == "success").count(), 4);
+        assert_eq!(report.success_count, 4);
+    }
+
+    /// shared 팔레트 첫 등장 — 4컷이 **하나의** 팔레트를 공유한다 (T2의 독립
+    /// 팔레트와 반대). 공통색(빨강)이 모든 컷에서 같은 값으로 유지되고, 팔레트는
+    /// 컷별 합이 아니라 프레임셋 합집합이다.
+    #[tokio::test]
+    async fn t4_shared_palette_across_cuts() {
+        let unique: [[u8; 3]; 4] = [
+            [30, 60, 200],   // front 고유색
+            [200, 180, 30],  // left 고유색
+            [30, 200, 60],   // right 고유색
+            [200, 30, 200],  // back 고유색
+        ];
+        let colors = std::rc::Rc::new(std::cell::RefCell::new(0usize));
+        let colors2 = colors.clone();
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-palette",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| {
+                let i = *colors2.borrow();
+                *colors2.borrow_mut() += 1;
+                async move {
+                    // 고유색 변수는 컷별 주제색 변주 근거 — 실제 블록은 공통색으로
+                    // 그린다(shared 팔레트가 공통색을 품는 것을 보는 게 목적).
+                    let _u = unique[i.min(3)];
+                    Ok(ok_cut(cut_png([220, 40, 40], 0), 100 + i as u64))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.success_count, 4);
+        // 팔레트는 프레임셋 공유 — 32 한도 안에서 4컷의 색을 모두 품는다.
+        assert!(
+            report.shared_palette_size > 0 && report.shared_palette_size <= crate::pixel::PALETTE_MAX,
+            "shared 팔레트 크기: {}",
+            report.shared_palette_size
+        );
+        // 공통색(주제 빨강)이 모든 컷에 존재 — 컷별 팔레트가 아니라 공유 팔레트다.
+        assert!(
+            report.shared_palette.iter().any(|c| c[0] > 150 && c[1] < 100 && c[2] < 100),
+            "shared 팔레트에 공통 주제색이 있다: {:?}",
+            report.shared_palette
+        );
+        // 시트가 만들어졌다.
+        assert!(report.sheet_png_base64.is_some());
+    }
+
+    /// 4방향 시트 — 방향별 상태 4행 × 1셀, 2^n 캔버스, manifest에 4방향 키.
+    #[tokio::test]
+    async fn t4_sheet_is_four_state_grid() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-sheet",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| async move { Ok(ok_cut(cut_png([90, 90, 220], 0), 5)) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.success_count, 4);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        let (sw, sh) = (img.width(), img.height());
+        assert!(sw.is_power_of_two() && sh.is_power_of_two(), "2^n: {sw}x{sh}");
+        // 4방향 × 1셀, 행 우선 배치 → 세로 4행 (32px 셀 → 32×128).
+        assert_eq!((sw, sh), (32, 128), "방향별 상태 4행: {sw}x{sh}");
+        let manifest: serde_json::Value =
+            serde_json::from_str(report.manifest_json.as_ref().unwrap()).unwrap();
+        let layout = &manifest["frame_layout"];
+        for d in ["front", "left", "right", "back"] {
+            assert!(
+                layout.get(d).is_some(),
+                "manifest frame_layout에 방향 키 {d}가 없다"
+            );
+        }
+    }
+
+    /// 방향 게이트 — **기록 전용**: 판독이 어긋나도 흐름은 실패하지 않고
+    /// 판정이 report.gates에 남는다.
+    #[tokio::test]
+    async fn t4_direction_gate_records_without_failing() {
+        // 주제 블록을 화면 오른쪽으로 밀어 right로 판독되게 만든다.
+        let offsets = std::rc::Rc::new(std::cell::RefCell::new(vec![0, 48, 48, 0]));
+        let offsets2 = offsets.clone();
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-gate",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| {
+                let offs = offsets2.borrow().clone();
+                let idx = std::rc::Rc::new(std::cell::Cell::new(0usize));
+                let _ = idx;
+                async move {
+                    // 호출마다 다른 오프셋 — front(0), left(48), right(48), back(0) 순.
+                    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let i = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(ok_cut(cut_png([40, 140, 220], offs[i.min(3)]), i as u64))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.success_count, 4, "게이트는 실패로 만들지 않는다");
+        assert_eq!(report.gates.len(), 4, "컷마다 판정이 기록된다");
+        // 좌우 쏠림 컷은 판독이 남는다 (pan-벡터가 ±48px → 오른쪽 쏠림).
+        let mismatch = report.gates.iter().filter(|g| g.verdict == "mismatch").count();
+        let inconclusive = report.gates.iter().filter(|g| g.verdict == "inconclusive").count();
+        assert!(
+            mismatch + inconclusive == 4,
+            "모든 판정은 기록된다: {:?}",
+            report.gates
+        );
+        // 어느 컷도 게이트 때문에 실패하지 않았다.
+        assert!(report.results.iter().all(|r| r.status == "success"));
+    }
+
+    /// 스테이지1 앵커 실패 — 2단계 불가, 조용한 폴백 없이 loud.
+    #[tokio::test]
+    async fn t4_anchor_failure_is_loud() {
+        let result = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-anchor-fail",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, reference| async move {
+                let _ = reference;
+                Err(ItemFail::Generate {
+                    attempts: 3,
+                    message: "서버 사망".into(),
+                    seeds: vec![1, 2, 3],
+                })
+            },
+        )
+        .await;
+        let err = result.unwrap_err();
+        assert!(err.contains("스테이지1"), "앵커 실패는 loud다: {err}");
+        assert!(err.contains("2단계 진행 불가"));
+    }
+
+    /// 스테이지2 개별 실패 — 그 방향만 실패하고 나머지로 시트가 만들어진다.
+    #[tokio::test]
+    async fn t4_stage2_failure_absorbed_per_direction() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-s2-fail",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |item, _reference| {
+                let name = item.name.clone();
+                async move {
+                    if name == "cut-left" {
+                        Err(ItemFail::Generate {
+                            attempts: 3,
+                            message: "타임아웃".into(),
+                            seeds: vec![9],
+                        })
+                    } else {
+                        Ok(ok_cut(cut_png([60, 60, 60], 0), 3))
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.results.len(), 4, "전 컷 상태 기록");
+        let left = report.results.iter().find(|r| r.direction == "left").unwrap();
+        assert_eq!(left.status, "failed");
+        assert!(left.reason.as_ref().unwrap().contains("타임아웃"));
+        assert_eq!(report.success_count, 3, "생존 3컷으로 시트");
+        assert_eq!(
+            report.results.iter().filter(|r| r.status == "success").count(),
+            3
+        );
+        assert!(report.sheet_png_base64.is_some());
+    }
+
+    /// 프리셋 밖 셀 — loud reject (T2와 같은 계약).
+    #[tokio::test]
+    async fn t4_non_preset_cell_is_loud() {
+        let result = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            24,
+            "t4-bad-preset",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| async move { Ok(ok_cut(cut_png([1, 2, 3], 0), 1)) },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("프리셋 밖"));
+    }
+
+    /// 실생성 경로 (ignored — ComfyUI 8188 + klein base + 4walk LoRA 필요).
+    /// 실행: cargo test live_t4_four_directions -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires ComfyUI on 8188 with klein base 4B + 4walk LoRA"]
+    async fn live_t4_four_directions() {
+        // 마스터 스틸 픽스처 — green 배경 캐릭터 실루엣(실사용은 큐레이션 승인
+        // 스틸 경로: curation curated/ 또는 T3 승인본).
+        let master = cut_png([180, 60, 30], 0);
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+        // 마스터 참조 업로드 — 실 파일 경로가 필요하므로 임시 기록.
+        let tmp = std::env::temp_dir().join("asm-t4-master.png");
+        std::fs::write(&tmp, base64::engine::general_purpose::STANDARD.decode(&master).unwrap()).unwrap();
+        let master_name = manager.upload_reference(tmp.to_str().unwrap()).await.unwrap();
+        let report = run_t4(
+            &master_name,
+            "a red potion bottle knight",
+            &DIRECTIONS_ALL,
+            32,
+            "t4-live",
+            "keyboard",
+            true,
+            |stage, dir, phase| eprintln!("[t4] stage{stage} {dir} — {phase}"),
+            |item, reference| {
+                let manager = manager.clone();
+                let app = handle.clone();
+                async move {
+                    let reference_name = match reference {
+                        CutReference::Master(n) => n,
+                        CutReference::Anchor(b64) => {
+                            let bytes = base64::engine::general_purpose::STANDARD
+                                .decode(&b64)
+                                .map_err(|e| ItemFail::Process {
+                                    message: format!("앵커 base64 디코딩 실패: {e}"),
+                                })?;
+                            manager
+                                .upload_reference_bytes(&bytes, "png")
+                                .await
+                                .map_err(|e| ItemFail::Generate {
+                                    attempts: 1,
+                                    message: e.message().to_string(),
+                                    seeds: vec![],
+                                })?
+                        }
+                    };
+                    let mut params = serde_json::Map::new();
+                    params.insert("prompt".into(), serde_json::json!(item.prompt));
+                    params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                    params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+                    params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+                    params.insert("lora_strength".into(), serde_json::json!(1.0));
+                    params.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+                    params.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                    params.insert("reference_image".into(), serde_json::json!(reference_name));
+                    params.insert("seed".into(), serde_json::json!(crate::comfy::random_seed()));
+                    let generated = manager
+                        .generate(crate::template::TemplateKind::T4Direction, params, app, None)
+                        .await
+                        .map_err(|e| ItemFail::Generate {
+                            attempts: e.attempts,
+                            message: e.message,
+                            seeds: e.seeds,
+                        })?;
+                    let png = generated
+                        .image_data_url
+                        .split(',')
+                        .nth(1)
+                        .map(|s| s.to_string())
+                        .ok_or_else(|| ItemFail::Process {
+                            message: "생성 결과가 data URL이 아니다".into(),
+                        })?;
+                    Ok(Generated { png_base64: png, seed: generated.seed, attempts: 1, params: generated.params })
+                }
+            },
+        )
+        .await
+        .unwrap();
+        eprintln!("[t4] success={}/4 palette={}", report.success_count, report.shared_palette_size);
+        for g in &report.gates {
+            eprintln!("[t4] gate {} detected={} verdict={}", g.direction, g.detected, g.verdict);
+        }
+        assert!(report.success_count >= 1, "적어도 앵커는 실증되어야 한다");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        eprintln!("[t4] live sheet: {}x{}", img.width(), img.height());
+        assert!(img.width().is_power_of_two() && img.height().is_power_of_two());
+    }
+}

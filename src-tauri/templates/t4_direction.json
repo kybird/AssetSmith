@@ -1,0 +1,141 @@
+{
+  "70": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "{{ckpt_name}}",
+      "weight_dtype": "default"
+    }
+  },
+  "100": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "{{lora_name}}",
+      "strength_model": "{{lora_strength}}",
+      "model": ["70", 0]
+    }
+  },
+  "71": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "{{clip_name}}",
+      "type": "flux2",
+      "device": "default"
+    }
+  },
+  "74": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "{{prompt}}, pixelartstyle, single character standing, centered, full body, pure green screen background",
+      "clip": ["71", 0]
+    }
+  },
+  "67": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "{{negative}}, frame, border, text, watermark, multiple characters, busy background",
+      "clip": ["71", 0]
+    }
+  },
+  "77": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "{{reference_image}}"
+    }
+  },
+  "80": {
+    "class_type": "ImageScaleToTotalPixels",
+    "inputs": {
+      "upscale_method": "nearest-exact",
+      "megapixels": 1.0,
+      "image": ["77", 0]
+    }
+  },
+  "72": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "{{vae_name}}"
+    }
+  },
+  "78": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": ["80", 0],
+      "vae": ["72", 0]
+    }
+  },
+  "76": {
+    "class_type": "ReferenceLatent",
+    "inputs": {
+      "conditioning": ["67", 0],
+      "latent": ["78", 0]
+    }
+  },
+  "75": {
+    "class_type": "ReferenceLatent",
+    "inputs": {
+      "conditioning": ["74", 0],
+      "latent": ["78", 0]
+    }
+  },
+  "63": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "model": ["100", 0],
+      "positive": ["75", 0],
+      "negative": ["76", 0],
+      "cfg": 5.0
+    }
+  },
+  "62": {
+    "class_type": "Flux2Scheduler",
+    "inputs": {
+      "steps": 20,
+      "width": 512,
+      "height": 512
+    }
+  },
+  "61": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "73": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": "{{seed}}"
+    }
+  },
+  "66": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": 512,
+      "height": 512,
+      "batch_size": 1
+    }
+  },
+  "64": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": ["73", 0],
+      "guider": ["63", 0],
+      "sampler": ["61", 0],
+      "sigmas": ["62", 0],
+      "latent_image": ["66", 0]
+    }
+  },
+  "65": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["64", 0],
+      "vae": ["72", 0]
+    }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "assetsmith/t4-direction",
+      "images": ["65", 0]
+    }
+  }
+}
