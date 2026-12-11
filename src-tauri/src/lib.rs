@@ -2,6 +2,7 @@ mod batch;
 mod comfy;
 mod t4;
 mod t5;
+mod t7;
 mod tile;
 mod curation;
 mod gates;
@@ -590,6 +591,127 @@ async fn t6_generate_tileset(
     }))
 }
 
+// ── T7 시밀러 텍스처 (M3 — T6 인프라 재사용·단독 PNG) ─────────────────
+
+/// 프롬프트 → 512/1024 시밀러 텍스처 PNG 단건. 출력 2^n 강제(512/1024 외
+/// loud reject — 조용한 리사이즈 금지). 매트 호출 없음 — 텍스처는 알파 없는
+/// 원본. seamless는 오프셋 블렌드(T6 인프라), 이음새 검증은 G8Tile 재사용.
+#[tauri::command]
+async fn t7_generate_texture(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    prompt: String,
+    negative: Option<String>,
+    seed: Option<u64>,
+    size: Option<u32>,
+    output_dir: Option<String>,
+) -> Result<t7::T7Report, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    let size = size.unwrap_or(512);
+    let manager = state.inner();
+    let negative = negative.unwrap_or_else(|| DEFAULT_NEGATIVE.to_string());
+    let _ = app.emit(
+        "t7-progress",
+        serde_json::json!({"stage": "texture", "detail": "generating", "size": size}),
+    );
+    let report = t7::run_t7(
+        prompt.trim(),
+        size as usize,
+        |stage, detail| {
+            let _ = app.emit(
+                "t7-progress",
+                serde_json::json!({"stage": stage, "detail": detail}),
+            );
+        },
+        |prompt, sz| {
+            let manager = manager;
+            let app = app.clone();
+            let negative = negative.clone();
+            let seed = seed;
+            async move {
+                let mut params = serde_json::Map::new();
+                params.insert("prompt".into(), serde_json::json!(prompt));
+                // 크로마 배경 리터럴 금지 — 배경이 곧 콘텐츠다 (Notes ③).
+                params.insert("negative".into(), serde_json::json!(negative));
+                params.insert("width".into(), serde_json::json!(sz));
+                params.insert("height".into(), serde_json::json!(sz));
+                params.insert(
+                    "seed".into(),
+                    serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
+                );
+                let required = match template::required_params(TemplateKind::T6Tile.json()) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Err(t4::ItemFail::Process {
+                            message: format!("template introspection failed: {e}"),
+                        })
+                    }
+                };
+                ensure_param(
+                    &mut params,
+                    &required,
+                    "ckpt_name",
+                    || serde_json::json!(comfy::DEFAULT_CHECKPOINT),
+                );
+                ensure_param(
+                    &mut params,
+                    &required,
+                    "lora_name",
+                    || serde_json::json!(comfy::DEFAULT_LORA),
+                );
+                ensure_param(
+                    &mut params,
+                    &required,
+                    "lora_strength_model",
+                    || serde_json::json!(0.8),
+                );
+                ensure_param(
+                    &mut params,
+                    &required,
+                    "lora_strength_clip",
+                    || serde_json::json!(1.0),
+                );
+                let generated = manager
+                    .generate(TemplateKind::T6Tile, params, app, None)
+                    .await
+                    .map_err(|e| t4::ItemFail::Generate {
+                        attempts: e.attempts,
+                        message: e.message,
+                        seeds: e.seeds,
+                    })?;
+                let png = generated
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| t4::ItemFail::Process {
+                        message: "생성 결과가 data URL이 아니다".into(),
+                    })?;
+                Ok(t4::Generated {
+                    png_base64: png,
+                    seed: generated.seed,
+                    attempts: 1,
+                    params: generated.params,
+                })
+            }
+        },
+    )
+    .await?;
+    if let Some(dir) = output_dir {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.texture_png_base64.as_bytes())
+            .map_err(|e| format!("텍스처 base64 디코딩 실패: {e}"))?;
+        std::fs::create_dir_all(std::path::Path::new(&dir))
+            .map_err(|e| format!("출력 폴더 생성 실패: {e}"))?;
+        let written =
+            std::path::Path::new(&dir).join(format!("t7-texture-{}.png", report.size));
+        std::fs::write(&written, &bytes).map_err(|e| format!("텍스처 저장 실패: {e}"))?;
+        eprintln!("assetsmith: t7 texture written to {}", written.display());
+    }
+    Ok(report)
+}
+
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
@@ -1008,6 +1130,7 @@ pub fn run() {
             t4_generate_sheet,
             t5_generate_walksheet,
             t6_generate_tileset,
+            t7_generate_texture,
             curation_open,
             curation_save,
             curation_frame,
