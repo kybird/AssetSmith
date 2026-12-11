@@ -1,0 +1,63 @@
+{
+    "targetUnity": "6000.0 LTS",
+    "actualUnity": "6000.3.10f1",
+    "ok": true,
+    "spriteCount": 3,
+    "checks": [
+        {
+            "name": "slices-applied",
+            "ok": true,
+            "detail": "3 sprite rects applied via data provider"
+        },
+        {
+            "name": "sprites-loaded",
+            "ok": true,
+            "detail": "3 sprites loaded"
+        },
+        {
+            "name": "sprites-count-3",
+            "ok": true,
+            "detail": "expected 3, got 3"
+        },
+        {
+            "name": "sprite-names-correct",
+            "ok": true,
+            "detail": "verify_idle_000, verify_walk_001, verify_walk_002"
+        },
+        {
+            "name": "ppu-sprite-verify_idle_000",
+            "ok": true,
+            "detail": "32"
+        },
+        {
+            "name": "filter-sprite-verify_idle_000",
+            "ok": true,
+            "detail": "border empty"
+        },
+        {
+            "name": "ppu-sprite-verify_walk_001",
+            "ok": true,
+            "detail": "32"
+        },
+        {
+            "name": "filter-sprite-verify_walk_001",
+            "ok": true,
+            "detail": "border empty"
+        },
+        {
+            "name": "ppu-sprite-verify_walk_002",
+            "ok": true,
+            "detail": "32"
+        },
+        {
+            "name": "filter-sprite-verify_walk_002",
+            "ok": true,
+            "detail": "border empty"
+        },
+        {
+            "name": "anim-clip-created",
+            "ok": true,
+            "detail": "AnimationClip asset"
+        }
+    ]
+}

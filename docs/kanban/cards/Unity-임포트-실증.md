@@ -1,10 +1,12 @@
 ---
 title: Unity 임포트 실증
-status: todo
+status: doing
 ordinal: 14000
 created: 2026-12-10
 depends_on: ["Unity 메타·manifest 생성기"]
 milestone: M2 후처리·게이트·Unity 출력
+claimed_by: worker
+claimed_at: 2026-12-11T10:11+09:00
 ---
 
 ## Goal
