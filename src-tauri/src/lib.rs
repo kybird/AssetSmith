@@ -880,7 +880,9 @@ async fn queue_drain(
     .await
 }
 
-// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
+// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
+
+// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
     let dir = std::path::PathBuf::from(run_dir);

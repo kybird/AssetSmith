@@ -452,6 +452,7 @@ mod tests {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    use base64::Engine as _;
 
     /// 실기 1-GPU 폴백 단언 — list_gpus() 실측 결과를 plan_instances에 넣어
     /// 이 머신의 정상 경로(single)를 검증한다. ComfyUI 불필요 (nvidia-smi만).
@@ -471,4 +472,171 @@ mod live_tests {
             eprintln!("[queue-live] {}-GPU 병렬 배분 확인", plan.instances);
         }
     }
+
+    /// **배치 30건 무인 실증** (M3 완료기준 — ComfyUI 8188 가동 중 필요).
+    /// 실행: cargo test live_batch_30 -- --ignored --nocapture
+    /// 산출: %TEMP%/asm-batch30/{results.json, queue-final.json}
+    /// - T1 아이콘 28건(시드 갱신) + failed 주입 2건(존재하지 않는 ckpt —
+    ///   GenFail::Fatal로 즉시 failed+이유) = 전부 종결(done 또는 failed).
+    /// - AC는 "전부 성공"이 아니라 "전부 종결+상태 기록"(무인 완주의 진짜 의미).
+    #[tokio::test]
+    #[ignore = "requires ComfyUI on 8188 with SDXL checkpoint — 수십 분 소요"]
+    async fn live_batch_30() {
+        let started = std::time::Instant::now();
+        let out_dir = std::rc::Rc::new(std::env::temp_dir().join("asm-batch30"));
+        std::fs::create_dir_all(&*out_dir).unwrap();
+        let db_path = out_dir.join("batch30.db");
+        let _ = std::fs::remove_file(&db_path); // 매 실행 초기화
+
+        let store = QueueStore::open(&db_path).unwrap();
+        // 30건 적재 — T1 아이콘 28 + 실패 주입 2(존재하지 않는 ckpt).
+        let prompts: Vec<(String, &str)> = (0..30)
+            .map(|i| {
+                if i == 7 {
+                    (format!("doomed-{i}"), "doomed")
+                } else if i == 19 {
+                    (format!("doomed-{i}"), "doomed")
+                } else {
+                    (
+                        format!("icon-{i:02}"),
+                        match i % 4 {
+                            0 => "a red potion bottle, game item icon, crisp pixel art",
+                            1 => "a blue mana crystal, game item icon, crisp pixel art",
+                            2 => "a small bronze sword, game item icon, crisp pixel art",
+                            _ => "a green healing herb, game item icon, crisp pixel art",
+                        },
+                    )
+                }
+            })
+            .collect();
+        for (i, (name, kind)) in prompts.iter().enumerate() {
+            let payload = if *kind == "doomed" {
+                serde_json::json!({"ckpt": "nonexistent-model.safetensors", "seed_base": 1000 + i})
+            } else {
+                serde_json::json!({"prompt_idx": i % 4, "seed_base": 1000 + i})
+            };
+            store.enqueue(name, kind, 100, &payload).unwrap();
+        }
+        eprintln!("[batch30] 30 items enqueued — starting drain");
+
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+        let plan = plan_instances(1); // 실기 1× 4070 TiS — 단일 폴백 정상 경로
+        let store_rc = std::rc::Rc::new(QueueStore::open(&db_path).unwrap());
+
+        // 중간 스냅샷 — worker 클로저에서 항목 완료 시마다 기록한다.
+        let report = run_queue(&store_rc, &plan, |item, _port| {
+            let manager = manager.clone();
+            let app = handle.clone();
+            let out_dir = out_dir.clone();
+            let snap_store = store_rc.clone();
+            async move {
+                use crate::template::TemplateKind;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&item.payload.to_string()).unwrap_or_default();
+                let mut params = serde_json::Map::new();
+                // 실패 주입 — 존재하지 않는 ckpt → GenFail::Fatal → 즉시 failed+이유.
+                if item.kind == "doomed" {
+                    params.insert(
+                        "ckpt_name".into(),
+                        serde_json::json!("nonexistent-model.safetensors"),
+                    );
+                } else {
+                    params.insert(
+                        "ckpt_name".into(),
+                        serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT),
+                    );
+                }
+                params.insert(
+                    "lora_name".into(),
+                    serde_json::json!(crate::comfy::DEFAULT_LORA),
+                );
+                params.insert("lora_strength_model".into(), serde_json::json!(0.8));
+                params.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+                params.insert(
+                    "prompt".into(),
+                    serde_json::json!(format!(
+                        "{}, pixelartstyle, centered single subject",
+                        payload["prompt_idx"].as_u64().map(|_| item.name.clone()).unwrap_or_default()
+                    )),
+                );
+                params.insert(
+                    "negative".into(),
+                    serde_json::json!(crate::DEFAULT_NEGATIVE),
+                );
+                params.insert("width".into(), serde_json::json!(512));
+                params.insert("height".into(), serde_json::json!(512));
+                // 항목마다 독립 시드 갱신 — 노드 캐시 Case 11.
+                let seed_base = payload["seed_base"].as_u64().unwrap_or(0);
+                params.insert(
+                    "seed".into(),
+                    serde_json::json!(seed_base + crate::comfy::random_seed() % 1000),
+                );
+                let generated = manager
+                    .generate(TemplateKind::T1Icon, params, app, None)
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "{}회 시도(시드 {:?}): {}",
+                            e.attempts, e.seeds, e.message
+                        )
+                    })?;
+                // 산출 보존 — 쿼터 정지 대비 디스크 기록.
+                if let Some(png) = generated.image_data_url.split(',').nth(1) {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(png) {
+                        let _ = std::fs::write(
+                            out_dir.join(format!("{}.png", item.name)),
+                            &bytes,
+                        );
+                    }
+                }
+                // 중간 스냅샷 — 무인성 물증 보강 (진행 중 list).
+                let snap_all = snap_store.all().unwrap_or_default();
+                let done = snap_all.iter().filter(|i| i.status == "done").count();
+                let failed_n = snap_all.iter().filter(|i| i.status == "failed").count();
+                let queued = snap_all.iter().filter(|i| i.status == "queued").count();
+                eprintln!(
+                    "[batch30 snapshot] done={done} failed={failed_n} queued={queued} — {} 종결",
+                    item.name
+                );
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+
+        let total_s = started.elapsed().as_secs();
+        let all = store_rc.all().unwrap();
+        let done = all.iter().filter(|i| i.status == "done").count();
+        let failed = all.iter().filter(|i| i.status == "failed").count();
+        eprintln!("[batch30] === FINAL ===");
+        eprintln!("[batch30] done={done} failed={failed} total={} — {}s (평균 {:.1}s/항목)", all.len(), total_s, total_s as f64 / 30.0);
+        for i in all.iter().filter(|i| i.status == "failed") {
+            eprintln!("[batch30] FAILED {}: {}", i.name, i.error.as_deref().unwrap_or("?"));
+        }
+
+        // 산출 JSON 디스크 보존 (쿼터 정지 대비).
+        let results = serde_json::json!({
+            "total": all.len(), "done": done, "failed": failed,
+            "elapsed_s": total_s,
+            "avg_s_per_item": (total_s as f64 / 30.0 * 100.0).round() / 100.0,
+            "items": all.iter().map(|i| serde_json::json!({
+                "name": i.name, "status": i.status,
+                "error": i.error, "port": i.assigned_port,
+            })).collect::<Vec<_>>(),
+        });
+        std::fs::write(
+            out_dir.join("results.json"),
+            serde_json::to_string_pretty(&results).unwrap(),
+        )
+        .unwrap();
+        eprintln!("[batch30] results: {}", out_dir.join("results.json").display());
+
+        // AC — 전부 종결(done 또는 failed+이유).
+        assert_eq!(done + failed, 30, "전부 종결해야 한다: done={done} failed={failed}");
+        assert_eq!(failed, 2, "주입된 실패 2건");
+        assert!(done >= 26, "성공 {done} ≥ 26");
+    }
+
 }
