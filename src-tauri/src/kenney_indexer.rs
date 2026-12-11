@@ -561,6 +561,7 @@ mod live_scan_tests {
     /// **실제 Kenney 팩 전체 스캔** — kenney_packs/extracted/의 219팩
     /// 58022+ PNG 파일을 FTS5 인덱스에 적재하고 실측 통계를 기록한다.
     /// 실행: cargo test live_scan_all_packs -- --nocapture
+    #[ignore = "requires kenney_packs/extracted/ with 58k+ PNG files — cargo test live_scan_all_packs -- --nocapture"]
     #[test]
     fn live_scan_all_packs() {
         let root = std::path::PathBuf::from(
