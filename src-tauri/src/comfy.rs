@@ -399,10 +399,15 @@ impl ComfyManager {
             .and_then(|v| v.as_u64())
             .ok_or_else(|| GenFail::Fatal("missing required parameter `seed`".into()))?;
         let ckpt_dir = self.root.join("ComfyUI").join("models").join("checkpoints");
-        if !ckpt_dir.join(ckpt).is_file() {
+        let unet_dir = self.root.join("ComfyUI").join("models").join("diffusion_models");
+        // UNETLoader 템플릿(T4 — klein base)은 diffusion_models/를 본다 —
+        // 체크포인트 체인과 diffusion-model 체인은 로더가 다르다. 둘 중 하나에
+        // 있으면 통과, 없으면 두 경로를 모두 밝혀 실패한다.
+        if !ckpt_dir.join(ckpt).is_file() && !unet_dir.join(ckpt).is_file() {
             return Err(GenFail::Fatal(format!(
-                "checkpoint not found: {} — still downloading?",
-                ckpt_dir.join(ckpt).display()
+                "checkpoint not found: {} (또는 {}) — still downloading?",
+                ckpt_dir.join(ckpt).display(),
+                unet_dir.join(ckpt).display()
             )));
         }
         // Templates may chain LoraLoader — fail before submission when the

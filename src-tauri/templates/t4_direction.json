@@ -47,6 +47,7 @@
     "inputs": {
       "upscale_method": "nearest-exact",
       "megapixels": 1.0,
+      "resolution_steps": 1,
       "image": ["77", 0]
     }
   },

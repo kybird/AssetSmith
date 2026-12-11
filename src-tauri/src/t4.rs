@@ -361,11 +361,15 @@ where
         .iter()
         .map(|c| (c.w, c.h, c.rgba.clone()))
         .collect();
+    // CellKey.source_index = 소스 프레임 인덱스 — 상태마다 0을 넣으면 네 상태가
+    // 하나의 칸으로 dedup돼 나머지 3행이 빈 채로 구워진다 (라이브 실증 발견).
+    // 각 컷의 소스 인덱스를 그대로 쓴다 — 컷마다 독립 칸.
     let timelines: Vec<crate::unity_meta::StateTimeline> = gated_cuts
         .iter()
-        .map(|c| crate::unity_meta::StateTimeline {
+        .enumerate()
+        .map(|(i, c)| crate::unity_meta::StateTimeline {
             state: c.direction.as_str().to_string(),
-            instances: vec![crate::unity_meta::CellKey::at(0, 0.0)],
+            instances: vec![crate::unity_meta::CellKey::at(i, 0.0)],
         })
         .collect();
     let generation_params = serde_json::json!({
@@ -609,6 +613,33 @@ mod tests {
                 "manifest frame_layout에 방향 키 {d}가 없다"
             );
         }
+        // **셀별 가시 픽셀 단언** — 4방향이 전부 실제로 구워졌는지 본다.
+        // (CellKey source_index 중복 dedup 결함은 크기·키 검사로는 못 잡는다 —
+        //  라이브 실증 발견, 원시 Case 30.)
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().unwrap())
+            .unwrap();
+        let sheet = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        for (row, d) in [(0usize, "front"), (1, "left"), (2, "right"), (3, "back")] {
+            let mut visible = 0usize;
+            for y in 0..32usize {
+                for x in 0..32usize {
+                    if sheet.get_pixel(x as u32, (row * 32 + y) as u32)[3] >= 128 {
+                        visible += 1;
+                    }
+                }
+            }
+            assert!(
+                visible > 0,
+                "방향 {d}의 셀이 비어 있다 (visible={visible}) — 칸 dedup 결함"
+            );
+        }
+        // 유니크 칸 수 == 성공 컷 수 — CellKey 중복이 있으면 이게 1로 떨어진다.
+        assert_eq!(
+            report.deliverable.as_ref().unwrap().layout.cells.len(),
+            4,
+            "유니크 칸 4개 — 상태별 독립 칸"
+        );
     }
 
     /// 방향 게이트 — **기록 전용**: 판독이 어긋나도 흐름은 실패하지 않고
@@ -813,6 +844,12 @@ mod tests {
                         .ok_or_else(|| ItemFail::Process {
                             message: "생성 결과가 data URL이 아니다".into(),
                         })?;
+                    // 증거 추출 — 후처리 전 생성 원본을 남긴다 (매트·스냅 판정용).
+                    let raw_dir = std::env::temp_dir().join("asm-t4-live-raw");
+                    let _ = std::fs::create_dir_all(&raw_dir);
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&png) {
+                        let _ = std::fs::write(raw_dir.join(format!("{}.png", item.name)), &bytes);
+                    }
                     Ok(Generated { png_base64: png, seed: generated.seed, attempts: 1, params: generated.params })
                 }
             },
@@ -830,5 +867,9 @@ mod tests {
         let img = image::load_from_memory(&bytes).unwrap();
         eprintln!("[t4] live sheet: {}x{}", img.width(), img.height());
         assert!(img.width().is_power_of_two() && img.height().is_power_of_two());
+        // 증거 추출 — 리뷰어가 육안 판정할 수 있게 디스크에 남긴다.
+        let out = std::env::temp_dir().join("asm-t4-live-sheet.png");
+        std::fs::write(&out, &bytes).expect("sheet write");
+        eprintln!("[t4] sheet saved: {}", out.display());
     }
 }
