@@ -422,3 +422,215 @@ mod live_tests {
     }
 }
 
+#[cfg(test)]
+mod controlled_test {
+    use super::*;
+    use base64::Engine as _;
+    use base64::Engine as _;
+    use std::rc::Rc;
+
+/// **대조군 재설계 실험** — 참조 이미지만 변수, 나머지 불변 (리뷰어 판정).
+    /// t3_master_still_ref 동일 템플릿·동일 프롬프트·동일 시드·denoise 0.5에서
+    /// 참조 이미지만 변경:
+    ///   (A'-1) 무작위 노이즈 PNG — 결정론 시드로 생성, 모든 색 고루 포함
+    ///   (A'-2) space-shooter 애셋 — grass와 색조 대비 (파랑/은색)
+    ///   (B') grass 앵커 — 녹색 픽셀아트
+    /// 비교: 각 생성물의 **grass 앵커 기준 팔레트 거리** —
+    /// B'가 A'들보다 유의미하게 낮으면 앵커의 인과 기여가 분리된다.
+    /// 실행: cargo test live_style_anchor_controlled -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires ComfyUI on 8188 with SDXL checkpoint"]
+    async fn live_style_anchor_controlled() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = Rc::new(crate::comfy::ComfyManager::default());
+
+        // 참조 이미지 3종 생성 (32×32 RGBA → PNG 바이트).
+        // (A'-1) 무작위 노이즈 — 결정론 시드로 생성, 모든 색 고루 포함.
+        let noise_ref: Vec<u8> = {
+            let mut v = vec![0u8; 32 * 32 * 4];
+            for (i, p) in v.chunks_exact_mut(4).enumerate() {
+                let h = crate::unity_meta::fnv1a64(format!("noise-{i}").as_bytes());
+                p[0] = (h % 256) as u8;
+                p[1] = ((h >> 8) % 256) as u8;
+                p[2] = ((h >> 16) % 256) as u8;
+                p[3] = 255;
+            }
+            let img = image::RgbaImage::from_fn(32, 32, |x, y| {
+                let i = (y as usize * 32 + x as usize) * 4;
+                image::Rgba([v[i], v[i + 1], v[i + 2], v[i + 3]])
+            });
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        };
+        // (A'-2) space-shooter 애셋 — 파랑/은색 (grass와 색조 대비).
+        let shooter_ref: Vec<u8> = {
+            let mut v = vec![0u8; 32 * 32 * 4];
+            for (i, p) in v.chunks_exact_mut(4).enumerate() {
+                let x = i % 32;
+                let y = i / 32;
+                let hull = x > 8 && x < 24 && y > 6 && y < 26;
+                if hull {
+                    p[0] = 160;
+                    p[1] = 170;
+                    p[2] = 190;
+                } else {
+                    p[0] = 20;
+                    p[1] = 30;
+                    p[2] = 180;
+                }
+                p[3] = 255;
+            }
+            let img = image::RgbaImage::from_fn(32, 32, |x, y| {
+                let i = (y as usize * 32 + x as usize) * 4;
+                image::Rgba([v[i], v[i + 1], v[i + 2], v[i + 3]])
+            });
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        };
+        // (B') grass 앵커 — 녹색 픽셀아트.
+        let grass_ref: Vec<u8> = {
+            let mut v = vec![0u8; 32 * 32 * 4];
+            for (i, p) in v.chunks_exact_mut(4).enumerate() {
+                let n = ((i % 32 / 4 + i / 32 / 4) % 3) as u8;
+                p[0] = 30 + n * 20;
+                p[1] = 150 + n * 30;
+                p[2] = 30;
+                p[3] = 255;
+            }
+            let img = image::RgbaImage::from_fn(32, 32, |x, y| {
+                let i = (y as usize * 32 + x as usize) * 4;
+                image::Rgba([v[i], v[i + 1], v[i + 2], v[i + 3]])
+            });
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        };
+
+        // 업로드 — 참조 이름 획득. dhash용 raw RGBA도 별도 보관한다.
+        let noise_name = manager
+            .upload_reference_bytes(&noise_ref, "png")
+            .await
+            .expect("noise upload");
+        let shooter_name = manager
+            .upload_reference_bytes(&shooter_ref, "png")
+            .await
+            .expect("shooter upload");
+        let grass_name = manager
+            .upload_reference_bytes(&grass_ref, "png")
+            .await
+            .expect("grass upload");
+        let grass_rgba = {
+            let img = image::load_from_memory(&grass_ref).unwrap().to_rgba8();
+            img.into_raw()
+        };
+
+        // 3참조 × 동일 프롬프트·시드·denoise → 생성.
+        let prompt = "a medieval castle on a hill, game asset, pixel art style";
+        let seed = 42_000u64;
+
+        struct GenResult {
+            label: String,
+            rgba: Vec<u8>,
+            w: usize,
+            h: usize,
+        }
+        let mut gens: Vec<GenResult> = Vec::new();
+        for (label, ref_name, ref_bytes) in [
+            ("A1-noise", noise_name, &noise_ref),
+            ("A2-shooter", shooter_name, &shooter_ref),
+            ("B-grass", grass_name, &grass_ref),
+        ] {
+            eprintln!("[controlled] {label} — generating…");
+            let mut params = serde_json::Map::new();
+            params.insert("prompt".into(), serde_json::json!(prompt));
+            params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+            params.insert("seed".into(), serde_json::json!(42_000u64)); // 고정
+            params.insert("reference_image".into(), serde_json::json!(ref_name));
+            params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+            params.insert("denoise".into(), serde_json::json!(0.5));
+            let generated = manager
+                .generate(crate::template::TemplateKind::T3MasterStillRef, params, handle.clone(), None)
+                .await
+                .expect(&format!("{label} generation"));
+            let png = generated
+                .image_data_url
+                .split(',')
+                .nth(1)
+                .unwrap()
+                .to_string();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&png).unwrap();
+            let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            let rgba = img.into_raw();
+            // 산출 저장.
+            let out = std::env::temp_dir().join(format!("asm-style-controlled-{label}.png"));
+            let (gw, gh) = (w, h);
+            image::RgbaImage::from_fn(gw as u32, gh as u32, |x, y| {
+                let i = (y as usize * gw + x as usize) * 4;
+                image::Rgba([rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]])
+            })
+            .save(&out)
+            .unwrap();
+            eprintln!("[controlled] {label} saved: {}", out.display());
+            gens.push(GenResult { label: label.to_string(), rgba, w, h });
+            let _ = ref_bytes;
+        }
+
+        // 팔레트 거리 — grass 앵커 기준.
+        let grass_pal = extract_palette(&grass_rgba, 8);
+        let anchor_hash = dhash(&grass_rgba, 32, 32);
+        eprintln!("[controlled] === grass 앵커 기준 팔레트 거리 ===");
+        for g in &gens {
+            let pal = extract_palette(&g.rgba, 8);
+            let dist = palette_distance(&grass_pal, &pal);
+            let hash = dhash(&g.rgba, g.w, g.h);
+            let sim = dhash_similarity(anchor_hash, hash);
+            let contaminated = is_content_contaminated(anchor_hash, hash);
+            eprintln!(
+                "[controlled] {}: pal_dist={dist:.1} dhash_sim={sim:.1}% contaminated={contaminated}",
+                g.label
+            );
+        }
+
+        // B' < A' → 앵커 인과 확인 (수치 비교표).
+        let mut distances: Vec<(String, f64)> = Vec::new();
+        for g in &gens {
+            let pal = extract_palette(&g.rgba, 8);
+            let dist = palette_distance(&grass_pal, &pal);
+            distances.push((g.label.clone(), dist));
+        }
+        distances.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        eprintln!("[controlled] === 정렬 (낮을수록 grass에 가깝다) ===");
+        for (label, dist) in &distances {
+            eprintln!("[controlled] {label}: {dist:.1}");
+        }
+        // A' 평균 vs B' — B'가 유의미하게 낮으면 앵커 인과 확인.
+        let a_primes: Vec<f64> = distances
+            .iter()
+            .filter(|(l, _)| l.starts_with("A"))
+            .map(|(_, d)| *d)
+            .collect();
+        let b_dist = distances
+            .iter()
+            .find(|(l, _)| l.starts_with("B"))
+            .map(|(_, d)| *d)
+            .unwrap_or(0.0);
+        let a_avg = if a_primes.is_empty() { 0.0 } else {
+            a_primes.iter().sum::<f64>() / a_primes.len() as f64
+        };
+        eprintln!(
+            "[controlled] === 판정: B'({b_dist:.1}) vs A' 평균({a_avg:.1}) — {} ===",
+            if b_dist < a_avg { "앵커 인과 확인" } else { "참조 무엇이든 끌어감 — denoise 조정 후속" }
+        );
+    }
+
+}
