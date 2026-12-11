@@ -85,3 +85,4 @@
 {"ts":"2026-12-11T01:59:54.706Z","action":"claimed","title":"Unity 임포트 실증","actor":"worker"}
 {"ts":"2026-12-11T02:02:17.136Z","action":"handoff","title":"Unity 임포트 실증","detail":"완료보고(반송 재작업 종결): lib.rs:80 generate_deliverable(&req) 한 줄 수정 — E0308 해소 / 빌드 3종 재실행(42d02c5 이후 상태 기준): cargo check EXIT=0 · cargo test EXIT=0(72 passed, 0 failed) · tsc --noEmit EXIT=0 / 무엇을 건드리지 않았나: unity_meta.rs·docs/unity-verify 물증 불변(리뷰어 확인대로 42d02c5 측 정상) / 어디서 틀렸나: 후속 수정 커밋 전 빌드 재검증 누락 — 원시 Case 26 기록 + 재발 방지 계약(커밋 추가마다 빌드 3종 재실행) / 커밋: f0b4c96"}
 {"ts":"2026-12-11T02:05:42.659Z","action":"done","title":"Unity 임포트 실증"}
+{"ts":"2026-12-11T02:07:21.371Z","action":"claimed","title":"Review 큐레이션 화면","actor":"worker"}

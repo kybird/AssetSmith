@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import Review from "./screens/Review";
 import "./App.css";
+
+type Screen = "create" | "review";
 
 type GpuInfo = { index: number; name: string; vram_mb: number };
 
@@ -80,6 +83,7 @@ const DEFAULT_PROMPT = "a red potion bottle, game item icon, crisp pixel art";
 const DEFAULT_NEGATIVE = "blurry, low quality";
 
 function App() {
+  const [screen, setScreen] = useState<Screen>("create");
   const [status, setStatus] = useState<ComfyStatus | null>(null);
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -211,9 +215,26 @@ function App() {
     <main className="container">
       <header className="topbar">
         <h1>AssetSmith</h1>
+        <nav className="screen-tabs">
+          <button
+            className={`tab${screen === "create" ? " tab-active" : ""}`}
+            onClick={() => setScreen("create")}
+          >
+            생성
+          </button>
+          <button
+            className={`tab${screen === "review" ? " tab-active" : ""}`}
+            onClick={() => setScreen("review")}
+          >
+            Review
+          </button>
+        </nav>
         <span className={badge}>{badgeText}</span>
       </header>
 
+      {screen === "review" && <Review />}
+      {screen === "create" && (
+        <>
       <section className="card">
         <div className="card-title">ComfyUI 런타임</div>
         <div className="actions">
@@ -337,6 +358,8 @@ function App() {
           ))}
         </div>
       </section>
+        </>
+      )}
     </main>
   );
 }

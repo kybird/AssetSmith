@@ -1,4 +1,5 @@
 mod comfy;
+mod curation;
 mod gates;
 mod matte;
 mod pixel;
@@ -226,11 +227,254 @@ async fn comfy_generate(
     state.generate(kind, map, app, reference_path).await
 }
 
+// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
+
+fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
+    let dir = std::path::PathBuf::from(run_dir);
+    let run = curation::load_run(&dir).map_err(|e| e.to_string())?;
+    let manifest = curation::load_frames_manifest(&dir).map_err(|e| e.to_string())?;
+    Ok((dir, run, manifest))
+}
+
+/// 런 스냅샷 — Review 화면이 한 번 받는 것. 격자 피치는 여기서 **서버 1회**
+/// 측정한다(계약 ⑪ — 검출은 서버, 워프만 클라 미러). 표시 계약 4요소의
+/// 충족 여부도 함께 돌려 화면 기동 시 self-report 한다.
+#[tauri::command]
+fn curation_open(run_dir: String) -> Result<serde_json::Value, String> {
+    let (dir, run, manifest) = resolve_run(&run_dir)?;
+    let revision = curation::run_revision(&dir);
+    let (doc, report) =
+        curation::load_report(&dir, &run, &manifest).map_err(|e| e.to_string())?;
+    let mut states = Vec::new();
+    let mut refs_missing: Vec<String> = Vec::new();
+    let mut sourceless: Vec<String> = Vec::new();
+    let mut grid_ok = run.cell.width > 0 && run.cell.height > 0;
+    for rs in &run.states {
+        let total = curation::frame_total(&manifest, &rs.name);
+        let mut frames = Vec::new();
+        let mut pixel_scale = 0i64;
+        let mut has_any_frame = false;
+        let mut has_orig = false;
+        for i in 0..total {
+            let canon = dir.join(format!("frames/{}/frame-{i}.png", rs.name));
+            let orig = dir.join(format!("frames/{}/orig/frame-{i}.png", rs.name));
+            let present = canon.is_file();
+            let o = orig.is_file();
+            has_any_frame |= present;
+            has_orig |= o;
+            if !pixel_scale_needs_skip(pixel_scale) {
+                if present {
+                    if let Ok(img) = image::open(&canon) {
+                        let rgba = img.to_rgba8();
+                        pixel_scale = pixel::detect_pixel_pitch(
+                            rgba.as_raw(),
+                            img.width() as usize,
+                            img.height() as usize,
+                            48,
+                        );
+                    }
+                }
+            }
+            frames.push(serde_json::json!({
+                "index": i,
+                "present": present,
+                "hasOrig": o,
+            }));
+        }
+        if rs.materials.is_empty() {
+            refs_missing.push(rs.name.clone());
+        }
+        if !has_orig {
+            sourceless.push(rs.name.clone());
+        }
+        if has_any_frame && pixel_scale < 1 {
+            grid_ok = false;
+        }
+        states.push(serde_json::json!({
+            "name": rs.name,
+            "direction": rs.direction,
+            "fps": rs.fps,
+            "materials": rs.materials,
+            "total": total,
+            "pixelScale": pixel_scale,
+            "frames": frames,
+        }));
+    }
+    let directions: Vec<String> = run
+        .states
+        .iter()
+        .filter_map(|s| s.direction.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let anchors: Vec<curation::AnchorResolution> = directions
+        .iter()
+        .filter_map(|d| curation::resolve_anchor(&run, doc.as_ref(), &manifest, d))
+        .collect();
+    let base_ok = run
+        .base
+        .as_ref()
+        .map(|b| dir.join(b).is_file())
+        .unwrap_or(false);
+    Ok(serde_json::json!({
+        "runDir": run_dir,
+        "runRevision": revision,
+        "cell": run.cell,
+        "base": run.base.as_ref().filter(|_| base_ok),
+        "states": states,
+        "curation": doc,
+        "curationDropped": report.dropped,
+        "anchorsStale": report.anchors_stale,
+        "anchors": anchors,
+        "bakeStamp": curation::read_bake_stamp(&dir),
+        "contract": {
+            "base": base_ok,
+            "refsMissing": refs_missing,
+            "grid": grid_ok,
+            "sourceless": sourceless,
+        },
+    }))
+}
+
+fn pixel_scale_needs_skip(scale: i64) -> bool {
+    scale >= 1 // 이미 쟀다 — 첫 실재 프레임 1회만 (계약 ⑪: 검출은 서버 1회)
+}
+
+/// 큐레이션 저장 — 낡은(또는 없는) run_revision 에코는 Revision(409 계약),
+/// in-flight 재계산 중은 Busy(503 계약), 손상은 Corrupt. 조용한 덮어쓰기는
+/// 없다.
+#[tauri::command]
+fn curation_save(
+    run_dir: String,
+    payload: curation::CurationDoc,
+    manager: tauri::State<'_, curation::CurationManager>,
+) -> Result<curation::SaveOutcome, curation::SaveError> {
+    if !manager.try_begin_op() {
+        return Err(curation::SaveError::busy(None));
+    }
+    let result = (|| {
+        let (dir, run, manifest) = resolve_run(&run_dir).map_err(|e| curation::SaveError::io(e))?;
+        curation::save(&dir, &run, &manifest, payload)
+    })();
+    manager.end_op();
+    result
+}
+
+/// 런 안의 프레임 파일을 data URL로 — 화면이 프레임을 늘려 그릴 때 쓴다.
+/// rel은 런 디렉터 안의 .png로 한정한다(경로 탈출 금지).
+#[tauri::command]
+fn curation_frame(run_dir: String, rel: String) -> Result<String, String> {
+    let dir = std::path::PathBuf::from(&run_dir);
+    if rel.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("path escapes run dir".into());
+    }
+    let path = dir.join(&rel);
+    if !path.is_file() {
+        return Err(format!("not found: {rel}"));
+    }
+    if path.extension().and_then(|e| e.to_str()).map(|e| e != "png").unwrap_or(true) {
+        return Err("only .png is served".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
+    use base64::Engine;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+/// 성공한 굽기 직후 호출 — 현재 세대 도장. 미굽음 배지의 진실.
+#[tauri::command]
+fn curation_stamp_bake(run_dir: String) -> Result<curation::BakeStamp, String> {
+    let dir = std::path::PathBuf::from(run_dir);
+    curation::stamp_bake(&dir)
+}
+
+/// 데모 런 생성 — ComfyUI 없이 Review 화면을 검증할 수 있는 표준 픽스처
+/// (2행 × 4프레임 + orig 쌍둥이 + 세그먼트 원료). 경로를 반환한다.
+#[tauri::command]
+fn sample_run_create(base_dir: String) -> Result<String, String> {
+    let root = std::path::PathBuf::from(base_dir).join("curation-sample");
+    std::fs::create_dir_all(root.join("frames")).map_err(|e| e.to_string())?;
+    for (state, color, input_color) in [
+        ("idle", 200u8, [200u8, 40, 40]),
+        ("walk", 100u8, [40u8, 40, 200]),
+    ] {
+        for i in 0..4usize {
+            write_sample_png(
+                &root.join(format!("frames/{state}/frame-{i}.png")),
+                64,
+                64,
+                [color + (i as u8) * 8, input_color[1], input_color[2], 255],
+            );
+            write_sample_png(
+                &root.join(format!("frames/{state}/orig/frame-{i}.png")),
+                128,
+                128,
+                [input_color[0], input_color[1], input_color[2], 255],
+            );
+        }
+        write_sample_png(
+            &root.join(format!("inputs/{state}.png")),
+            256,
+            256,
+            [input_color[0], input_color[1], input_color[2], 255],
+        );
+    }
+    let run_json = serde_json::json!({
+        "version": 1, "kind": curation::RUN_KIND,
+        "cell": {"width": 64, "height": 64},
+        "base": "inputs/idle.png",
+        "states": [
+            {"name": "idle", "direction": "idle", "fps": 8,
+             "materials": [{"role": "prompt", "label": "potion idle", "source": "seed:1234"}],
+             "segments": [{"label": "primary", "start": 0, "frames": 4, "input": "inputs/idle.png"}]},
+            {"name": "walk", "direction": "walk", "fps": 8,
+             "materials": [{"role": "prompt", "label": "potion walk", "source": "seed:5678"}],
+             "segments": [{"label": "primary", "start": 0, "frames": 4, "input": "inputs/walk.png"}]}
+        ],
+        "params": {"template": "t1_icon", "note": "sample run — curation demo"}
+    });
+    std::fs::write(
+        root.join(curation::RUN_MANIFEST_FILENAME),
+        serde_json::to_string_pretty(&run_json).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let manifest = serde_json::json!({
+        "rows": [
+            {"state": "idle", "files": [
+                "frames/idle/frame-0.png", "frames/idle/frame-1.png",
+                "frames/idle/frame-2.png", "frames/idle/frame-3.png"]},
+            {"state": "walk", "files": [
+                "frames/walk/frame-0.png", "frames/walk/frame-1.png",
+                "frames/walk/frame-2.png", "frames/walk/frame-3.png"]}
+        ]
+    });
+    std::fs::write(
+        root.join(curation::FRAMES_MANIFEST_REL),
+        serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(root.to_string_lossy().to_string())
+}
+
+fn write_sample_png(path: &std::path::Path, w: u32, h: u32, rgba: [u8; 4]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut img = image::RgbaImage::new(w, h);
+    for p in img.pixels_mut() {
+        *p = image::Rgba(rgba);
+    }
+    let _ = img.save(path);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(ComfyManager::default())
+        .manage(curation::CurationManager::default())
         .invoke_handler(tauri::generate_handler![
             templates_list,
             matte_remove_background,
@@ -241,7 +485,12 @@ pub fn run() {
             comfy_stop,
             comfy_gpus,
             comfy_runtime_info,
-            comfy_generate
+            comfy_generate,
+            curation_open,
+            curation_save,
+            curation_frame,
+            curation_stamp_bake,
+            sample_run_create
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
