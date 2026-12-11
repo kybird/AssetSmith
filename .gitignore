@@ -26,3 +26,5 @@ src-tauri/gen/schemas
 *.njsproj
 *.sln
 *.sw?
+unity-verify/
+.unity-verify/
