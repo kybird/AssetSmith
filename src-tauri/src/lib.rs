@@ -1,6 +1,7 @@
 mod batch;
 mod comfy;
 mod loopcheck;
+mod kenney_indexer;
 mod queue;
 mod t4;
 mod t5;
@@ -880,7 +881,62 @@ async fn queue_drain(
     .await
 }
 
-// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
+// ── Kenney 인덱서 (M4 — All-in-1 스캔·SQLite FTS5) ────────────────────
+
+/// Kenney 팩 디렉터리 → FTS5 인덱스 스캔. 결정론(같은 팩 → 같은 인덱스).
+#[tauri::command]
+fn kenney_scan(
+    _state: tauri::State<'_, queue::QueueStore>,
+    pack_dir: String,
+    source: Option<String>,
+) -> Result<kenney_indexer::IndexStats, String> {
+    if !std::path::Path::new(&pack_dir).is_dir() {
+        return Err(format!("팩 디렉터리을 못 읽는다: {pack_dir}"));
+    }
+    let db_path = std::path::PathBuf::from("kenney_assets.sqlite");
+    let conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| format!("kenney DB 열기 실패: {e}"))?;
+    kenney_indexer::scan_and_index(
+        &conn,
+        std::path::Path::new(&pack_dir),
+        source.as_deref().unwrap_or("kenney.nl"),
+        &|count, _path| {
+            eprintln!("[kenney] indexed {count}");
+        },
+    )
+}
+
+/// Kenney FTS5 검색 — 역할·스타일·크기·타일가능·텍스트 필터.
+#[tauri::command]
+fn kenney_search(
+    query: Option<String>,
+    role: Option<String>,
+    style: Option<String>,
+    size: Option<String>,
+    tileable: Option<bool>,
+) -> Result<Vec<kenney_indexer::KenneyAsset>, String> {
+    let db_path = std::path::PathBuf::from("kenney_assets.sqlite");
+    let conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| format!("kenney DB 열기 실패: {e}"))?;
+    kenney_indexer::search(
+        &conn,
+        query.as_deref(),
+        role.as_deref(),
+        style.as_deref(),
+        size.as_deref(),
+        tileable,
+        200,
+    )
+}
+
+/// Kenney 인덱스 통계.
+#[tauri::command]
+fn kenney_stats() -> Result<kenney_indexer::IndexStats, String> {
+    let db_path = std::path::PathBuf::from("kenney_assets.sqlite");
+    let conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| format!("kenney DB 열기 실패: {e}"))?;
+    kenney_indexer::index_stats(&conn, "kenney.nl")
+}
 
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
@@ -1306,6 +1362,9 @@ pub fn run() {
             t6_generate_tileset,
             t7_generate_texture,
             t8_generate_vfx,
+            kenney_scan,
+            kenney_search,
+            kenney_stats,
             queue_gpu_plan,
             queue_list,
             queue_enqueue,
