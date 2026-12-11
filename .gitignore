@@ -31,3 +31,6 @@ proj/
 
 # Unity 임포트 실증용 스크래치 프로젝트(일회성) — 내구 물증은 docs/unity-verify/, docs/reference/에 있다
 unity-verify/
+
+# Kenney 팩 원본·수집 스크립트(529MB+ 대용량, CC0 — 인덱스 sqlite만 앱 데이터로)
+kenney_packs/

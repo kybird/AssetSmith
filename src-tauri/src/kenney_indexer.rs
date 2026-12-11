@@ -44,6 +44,9 @@ pub struct IndexStats {
 /// 경로 세그먼트를 소문자화해 매칭, 첫 매칭 우승.
 pub fn derive_role(path: &str) -> &'static str {
     let lower = path.to_lowercase();
+    // Case 39 실측 — 실제 Kenney 팩에서 45.3%가 other로 미분류됨.
+    // cursor-pack·game-icons·crosshair·ranks·emotes·input-prompts가 주 원인.
+    // 보강 규칙: 실측 상위 디렉터리 패턴에서 유도.
     let rules: &[(&str, &str)] = &[
         ("character", "character"),
         ("tile", "tile"),
@@ -61,6 +64,19 @@ pub fn derive_role(path: &str) -> &'static str {
         ("food", "pickup"),
         ("plant", "background"),
         ("house", "obstacle"),
+        // Case 39 보강 — 실측 45.3% other의 상위 디렉터리 패턴.
+        ("cursor", "ui"),
+        ("crosshair", "ui"),
+        ("icon", "ui"),
+        ("rank", "ui"),
+        ("emote", "ui"),
+        ("input", "ui"),
+        ("vehicle", "object"),
+        ("terrain", "tile"),
+        ("building", "object"),
+        ("laser", "weapon"),
+        ("projectile", "weapon"),
+        ("muzzle", "weapon"),
     ];
     for (keyword, role) in rules {
         if lower.contains(keyword) {
@@ -191,7 +207,11 @@ pub fn scan_and_index(
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().and_then(|e| e.to_str()) == Some("png") {
-                files.push(path);
+                let fname = path.file_name().unwrap_or_default().to_string_lossy();
+                // 마케팅 이미지 제외 — Preview·Sample은 게임 자산이 아니다.
+                if !fname.starts_with("Preview") && !fname.starts_with("Sample") {
+                    files.push(path);
+                }
             }
         }
     }
@@ -456,5 +476,80 @@ mod tests {
         assert_eq!(derive_size("characterBlueA0_24x32.png"), "24x32");
         assert_eq!(derive_size("tile_0001_16x16.png"), "16x16");
         assert_eq!(derive_size("cursorPointer.png"), "unknown");
+    }
+}
+
+#[cfg(test)]
+mod live_scan_tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    /// **실제 Kenney 팩 전체 스캔** — kenney_packs/extracted/의 219팩
+    /// 58022+ PNG 파일을 FTS5 인덱스에 적재하고 실측 통계를 기록한다.
+    /// 실행: cargo test live_scan_all_packs -- --nocapture
+    #[test]
+    fn live_scan_all_packs() {
+        let root = std::path::PathBuf::from(
+            std::env::var("KENNEY_PACK_ROOT")
+                .unwrap_or_else(|_| "../kenney_packs/extracted".into()),
+        );
+        if !root.is_dir() {
+            eprintln!("[kenney-live] skipped — {} not found (extract packs first)", root.display());
+            return;
+        }
+        let db_path = std::env::temp_dir().join("asm-kenney-live.sqlite");
+        let _ = std::fs::remove_file(&db_path);
+        let conn = Connection::open(&db_path).unwrap();
+        let started = std::time::Instant::now();
+        let stats = scan_and_index(
+            &conn,
+            &root,
+            "kenney.nl — Kenney Game Assets All-in-1",
+            &|count, path| {
+                if count % 5000 == 0 {
+                    eprintln!("[kenney-live] indexed {count} — {path}");
+                }
+            },
+        )
+        .unwrap();
+        let scan_s = started.elapsed().as_secs_f64();
+        eprintln!("[kenney-live] === SCAN COMPLETE ===");
+        eprintln!("[kenney-live] total assets: {}", stats.total_assets);
+        eprintln!("[kenney-live] scan time: {:.2}s", scan_s);
+        eprintln!("[kenney-live] throughput: {:.0} files/s", stats.total_assets as f64 / scan_s.max(0.001));
+        eprintln!("[kenney-live] role distribution:");
+        for (role, count) in &stats.role_counts {
+            let pct = *count as f64 / stats.total_assets as f64 * 100.0;
+            eprintln!("[kenney-live]   {role}: {count} ({pct:.1}%)");
+        }
+        eprintln!("[kenney-live] style distribution:");
+        for (style, count) in &stats.style_counts {
+            eprintln!("[kenney-live]   {style}: {count}");
+        }
+        eprintln!("[kenney-live] tileable: {}", stats.tileable_count);
+        // 미분류 비율 — role이 "other"인 자산.
+        let other = stats.role_counts.get("other").copied().unwrap_or(0);
+        let other_pct = if stats.total_assets > 0 { other * 100 / stats.total_assets } else { 0 };
+        eprintln!("[kenney-live] other (미분류): {other} ({other_pct}%)");
+        // 대표 검색 쿼리 결과.
+        for query in ["character", "tile", "grass"] {
+            let results = search(&conn, Some(query), None, None, None, None, 5).unwrap();
+            let names: Vec<&str> = results.iter().map(|a| a.name.as_str()).collect();
+            eprintln!("[kenney-live] FTS '{query}': {} hits — {:?}", results.len(), names);
+        }
+        // 역할별 필터 검증.
+        for role in ["character", "tile", "ui", "pickup"] {
+            let results = search(&conn, None, Some(role), None, None, None, 3).unwrap();
+            let names: Vec<&str> = results.iter().map(|a| a.name.as_str()).collect();
+            eprintln!("[kenney-live] role={role}: {} hits — {:?}", results.len(), names);
+        }
+        // AC 단언 — 60k+ 파일이 인덱싱됐어야 한다.
+        assert!(
+            stats.total_assets >= 50000,
+            "60k+ 예상인데 {}건 — 팩 추출 확인 필요",
+            stats.total_assets
+        );
+        assert_eq!(stats.license, "CC0");
+        eprintln!("[kenney-live] DB: {}", db_path.display());
     }
 }

@@ -900,8 +900,10 @@ fn kenney_scan(
         &conn,
         std::path::Path::new(&pack_dir),
         source.as_deref().unwrap_or("kenney.nl"),
-        &|count, _path| {
-            eprintln!("[kenney] indexed {count}");
+        &|count, path| {
+            if count % 1000 == 0 || count <= 5 {
+                eprintln!("[kenney] indexed {count} — {path}");
+            }
         },
     )
 }
