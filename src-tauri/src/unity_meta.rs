@@ -269,12 +269,23 @@ fn fit_cell(source: &SourceFrame, cell_w: usize, cell_h: usize, detail_bias: boo
     if scaled_w == cell_w && scaled_h == cell_h {
         return out;
     }
-    // 정수배로도 셀에 못 미치면 좌상단 배치 후 나머지는 투명 (패딩)
+    // 정수배로도 셀에 못 미치면 좌상단 배치 후 나머지는 투명 (패딩).
+    // 주의: scale = max(sx, sy)라 한 축의 scaled가 셀을 초과할 수 있다 —
+    // 소스 좌표는 반드시 (sw, sh)로 클램프한다 (T5 등록 프레임의 12×8 를
+    // 32 셀에 넣는 경로에서 OOB read 실측 — 원시 Case 32).
     let mut cell = vec![0u8; cell_w * cell_h * 4];
     for y in 0..scaled_h.min(cell_h) {
+        let sy_src = y / scale;
+        if sy_src >= *sh {
+            continue;
+        }
         for x in 0..scaled_w.min(cell_w) {
+            let sx_src = x / scale;
+            if sx_src >= *sw {
+                continue;
+            }
             let di = (y * cell_w + x) * 4;
-            let si = (y * scaled_w + x) * 4;
+            let si = (sy_src * sw + sx_src) * 4;
             cell[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
         }
     }

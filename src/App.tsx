@@ -351,6 +351,8 @@ function App() {
 
       <T4Section reachable={reachable} />
 
+      <T5Section reachable={reachable} />
+
       <section className="card">
         <div className="card-title">GPU</div>
         <div className="chips">
@@ -693,6 +695,131 @@ function T4Section({ reachable }: { reachable: boolean }) {
               <div className="result-meta">
                 4방향 시트 · 셀 {report.cell_size}px · shared 팔레트{" "}
                 {report.shared_palette_size}색
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {message && <p className="message">{message}</p>}
+      {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
+    </section>
+  );
+}
+
+// T5 4방향 걷기시트 — 4walk LoRA 네이티브 4×4 통생성 → 행 분할·정렬 →
+// shared 팔레트. walk 상태는 M5 모션 QA 확인 전까지 experimental로 보고.
+type T5Wire = {
+  rows: {
+    direction: string;
+    verdict: string;
+    max_pair_diff: number;
+    motion_presence: number;
+    gait_warn: boolean;
+    still_warn: boolean;
+  }[];
+  registration: { direction: string; max_upper_drift_px: number }[];
+  walk_status: string;
+  overall: string;
+  shared_palette_size: number;
+  frames_registered: number;
+  cell_size: number;
+  generation_ms?: number | null;
+  sheet_png_base64?: string | null;
+};
+
+function T5Section({ reachable }: { reachable: boolean }) {
+  const [masterPath, setMasterPath] = useState("");
+  const [prompt, setPrompt] = useState("a knight in armor with a red plume");
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<T5Wire | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function onRun() {
+    setBusy(true);
+    setMessage(null);
+    setReport(null);
+    try {
+      const r = await invoke<T5Wire>("t5_generate_walksheet", {
+        masterStillPath: masterPath.trim(),
+        characterPrompt: prompt.trim(),
+        negative: null,
+        seed: null,
+        cellSize: 32,
+        assetId: null,
+        detailBias: null,
+        outputDir: null,
+      });
+      setReport(r);
+      setMessage(
+        `걷기시트 완료 — overall ${r.overall} · walk_status ${r.walk_status} · shared 팔레트 ${r.shared_palette_size}색 · ${(r.generation_ms ?? 0) / 1000}s`,
+      );
+    } catch (e) {
+      setMessage(`T5 실패: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-title">
+        T5 · 4방향 걷기시트 (klein base + 4walk — 4×4 통생성·experimental)
+      </div>
+      <div className="field-row">
+        <label className="field">
+          <span>승인된 마스터 스틸 경로 (녹색 의상 회피 — 크로마 한계)</span>
+          <input
+            value={masterPath}
+            onChange={(e) => setMasterPath(e.currentTarget.value)}
+            placeholder="D:\game\curated\master-still.png"
+            disabled={!reachable || busy}
+          />
+        </label>
+      </div>
+      <label className="field">
+        <span>캐릭터 프롬프트</span>
+        <input
+          value={prompt}
+          onChange={(e) => setPrompt(e.currentTarget.value)}
+          disabled={!reachable || busy}
+        />
+      </label>
+      <button
+        type="button"
+        onClick={onRun}
+        disabled={!reachable || busy || !masterPath.trim()}
+      >
+        {busy ? "4×4 시트 생성 중…" : "걷기시트 생성"}
+      </button>
+      {report && (
+        <>
+          <ul className="batch-results">
+            {report.rows.map((r) => (
+              <li
+                key={r.direction}
+                className={r.verdict === "pass" ? "ok" : r.verdict === "best-effort" ? "" : "err"}
+              >
+                {r.direction} — {r.verdict} (pair {r.max_pair_diff}% · presence{" "}
+                {r.motion_presence}%
+                {r.gait_warn ? " · gait 경고" : ""}
+                {r.still_warn ? " · 정지 시트" : ""})
+              </li>
+            ))}
+            {report.registration.map((r) => (
+              <li key={r.direction + "-reg"}>
+                {r.direction} 등록 오차 {r.max_upper_drift_px}px (≤1px 계약)
+              </li>
+            ))}
+          </ul>
+          {report.sheet_png_base64 && (
+            <div className="result">
+              <img
+                src={`data:image/png;base64,${report.sheet_png_base64}`}
+                alt="t5 sheet"
+                className="sheet-preview"
+              />
+              <div className="result-meta">
+                4×4 걷기시트 · 셀 {report.cell_size}px · {report.frames_registered}프레임
               </div>
             </div>
           )}

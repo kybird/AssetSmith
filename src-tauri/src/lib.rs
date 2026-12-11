@@ -1,6 +1,7 @@
 mod batch;
 mod comfy;
 mod t4;
+mod t5;
 mod curation;
 mod gates;
 mod matte;
@@ -336,6 +337,148 @@ async fn batch_generate_icons(
         let written =
             unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
         eprintln!("assetsmith: batch deliverable written to {}", written.display());
+    }
+    Ok(report)
+}
+
+// ── T5 4방향 걷기시트 (M3 — 시트 통생성·행 분할·정렬·gait QA) ─────────
+
+/// 승인된 마스터 스틸 → 4walk LoRA 네이티브 4×4 시트 통생성 → 매트(크로마
+/// 홍수) → 행별 프리셋 스냅(32px 트랙) → register_row_frames 정렬(AC#2 ≤1px)
+/// → shared 팔레트(16프레임 하나) → gait QA(40% 규칙·3종 어휘) → 4×4 시트.
+/// walk 상태는 M5 모션 QA 확인 전까지 experimental로 보고된다.
+#[tauri::command]
+async fn t5_generate_walksheet(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    master_still_path: String,
+    character_prompt: String,
+    negative: Option<String>,
+    seed: Option<u64>,
+    cell_size: Option<u32>,
+    asset_id: Option<String>,
+    detail_bias: Option<bool>,
+    output_dir: Option<String>,
+) -> Result<t5::T5Report, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    let master_path = master_still_path.trim().to_string();
+    if master_path.is_empty() || !std::path::Path::new(&master_path).is_file() {
+        return Err(format!("마스터 스틸을 못 읽는다: {master_path}"));
+    }
+    let cell_size = cell_size.unwrap_or(32);
+    if cell_size != 16 && cell_size != 32 {
+        return Err(format!("cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다"));
+    }
+    let master_bytes =
+        std::fs::read(&master_path).map_err(|e| format!("마스터 스틸 읽기 실패: {e}"))?;
+    let img = image::load_from_memory(&master_bytes)
+        .map_err(|e| format!("마스터 스틸 디코딩 실패: {e}"))?
+        .to_rgba8();
+    let (mw, mh) = (img.width() as usize, img.height() as usize);
+    let master_rgba = img.into_raw();
+    let manager = state.inner();
+    let negative = negative.unwrap_or_else(|| DEFAULT_NEGATIVE.to_string());
+    let detail_bias = detail_bias.unwrap_or(true);
+    let asset = asset_id.unwrap_or_else(|| "t5-walksheet".to_string());
+    let report = t5::run_t5(
+        master_rgba,
+        mw,
+        mh,
+        character_prompt.trim(),
+        &t5::DIRECTIONS_ALL,
+        4,
+        cell_size as usize,
+        &asset,
+        "keyboard",
+        detail_bias,
+        |stage, detail| {
+            let _ = app.emit(
+                "t5-progress",
+                serde_json::json!({ "stage": stage, "detail": detail }),
+            );
+        },
+        |prompt, reference| {
+            let manager = manager;
+            let app = app.clone();
+            let negative = negative.clone();
+            let seed = seed;
+            async move {
+                // 참조 = 가이드가 합성된 이미지(앵커 바이트) — 시트 통생성이라
+                // 마스터 직접 참조는 없다(가이드에 신원 포함).
+                let reference_name = match &reference {
+                    t4::CutReference::Anchor(b64) => {
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(b64.as_bytes())
+                            .map_err(|e| t4::ItemFail::Process {
+                                message: format!("가이드 base64 디코딩 실패: {e}"),
+                            })?;
+                        manager
+                            .upload_reference_bytes(&bytes, "png")
+                            .await
+                            .map_err(|e| t4::ItemFail::Generate {
+                                attempts: 1,
+                                message: e.message().to_string(),
+                                seeds: vec![],
+                            })?
+                    }
+                    t4::CutReference::Master(path) => manager
+                        .upload_reference(path)
+                        .await
+                        .map_err(|e| t4::ItemFail::Generate {
+                            attempts: 1,
+                            message: e.message().to_string(),
+                            seeds: vec![],
+                        })?,
+                };
+                let mut params = serde_json::Map::new();
+                params.insert("prompt".into(), serde_json::json!(prompt));
+                params.insert("negative".into(), serde_json::json!(negative));
+                // klein base 4B만 — distilled는 4walk 품질 파탄 (LoRA README).
+                params.insert("ckpt_name".into(), serde_json::json!(comfy::DEFAULT_KLEIN_BASE));
+                params.insert("lora_name".into(), serde_json::json!(comfy::DEFAULT_LORA_4WALK));
+                params.insert("lora_strength".into(), serde_json::json!(1.0));
+                params.insert("clip_name".into(), serde_json::json!(comfy::DEFAULT_CLIP_QWEN));
+                params.insert("vae_name".into(), serde_json::json!(comfy::DEFAULT_VAE_FLUX2));
+                params.insert("reference_image".into(), serde_json::json!(reference_name));
+                params.insert(
+                    "seed".into(),
+                    serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
+                );
+                let generated = manager
+                    .generate(TemplateKind::T4Direction, params, app, None)
+                    .await
+                    .map_err(|e| t4::ItemFail::Generate {
+                        attempts: e.attempts,
+                        message: e.message,
+                        seeds: e.seeds,
+                    })?;
+                let png = generated
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| t4::ItemFail::Process {
+                        message: "생성 결과가 data URL이 아니다".into(),
+                    })?;
+                Ok(t4::Generated {
+                    png_base64: png,
+                    seed: generated.seed,
+                    attempts: 1,
+                    params: generated.params,
+                })
+            }
+        },
+    )
+    .await?;
+    if let Some(dir) = output_dir {
+        let deliverable = report
+            .deliverable
+            .as_ref()
+            .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
+        let written =
+            unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
+        eprintln!("assetsmith: t5 deliverable written to {}", written.display());
     }
     Ok(report)
 }
@@ -756,6 +899,7 @@ pub fn run() {
             comfy_generate,
             batch_generate_icons,
             t4_generate_sheet,
+            t5_generate_walksheet,
             curation_open,
             curation_save,
             curation_frame,
