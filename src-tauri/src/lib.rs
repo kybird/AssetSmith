@@ -1,6 +1,7 @@
 mod batch;
 mod comfy;
 mod loopcheck;
+mod queue;
 mod t4;
 mod t5;
 mod t7;
@@ -799,7 +800,87 @@ async fn t8_generate_vfx(
     }))
 }
 
-// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
+// ── 생성 큐 매니저 (M3 — GPU 열거 배분·우선순위 큐·복원) ───────────────
+
+/// GPU 열거 → 인스턴스 배분 계획. 실기 list_gpus() 결과를 plan_instances에
+/// 넣어 결정론 배분을 얻는다 (0대 none·1대 single·n대 multi — AC#1).
+#[tauri::command]
+fn queue_gpu_plan() -> Result<queue::GpuPlan, String> {
+    let gpus = comfy::list_gpus()?;
+    Ok(queue::plan_instances(gpus.len()))
+}
+
+/// 큐 스냅샷 — UI 조회.
+#[tauri::command]
+fn queue_list(state: tauri::State<'_, queue::QueueStore>) -> Result<Vec<queue::QueueItem>, String> {
+    state.all()
+}
+
+/// 큐 항목 제출.
+#[tauri::command]
+fn queue_enqueue(
+    state: tauri::State<'_, queue::QueueStore>,
+    name: String,
+    kind: String,
+    priority: Option<i64>,
+    payload: Option<serde_json::Value>,
+) -> Result<i64, String> {
+    if name.trim().is_empty() {
+        return Err("이름이 비어 있다 — 큐 항목 식별 필요 (loud reject)".into());
+    }
+    let priority = priority.unwrap_or(100);
+    if !(0..=1000).contains(&priority) {
+        return Err(format!("priority {priority}는 범위 밖이다 — 0~1000 (loud reject)"));
+    }
+    state.enqueue(
+        name.trim(),
+        &kind,
+        priority,
+        &payload.unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// 우선순위 변경 — **대기(queued) 항목에만 적용**, 실행 중 항목 소급 불가
+/// (명시 계약 — running이면 Ok(false), UI가 상태를 보여준다).
+#[tauri::command]
+fn queue_reprioritize(
+    state: tauri::State<'_, queue::QueueStore>,
+    id: i64,
+    priority: i64,
+) -> Result<bool, String> {
+    if !(0..=1000).contains(&priority) {
+        return Err(format!("priority {priority}는 범위 밖이다 — 0~1000"));
+    }
+    state.reprioritize(id, priority)
+}
+
+/// 큐 드레인 — 대기 항목을 배분 계획대로 소비. worker는 큐 소비자(T2
+/// run_batch 생성기 주입 구조 일반화) — 현재는 타일·VFX 등 결정론 작업만
+/// 지원하며 ComfyUI 생성 항목은 배치 카드가 이 러너에 worker를 연결한다.
+#[tauri::command]
+async fn queue_drain(
+    state: tauri::State<'_, queue::QueueStore>,
+    gpu_count: Option<usize>,
+) -> Result<queue::QueueDrainReport, String> {
+    let gpus = match gpu_count {
+        Some(n) => n,
+        None => comfy::list_gpus()?.len(),
+    };
+    let plan = queue::plan_instances(gpus);
+    let store = state.inner();
+    queue::run_queue(store, &plan, |item, _port| async move {
+        // 현재 지원 작업 — 결정론 CPU 작업 (ComfyUI 생성 worker 연결은 배치 카드).
+        match item.kind.as_str() {
+            "noop" => Ok(()),
+            other => Err(format!(
+                "kind '{other}'에 연결된 worker가 아직 없다 — 배치 카드에서 연결된다"
+            )),
+        }
+    })
+    .await
+}
+
+// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────// ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
     let dir = std::path::PathBuf::from(run_dir);
@@ -1201,6 +1282,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(ComfyManager::default())
+        .manage(
+            queue::QueueStore::open(&std::path::PathBuf::from("queue.sqlite"))
+                .unwrap_or_else(|_| queue::QueueStore::in_memory().unwrap()),
+        )
         .manage(curation::CurationManager::default())
         .invoke_handler(tauri::generate_handler![
             templates_list,
@@ -1219,6 +1304,11 @@ pub fn run() {
             t6_generate_tileset,
             t7_generate_texture,
             t8_generate_vfx,
+            queue_gpu_plan,
+            queue_list,
+            queue_enqueue,
+            queue_reprioritize,
+            queue_drain,
             curation_open,
             curation_save,
             curation_frame,

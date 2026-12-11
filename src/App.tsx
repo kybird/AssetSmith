@@ -357,6 +357,8 @@ function App() {
 
       <T8Section reachable={reachable} />
 
+      <QueueSection reachable={reachable} />
+
       <section className="card">
         <div className="card-title">GPU</div>
         <div className="chips">
@@ -1052,6 +1054,138 @@ function T8Section({ reachable }: { reachable: boolean }) {
       {!reachable && (
         <p className="muted">VFX는 CPU 결정론 — ComfyUI 없이도 렌더된다 (버튼은 앱 런타임 필요)</p>
       )}
+    </section>
+  );
+}
+
+// 생성 큐 — GPU 열거 배분·우선순위 큐(대기 항목만 변경·실행 중 소급 불가).
+type QueueItemWire = {
+  id: number;
+  name: string;
+  status: string;
+  priority: number;
+  kind: string;
+  error?: string | null;
+  assigned_port?: number | null;
+};
+
+type GpuPlanWire = { instances: number; ports: number[]; reason: string };
+
+function QueueSection({ reachable }: { reachable: boolean }) {
+  const [name, setName] = useState("");
+  const [items, setItems] = useState<QueueItemWire[] | null>(null);
+  const [plan, setPlan] = useState<GpuPlanWire | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setItems(await invoke<QueueItemWire[]>("queue_list").catch(() => null));
+    setPlan(await invoke<GpuPlanWire>("queue_gpu_plan").catch(() => null));
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function onEnqueue() {
+    setBusy(true);
+    try {
+      await invoke("queue_enqueue", {
+        name: name.trim(),
+        kind: "noop",
+        priority: 100,
+        payload: null,
+      });
+      setName("");
+      await refresh();
+    } catch (e) {
+      setMessage(`제출 실패: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPrioritize(id: number, priority: number) {
+    try {
+      const changed = await invoke<boolean>("queue_reprioritize", { id, priority });
+      if (!changed) {
+        setMessage("실행 중 항목은 우선순위를 변경할 수 없다 — 대기 항목만 대상");
+      }
+      await refresh();
+    } catch (e) {
+      setMessage(`우선순위 변경 실패: ${e}`);
+    }
+  }
+
+  async function onDrain() {
+    setBusy(true);
+    try {
+      const r = await invoke<{ done: number; failed: number }>("queue_drain", {
+        gpuCount: null,
+      });
+      setMessage(`큐 드레인 — done ${r.done} · failed ${r.failed}`);
+      await refresh();
+    } catch (e) {
+      setMessage(`드레인 실패: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-title">
+        생성 큐
+        {plan && (
+          <span className="chip chip-ok">
+            GPU {plan.instances} · {plan.reason} · {plan.ports.join(",")}
+          </span>
+        )}
+      </div>
+      <div className="field-row">
+        <label className="field">
+          <span>항목 이름</span>
+          <input
+            value={name}
+            onChange={(e) => setName(e.currentTarget.value)}
+            placeholder="icon-01"
+            disabled={!reachable || busy}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={onEnqueue}
+          disabled={!reachable || busy || !name.trim()}
+        >
+          큐 제출
+        </button>
+        <button type="button" onClick={onDrain} disabled={!reachable || busy}>
+          {busy ? "드레인 중…" : "큐 드레인"}
+        </button>
+      </div>
+      {items && items.length > 0 && (
+        <ul className="batch-results">
+          {items.map((it) => (
+            <li
+              key={it.id}
+              className={it.status === "done" ? "ok" : it.status === "failed" ? "err" : ""}
+            >
+              [{it.status}] {it.name} (우선순위 {it.priority}
+              {it.assigned_port ? ` · 포트 ${it.assigned_port}` : ""}
+              {it.error ? ` — ${it.error}` : ""})
+              {it.status === "queued" && (
+                <>
+                  {" "}
+                  <button onClick={() => void onPrioritize(it.id, 10)}>[긴급]</button>
+                  <button onClick={() => void onPrioritize(it.id, 500)}>[후순]</button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {message && <p className="message">{message}</p>}
+      {!reachable && <p className="muted">큐 제출·드레인은 앱 런타임에서 가능</p>}
     </section>
   );
 }

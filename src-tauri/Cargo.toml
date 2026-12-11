@@ -30,6 +30,7 @@ futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_yaml = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
 png = "0.18"
 
 
@@ -44,3 +45,4 @@ strip = true
 # mock_app — ignored 라이브 배치 테스트가 AppHandle emit을 흡수한다.
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
