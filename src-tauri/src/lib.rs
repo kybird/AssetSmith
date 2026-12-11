@@ -77,7 +77,7 @@ fn unity_generate_deliverable(
         generation_params: &generation_params.unwrap_or(serde_json::Value::Null),
         detail_bias: detail_bias.unwrap_or(true),
     };
-    let deliverable = unity_meta::generate_deliverable(req)?;
+    let deliverable = unity_meta::generate_deliverable(&req)?;
     let policy = gates::GatePolicy { strict: strict.unwrap_or(false) };
     let ids = deliverable.layout.internal_ids(&asset_id);
     let g7 = gates::g7_unity_meta(&deliverable.layout, &ids, &policy);
