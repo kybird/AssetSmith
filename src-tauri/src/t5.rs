@@ -695,7 +695,7 @@ mod tests {
             32,
             32,
             "a knight",
-            &DIRECTIONS(),
+            &test_directions(),
             4,
             32,
             "t5-prompt",
@@ -728,7 +728,7 @@ mod tests {
         let _ = report;
     }
 
-    fn DIRECTIONS() -> &'static [Direction] {
+    fn test_directions() -> &'static [Direction] {
         static D: std::sync::OnceLock<Vec<Direction>> = std::sync::OnceLock::new();
         D.get_or_init(|| DIRECTIONS_ALL.to_vec())
     }
@@ -744,7 +744,7 @@ mod tests {
             32,
             32,
             "a knight",
-            DIRECTIONS(),
+            test_directions(),
             4,
             32,
             "t5-sheet",
@@ -792,7 +792,7 @@ mod tests {
             32,
             32,
             "a knight",
-            DIRECTIONS(),
+            test_directions(),
             4,
             32,
             "t5-reg",
@@ -823,7 +823,7 @@ mod tests {
             32,
             32,
             "a knight",
-            DIRECTIONS(),
+            test_directions(),
             4,
             32,
             "t5-still",
@@ -846,7 +846,7 @@ mod tests {
             32,
             32,
             "a knight",
-            DIRECTIONS(),
+            test_directions(),
             4,
             32,
             "t5-walk",
@@ -913,7 +913,7 @@ mod tests {
             32,
             32,
             "a knight",
-            DIRECTIONS(),
+            test_directions(),
             4,
             32,
             "t5-palette",
@@ -940,7 +940,7 @@ mod tests {
             32,
             32,
             "a knight",
-            DIRECTIONS(),
+            test_directions(),
             6,
             32,
             "t5-six",
@@ -974,7 +974,7 @@ mod tests {
             mw,
             mh,
             "a knight in armor with a red plume",
-            DIRECTIONS(),
+            test_directions(),
             4,
             32,
             "t5-live",

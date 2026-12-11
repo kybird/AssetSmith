@@ -219,7 +219,7 @@ pub fn assemble_tileset_sheet(
 mod tests {
     use super::*;
     use base64::Engine as _;
-    use crate::gates::{g8_inspect_seam, g8_tile_seam};
+    use crate::gates::g8_inspect_seam;
 
     /// blob 표준 — 모양 수는 **정확히 47**이어야 한다 (조합 수학 1+4+8+2+16+16).
     #[test]

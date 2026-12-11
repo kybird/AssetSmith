@@ -666,7 +666,7 @@ pub fn write_deliverable(base_dir: &std::path::Path, d: &UnityDeliverable) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gates::{g7_unity_meta, GateAction, GatePolicy, GateVerdict};
+    use crate::gates::{GateAction, GatePolicy, GateVerdict};
 
     fn frame(w: usize, h: usize) -> SourceFrame {
         let mut rgba = vec![0u8; w * h * 4];

@@ -1,9 +1,11 @@
 mod batch;
 mod comfy;
+mod loopcheck;
 mod t4;
 mod t5;
 mod t7;
 mod tile;
+mod vfx;
 mod curation;
 mod gates;
 mod matte;
@@ -712,6 +714,91 @@ async fn t7_generate_texture(
     Ok(report)
 }
 
+// ── T8 절차 VFX (M3 — CPU 결정론 시뮬·시트/APNG·loopcheck) ─────────────
+
+/// 파라미터(색·강도) → 불·연기·물 VFX 프레임 → loopcheck 루프 판정 → 시트
+/// 또는 APNG. CPU 결정론(Pixelbolt식 — ComfyUI 불필요), 매트·팔레트 경로
+/// 아님(알파 직접 생산). walk_status 어휘와 별개로 **loop · partial ·
+/// one-shot** 판정은 loopcheck 수학이 담당한다.
+#[tauri::command]
+async fn t8_generate_vfx(
+    app: tauri::AppHandle,
+    kind: String,
+    seed: Option<u64>,
+    frames: Option<usize>,
+    intensity: Option<f64>,
+    cell_size: Option<u32>,
+    asset_id: Option<String>,
+    output_dir: Option<String>,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    let vfx_kind = vfx::VfxKind::from_str(&kind)
+        .ok_or_else(|| format!("모르는 VFX 종류 '{kind}' — fire|smoke|water 중 하나다 (loud reject)"))?;
+    let cell_size = cell_size.unwrap_or(32);
+    if cell_size != 16 && cell_size != 32 {
+        return Err(format!("cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다"));
+    }
+    let mut params = vfx::VfxParams::default_for(vfx_kind, seed.unwrap_or_else(|| {
+        // 시드 미지정 — T8은 CPU 결정론이므로 u64 max에서 파생하는 결정론 기본.
+        crate::unity_meta::fnv1a64(kind.as_bytes())
+    }));
+    if let Some(f) = frames {
+        if f < 4 || f > 32 {
+            return Err(format!("frames {f}는 범위 밖이다 — 4~32 (loud reject)"));
+        }
+        params.frames = f;
+    }
+    if let Some(v) = intensity {
+        if !(0.0..=2.0).contains(&v) {
+            return Err(format!("intensity {v}는 범위 밖이다 — 0.0~2.0 (loud reject, 클램프 금지)"));
+        }
+        params.intensity = v;
+    }
+    let asset = asset_id.unwrap_or_else(|| format!("t8-{}", vfx_kind.as_str()));
+    let _ = app.emit("t8-progress", serde_json::json!({"stage": "render", "detail": kind}));
+    let frames = vfx::render_frames(&params, cell_size as usize, cell_size as usize);
+
+    // 루프 판정 — T8의 핵심 가치 (loopcheck 수학, 조사 E 이식).
+    let refs: Vec<&(usize, usize, Vec<u8>)> = frames.iter().collect();
+    let loop_report = loopcheck::judge(&refs);
+    let _ = app.emit(
+        "t8-progress",
+        serde_json::json!({"stage": "loopcheck", "detail": loop_report.kind.as_str()}),
+    );
+
+    // 시트 조립 (SheetLayout 재사용 — 2^n).
+    let deliverable =
+        vfx::assemble_vfx_sheet(&frames, cell_size as usize, &asset)?;
+    // APNG — 시트 선택지.
+    let apng = vfx::encode_apng(&frames, 80).ok();
+    if let Some(dir) = output_dir {
+        let d = std::path::PathBuf::from(&dir);
+        std::fs::create_dir_all(&d).map_err(|e| format!("출력 폴더 생성 실패: {e}"))?;
+        let sheet = d.join(format!("t8-{}-sheet.png", vfx_kind.as_str()));
+        std::fs::write(&sheet, &deliverable.sheet_png)
+            .map_err(|e| format!("시트 저장 실패: {e}"))?;
+        let written = d.join(format!("t8-{}-manifest.json", vfx_kind.as_str()));
+        std::fs::write(&written, &deliverable.manifest_json)
+            .map_err(|e| format!("manifest 저장 실패: {e}"))?;
+        if let Some(apng_bytes) = &apng {
+            let ap = d.join(format!("t8-{}-anim.png", vfx_kind.as_str()));
+            std::fs::write(&ap, apng_bytes).map_err(|e| format!("APNG 저장 실패: {e}"))?;
+        }
+        eprintln!("assetsmith: t6-style deliverable written to {}", d.display());
+    }
+    Ok(serde_json::json!({
+        "kind": vfx_kind.as_str(),
+        "seed": params.seed,
+        "intensity": params.intensity,
+        "frames": frames.len(),
+        "cellSize": cell_size,
+        "loop": loop_report,
+        "sheetPngBase64": base64::engine::general_purpose::STANDARD.encode(&deliverable.sheet_png),
+        "apngBytes": apng.as_ref().map(|a| a.len()),
+    }))
+}
+
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
@@ -1131,6 +1218,7 @@ pub fn run() {
             t5_generate_walksheet,
             t6_generate_tileset,
             t7_generate_texture,
+            t8_generate_vfx,
             curation_open,
             curation_save,
             curation_frame,

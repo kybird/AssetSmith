@@ -886,7 +886,6 @@ mod tests {
 
     /// raw PNG 한 장의 크로마 지표 한 줄 — 이탈률·keyed_px·커버리지·overkey.
     fn chroma_measure_line(name: &str, png_bytes: &[u8]) -> String {
-        use base64::Engine;
         let img = image::load_from_memory(png_bytes).unwrap().to_rgba8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         let data = img.into_raw();
@@ -944,7 +943,6 @@ mod tests {
     fn chroma_measure_saved_raws() {
         // 저장된 raw 전부를 현재 매트 규칙으로 재측정한다 (ignored 아님 —
         // 파일이 없으면 조용히 건너뛴다; 수치는 live 실행의 콘솔/Case 참조).
-        use base64::Engine;
         let dir = std::env::temp_dir().join("asm-chroma-exp");
         let Ok(entries) = std::fs::read_dir(&dir) else {
             eprintln!("[chroma] no saved raws at {} — live_chroma_escape_experiment 먼저", dir.display());
