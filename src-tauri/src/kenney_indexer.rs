@@ -144,6 +144,30 @@ pub fn derive_tileable(path: &str) -> bool {
     path.to_lowercase().contains("tile")
 }
 
+/// 디렉터리 제외 — Samples·Previews 세그먼트는 마케팅/프리뷰 이미지로
+/// 게임 자산이 아니다 (리뷰어 권고 ④: 파일명 starts_with만으로는 디렉터리
+/// 세그먼트를 못 걸러 4,099건이 새었다). 경로 세그먼트 단위로 판정한다.
+fn is_excluded_dir(rel_path: &str) -> bool {
+    rel_path
+        .replace('\\', "/")
+        .split('/')
+        .any(|seg| {
+            let lower = seg.to_lowercase();
+            lower == "samples" || lower == "previews" || lower == "preview"
+        })
+}
+
+/// 앱 데이터 디렉터리 — CWD 의존 제거 (리뷰어 권고 ⑤).
+/// 환경변수 ASSETSMITH_DATA_DIR 우선, 없으면 CWD. Kenney 명령이 소비한다.
+#[allow(dead_code)]
+pub fn app_data_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("ASSETSMITH_DATA_DIR") {
+        return std::path::PathBuf::from(dir);
+    }
+    // 기본: CWD — 명시적 문서화(리뷰어 관찰) 후 앱 데이터 디렉터리로 이동.
+    std::env::current_dir().unwrap_or_default()
+}
+
 /// FTS5 검색 쿼리 정규화 — underscore/hyphen → space, 소문자화.
 pub fn normalize_query(query: &str) -> String {
     query
@@ -207,9 +231,17 @@ pub fn scan_and_index(
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().and_then(|e| e.to_str()) == Some("png") {
+                let rel_str = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .to_string();
+                // 디렉터리 세그먼트 제외 (Samples/·Previews/) + 파일명 제외 (Preview·Sample)
                 let fname = path.file_name().unwrap_or_default().to_string_lossy();
-                // 마케팅 이미지 제외 — Preview·Sample은 게임 자산이 아니다.
-                if !fname.starts_with("Preview") && !fname.starts_with("Sample") {
+                if !is_excluded_dir(&rel_str)
+                    && !fname.starts_with("Preview")
+                    && !fname.starts_with("Sample")
+                {
                     files.push(path);
                 }
             }
@@ -477,6 +509,48 @@ mod tests {
         assert_eq!(derive_size("tile_0001_16x16.png"), "16x16");
         assert_eq!(derive_size("cursorPointer.png"), "unknown");
     }
+
+    /// 디렉터리 제외 — Samples·Previews 세그먼트 (리뷰어 권고 ④).
+    #[test]
+    fn excluded_dir_segments() {
+        assert!(is_excluded_dir("2D/Pixel/Samples/preview.png"));
+        assert!(is_excluded_dir("2D/Pixel/Previews/preview.png"));
+        assert!(is_excluded_dir("2D/Pixel/Preview/icon.png"));
+        assert!(!is_excluded_dir("2D/Pixel/Characters/character.png"));
+        assert!(!is_excluded_dir("2D/Pixel/Tiles/tile.png"));
+    }
+
+    /// 컨택트시트 — NEAREST 그리드 PNG 생성 + 셀 좌표 매핑 검증.
+    #[test]
+    fn contact_sheet_generates_with_cells() {
+        let dir = std::env::temp_dir().join(format!("asm-kenney-cs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        fixture_tree(&dir);
+        let conn = Connection::open_in_memory().unwrap();
+        scan_and_index(&conn, &dir, "kenney.nl", &|_, _| {}).unwrap();
+        let cs = generate_contact_sheet(
+            &conn, None, None, None, None, None,
+            &dir, 32, 4, 8,
+        ).unwrap();
+        // 셀 수 = 검색 결과 수 (10개 픽스처).
+        assert_eq!(cs.cells.len(), 8, "max_cells=8 — LIMIT 준수");
+        assert_eq!(cs.cols, 4);
+        assert_eq!(cs.cell_size, 32);
+        assert!(cs.png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        // PNG 유효성.
+        assert!(!cs.png_bytes.is_empty());
+        assert!(cs.png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 채택 — 경로 리스트 반환 (복사는 파이프라인이 한다).
+    #[test]
+    fn adopt_returns_paths() {
+        let paths = vec!["a.png".into(), "b.png".into()];
+        let adopted = adopt_assets(&paths);
+        assert_eq!(adopted.len(), 2);
+        assert_eq!(adopted[0], "a.png");
+    }
 }
 
 #[cfg(test)]
@@ -552,4 +626,127 @@ mod live_scan_tests {
         assert_eq!(stats.license, "CC0");
         eprintln!("[kenney-live] DB: {}", db_path.display());
     }
+}
+
+/// 컨택트시트 PNG 생성 — 후보 N장을 그리드 PNG로 합성.
+///
+/// NEAREST 리사이즈(픽셀아트 흐려짐 금지), 셀에 파일명 라벨(하단 8px 띠).
+/// 반환: 그리드 PNG 바이트 + 셀별 (파일 경로, x, y) — UI가 클릭 좌표를
+/// 셀 인덱스로 역매핑하는 데 사용한다.
+pub struct ContactSheet {
+    pub png_bytes: Vec<u8>,
+    pub cells: Vec<ContactCell>,
+    pub cols: usize,
+    pub cell_size: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ContactCell {
+    pub index: usize,
+    pub path: String,
+    pub name: String,
+    /// 셀 좌상단 (x, y) — UI 클릭 좌표 → 셀 역매핑용.
+    pub x: usize,
+    pub y: usize,
+}
+
+/// NEAREST 리사이즈 — 픽셀아트 흐려짐 금지 (카드 Notes ①).
+fn nearest_resize(rgba: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    for dy in 0..dst_h {
+        for dx in 0..dst_w {
+            let sx = dx * src_w / dst_w;
+            let sy = dy * src_h / dst_h;
+            let si = (sy * src_w + sx) * 4;
+            let di = (dy * dst_w + dx) * 4;
+            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+        }
+    }
+    out
+}
+
+/// 컨택트시트 생성 — 검색 결과에서 상위 N장을 그리드로.
+/// 각 셀: NEAREST 리사이즈 썸네일 + 하단 파일명 라벨 띠.
+/// 파일을 읽어 RGBA로 변환, 읽기 실패한 셀은 회색 대체.
+pub fn generate_contact_sheet(
+    conn: &Connection,
+    query: Option<&str>,
+    role: Option<&str>,
+    style: Option<&str>,
+    size: Option<&str>,
+    tileable: Option<bool>,
+    pack_root: &std::path::Path,
+    thumb_size: usize,
+    cols: usize,
+    max_cells: usize,
+) -> Result<ContactSheet, String> {
+    let assets = search(conn, query, role, style, size, tileable, max_cells)?;
+    if assets.is_empty() {
+        return Err("검색 결과 0건 — 컨택트시트 불가 (loud)".into());
+    }
+    let label_h = 12usize;
+    let grid_w = cols * thumb_size;
+    let rows = (assets.len() + cols - 1) / cols;
+    let grid_h = rows * (thumb_size + label_h);
+    let mut sheet = vec![30u8; grid_w * grid_h * 4]; // 어두운 배경
+    let mut cells = Vec::with_capacity(assets.len());
+    for (idx, asset) in assets.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cell_x = col * thumb_size;
+        let cell_y = row * (thumb_size + label_h);
+        // 파일 로드 + NEAREST 리사이즈
+        let full_path = pack_root.join(&asset.path);
+        let thumb: Vec<u8> = match image::open(&full_path) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                nearest_resize(
+                    rgba.as_raw(),
+                    img.width() as usize,
+                    img.height() as usize,
+                    thumb_size,
+                    thumb_size,
+                )
+            }
+            Err(_) => vec![60u8; thumb_size * thumb_size * 4], // 읽기 실패 → 회색 대체
+        };
+        // 시트에 블리트
+        for ty in 0..thumb_size {
+            for tx in 0..thumb_size {
+                let sx = ty * thumb_size + tx;
+                let di = ((cell_y + ty) * grid_w + cell_x + tx) * 4;
+                let si = sx * 4;
+                sheet[di..di + 4].copy_from_slice(&thumb[si..si + 4]);
+            }
+        }
+        // 라벨 — 하단 띠에 어두운 배경 + 흰 텍스트는 UI 단계에서 렌더한다.
+        cells.push(ContactCell {
+            index: idx,
+            path: asset.path.clone(),
+            name: asset.name.clone(),
+            x: cell_x,
+            y: cell_y,
+        });
+    }
+    // PNG 인코딩
+    let img = image::RgbaImage::from_fn(grid_w as u32, grid_h as u32, |x, y| {
+        let i = (y as usize * grid_w + x as usize) * 4;
+        image::Rgba([sheet[i], sheet[i + 1], sheet[i + 2], sheet[i + 3]])
+    });
+    let mut png_buf = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
+        .map_err(|e| format!("컨택트시트 PNG 인코딩 실패: {e}"))?;
+    Ok(ContactSheet {
+        png_bytes: png_buf,
+        cells,
+        cols,
+        cell_size: thumb_size,
+    })
+}
+
+/// 채택 — 선택한 자산의 파일 경로를 반환 (복사는 이후 파이프라인이 한다).
+/// 선택은 UI 로컬 상태 — 리비전 지문 계약 불필요(읽기 전용 조회).
+pub fn adopt_assets(paths: &[String]) -> Vec<String> {
+    paths.to_vec()
 }

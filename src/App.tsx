@@ -359,6 +359,8 @@ function App() {
 
       <QueueSection reachable={reachable} />
 
+      <KenneySection reachable={reachable} />
+
       <section className="card">
         <div className="card-title">GPU</div>
         <div className="chips">
@@ -1186,6 +1188,162 @@ function QueueSection({ reachable }: { reachable: boolean }) {
       )}
       {message && <p className="message">{message}</p>}
       {!reachable && <p className="muted">큐 제출·드레인은 앱 런타임에서 가능</p>}
+    </section>
+  );
+}
+
+// Kenney 검색·컨택트시트 — FTS5 검색 → NEAREST 그리드 → 셀 클릭 선택 → 채택.
+type ContactCellWire = {
+  index: number;
+  path: string;
+  name: string;
+  x: number;
+  y: number;
+};
+
+type ContactSheetWire = {
+  pngBase64: string;
+  cells: ContactCellWire[];
+  cols: number;
+  cellSize: number;
+};
+
+function KenneySection({ reachable }: { reachable: boolean }) {
+  const [query, setQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [styleFilter, setStyleFilter] = useState("");
+  const [packRoot, setPackRoot] = useState("");
+  const [sheet, setSheet] = useState<ContactSheetWire | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function onSearch() {
+    setBusy(true);
+    setMessage(null);
+    setSheet(null);
+    setSelected(new Set());
+    try {
+      const r = await invoke<ContactSheetWire>("kenney_contact_sheet", {
+        query: query.trim() || null,
+        role: roleFilter.trim() || null,
+        style: styleFilter.trim() || null,
+        size: null,
+        tileable: null,
+        packRoot: packRoot.trim(),
+        thumbSize: 64,
+        cols: 6,
+        maxCells: 24,
+      });
+      setSheet(r);
+    } catch (e) {
+      setMessage(`검색 실패: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onCellClick(index: number) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
+
+  async function onAdopt() {
+    if (!sheet || selected.size === 0) return;
+    const paths = sheet.cells
+      .filter((c) => selected.has(c.index))
+      .map((c) => c.path);
+    try {
+      const adopted = await invoke<string[]>("kenney_adopt", { paths });
+      setMessage(`채택 ${adopted.length}건 — ${adopted.join(", ")}`);
+    } catch (e) {
+      setMessage(`채택 실패: ${e}`);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-title">
+        Kenney 검색·컨택트시트 (FTS5 + role/style/size 필터 — NEAREST 그리드)
+      </div>
+      <div className="field-row">
+        <label className="field">
+          <span>검색 쿼리</span>
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+            placeholder="character, tile, grass…"
+            disabled={busy}
+          />
+        </label>
+        <label className="field small">
+          <span>역할</span>
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.currentTarget.value)}
+            disabled={busy}
+          >
+            <option value="">전체</option>
+            {["character", "tile", "ui", "pickup", "background", "particle", "object"].map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field small">
+          <span>스타일</span>
+          <select
+            value={styleFilter}
+            onChange={(e) => setStyleFilter(e.currentTarget.value)}
+            disabled={busy}
+          >
+            <option value="">전체</option>
+            {["pixel", "vector", "platformer", "topdown", "roguelike", "racing", "board-game", "puzzle", "tower-defense", "shooter", "sports"].map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field small">
+          <span>팩 루트</span>
+          <input
+            value={packRoot}
+            onChange={(e) => setPackRoot(e.currentTarget.value)}
+            placeholder="D:\AssetSmith\kenney_packs\extracted"
+            disabled={busy}
+          />
+        </label>
+        <button type="button" onClick={onSearch} disabled={busy || !packRoot.trim()}>
+          {busy ? "검색 중…" : "검색"}
+        </button>
+      </div>
+      {sheet && (
+        <>
+          <div className="contact-grid" style={{ display: "grid", gridTemplateColumns: `repeat(${sheet.cols}, 1fr)`, gap: 4 }}>
+            {sheet.cells.map((c) => (
+              <div
+                key={c.index}
+                onClick={() => onCellClick(c.index)}
+                className={selected.has(c.index) ? "contact-cell selected" : "contact-cell"}
+                title={c.path}
+              >
+                {c.name}
+              </div>
+            ))}
+          </div>
+          <button type="button" onClick={onAdopt} disabled={selected.size === 0}>
+            채택 ({selected.size}건)
+          </button>
+        </>
+      )}
+      {message && <p className="message">{message}</p>}
+      {!reachable && <p className="muted">Kenney 검색은 앱 런타임에서 가능</p>}
     </section>
   );
 }

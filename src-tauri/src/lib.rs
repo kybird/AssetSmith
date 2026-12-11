@@ -931,7 +931,54 @@ fn kenney_search(
     )
 }
 
-/// Kenney 인덱스 통계.
+/// 컨택트시트 생성 — 검색 결과 상위 N장을 NEAREST 그리드 PNG로 합성.
+/// 반환: 그리드 PNG base64 + 셀별 좌표(클릭 → 셀 역매핑) + 검색 결과.
+#[tauri::command]
+fn kenney_contact_sheet(
+    query: Option<String>,
+    role: Option<String>,
+    style: Option<String>,
+    size: Option<String>,
+    tileable: Option<bool>,
+    pack_root: String,
+    thumb_size: Option<usize>,
+    cols: Option<usize>,
+    max_cells: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let db_path = std::path::PathBuf::from("kenney_assets.sqlite");
+    let conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| format!("kenney DB 열기 실패: {e}"))?;
+    let cs = kenney_indexer::generate_contact_sheet(
+        &conn,
+        query.as_deref(),
+        role.as_deref(),
+        style.as_deref(),
+        size.as_deref(),
+        tileable,
+        std::path::Path::new(&pack_root),
+        thumb_size.unwrap_or(64),
+        cols.unwrap_or(6),
+        max_cells.unwrap_or(24),
+    )?;
+    use base64::Engine;
+    Ok(serde_json::json!({
+        "pngBase64": base64::engine::general_purpose::STANDARD.encode(&cs.png_bytes),
+        "cells": cs.cells,
+        "cols": cs.cols,
+        "cellSize": cs.cell_size,
+    }))
+}
+
+/// 채택 — 선택한 자산 경로 반환 (복사는 이후 파이프라인 소관).
+#[tauri::command]
+fn kenney_adopt(paths: Vec<String>) -> Result<Vec<String>, String> {
+    if paths.is_empty() {
+        return Err("선택한 자산이 없다 (loud reject)".into());
+    }
+    Ok(kenney_indexer::adopt_assets(&paths))
+}
+
+/// Kenney 인덱스 통계./// Kenney 인덱스 통계.
 #[tauri::command]
 fn kenney_stats() -> Result<kenney_indexer::IndexStats, String> {
     let db_path = std::path::PathBuf::from("kenney_assets.sqlite");
@@ -1366,6 +1413,8 @@ pub fn run() {
             t8_generate_vfx,
             kenney_scan,
             kenney_search,
+            kenney_contact_sheet,
+            kenney_adopt,
             kenney_stats,
             queue_gpu_plan,
             queue_list,
