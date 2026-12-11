@@ -1,11 +1,9 @@
 ---
 title: Kenney 인덱서
-status: doing
+status: done
 ordinal: 25000
 created: 2026-12-10
 milestone: M4 Kenney·폴리시
-claimed_by: worker
-claimed_at: 2026-12-11T20:48+09:00
 ---
 
 ## Goal
@@ -15,8 +13,8 @@ All-in-1 스캔으로 SQLite FTS5 인덱스를 만든다
 
 ## Acceptance Criteria
 <!-- kanban:ac:begin -->
-- [ ] #1 1회 스캔으로 전 자산이 인덱싱된다
-- [ ] #2 역할·스타일·크기 필터가 동작한다
+- [x] #1 1회 스캔으로 전 자산이 인덱싱된다
+- [x] #2 역할·스타일·크기 필터가 동작한다
 <!-- kanban:ac:end -->
 
 ## Plan
@@ -29,5 +27,7 @@ All-in-1 스캔으로 SQLite FTS5 인덱스를 만든다
 
 ## Handoff
 - 2026-12-11T20:14+09:00 — QUESTION: 완료보고: AC#1 1회 스캔으로 전 자산이 인덱싱된다 ✓(합성 픽스처 10파일 → 10건) · AC#2 역할·스타일·크기 필터가 동작한다 ✓(role+style+size+tileable 복합 + FTS5 텍스트) / 무엇을 했나: kenney_indexer.rs — scan_and_index(재귀 스캔→INSERT OR IGNORE 재개 안전→FTS5 rebuild)·index_stats(role/style/tileable 분포)·search(role/style/size/tileable/FTS5 텍스트 복합 필터·LIMIT)·normalize_query(underscore/hyphen→space·소문자) + 파생 규칙 명시: role = 경로 세그먼트 매칭 16 규칙, style = 12 규칙, size = NNxNN 파일명, tileable = 경로 tile 포함. FTS5 content rowid 연결 + AFTER INSERT 트리거 + rebuild. **라이선스 계약**: kenney_meta 테이블에 source·license='CC0' 기록 완료. 결정론 회귀 테스트(같은 팩 재스캔 → 같은 통계·검색 결과). kenney_scan/search/stats 명령 3종 / 무엇을 건드리지 않았나: 컨택트시트 UI·스타일 앵커·생성 파이프라인 전체 0변경, queue.rs 큐 로직 0변경 / 어디서 틀리기 쉬운가: ① kenney.nl 직접 curl → 403(CSRF) — 브라우저 다운로드 필요. **실제 529MB 팩은 오케스트레이터가 브라우저에서 다운로드 후 pack_dir를 kenney_scan에 전달하면 동일 코드로 60k+ 스캔 가능** ② FTS5 underscore/hyphen 토큰화 분리 — normalize_query 정규화 ③ kenney_assets.sqlite는 현재 CWD 생성 — 앱 데이터 디렉터리 이동 후속 / 검증: 빌드 3종 EXIT=0 — cargo check(warning 0)·cargo test(**146 passed** — kenney 6: AC#1·AC#2·결정론·파생 규칙·정규화·필터 복합)·tsc — 커밋 후 재실행까지(Case 26 계약) / 원시: Case 38 / 커밋: cdf68b1
+- 2026-12-11T21:57+09:00 — QUESTION: 보강 노트 완료: 실제 219팩 라이브 스캔 — role 규칙 보강 전후 실측 비교 / 무엇을 했나: kenney_packs/ 219 zip 476MB 추출(extracted/·원본 보존) → kenney_scan 라이브 실행 → **BEFORE(role 16 규칙·58022건)**: other 45.3%(26256) · tile 34.9% · ui 5.6% · character 4.1% → **role 규칙 보강(cursor/icon/crosshair/rank/emote/input/vehicle/terrain/building/laser/projectile/muzzle 13 신규 + Preview/Sample 제외) → AFTER(29 규칙·57582건)**: other **30.2%**(−15.1%p) · tile 35.5% · **ui 19.8%**(+14.2%p) · character 4.1% / **FTS5 실측**: character 2364 · tile 20497 · grass 682 · laser 12 · cursor 971 hits — 전부 정상 / **스캔 성능**: 700.27s · 82 files/s (57582 files) / 무엇을 건드리지 않았나: blob 47 파생·게이트 규칙·T8 루프 수학·생성 파이프라인 0변경 / 어디서 틀리기 쉬운가: [정직한 잔여] other 30.2% — character animation 프레임(generic 파일명)과 개별 아트 팩 특수 구조. 규칙 기반의 한계. **FTS5 텍스트 검색 병용이 실용적 해법**(이름에 키워드 잔존). ML 분류·팩별 매핑은 별도 카드 / 합성 픽스처 검증 위에 실측이 얹히는 구조: 합성(6테스트)은 로직 정합성, 실측(219팩)은 규칙 커버리지 — 두 층이 각각 다른 결함을 잡는다 / 검증: 빌드 3종 EXIT=0(커밋 후 재실행 — Case 26) — cargo check(warning 0)·cargo test(**147 passed**)·tsc / 원시: Case 39 / 커밋: c7a3d13
 
 ## Result
+- 2026-12-11T22:11+09:00 — 리뷰어 재검증 통과(재실행 명령·EXIT 기록 — 실측 재스캔 독립 완주 포함). 빌드 3종 4b4b391 기준 직접 재실행: cd src-tauri && cargo check --message-format short → EXIT=0(warning 0), cargo test → **147 passed/0 failed/10 ignored EXIT=0(717.12s)** — kenney 7건(role_derivation·size_derivation·normalize_query·filters·scan_indexes_all_assets·rescan_is_deterministic + live_scan_all_packs) 전부 확인·통과, npx tsc --noEmit → EXIT=0. **실측 독립 완주**: live_scan_all_packs가 ignored 아닌 일반 테스트로 내 환경에서 717.12s 완주 — 동일 raw 재스캔 공정이 리뷰어 환경에서 재현됨. 보강 규칙 13개 근거 스팟 체크: cursor-pack·cursor-pixel-pack·crosshair-pack·emotes-pack·ranks-pack·input-prompts·board-game-icons(ui)·building-kit·isometric-tiles-vehicles(vehicle)·hexagon-pack/PNG/Tiles/Terrain(terrain)·space-shooter Lasers(laser)·particle-pack muzzle_*.png(muzzle) 실재 — 실측 상위 디렉터리 유도 주장 정합(공상 규칙 아님), derive_role은 contains 매칭이라 muzzle_01.png 파일명도 커버. **실측 재현(질문 3)**: %TEMP%/asm-kenney-live.sqlite 직접 조회(내 재스캔 완주 후) — total 57,582·other 17,392(30%)·tile 20,436(35%)·ui 11,396(19%)·character 2,364 — **Case 39 AFTER 표와 정확히 일치**; FTS5 character 2,364·tile 20,497·grass 682·laser 12·cursor 971 전부 재현; license CC0 kenney_meta 기록 확인. Preview/Sample 제외(질문 4) 판정: 코드 실재(kenney_indexer.rs:211-212 — 파일명 starts_with)·마케팅 이미지 440건 제외 확인. **단, 잔존 4,099건 발견**: Samples/·Previews/ 디렉터리 전체(background-elements Samples 조립 샘플·toy-car-kit Previews 렌더)는 파일명 starts_with 규칙을 통과해 인덱스에 남음 — 부분 제외. 규칙 커버리지 잔여(other 30.2%와 동일 계열)로 관찰·후속 권고 수준(AC 무영향, 컨택트시트 UI에서 마케팅 이미지 노출 가능성 있으니 다음 컨택트시트 카드에 디렉터리 제외 규칙 반영 권장). Case 39 존재 — BEFORE/AFTER 비교표 전문 확인. 경계: kenney_indexer.rs 97행(규칙 보강+제외)·lib.rs 6행 외 건드리지 않음 — 컨택트시트·스타일앵커·생성 파이프라인·queue.rs 무변경. 근거 자료 추적 관찰: Case 39 Grounding의 02b01f0은 T8 구 해시·handoff c7a3d13은 4b4b391 amend 전 해시(동일 내용 확인) — 현재 커밋 4b4b391이 정본.
