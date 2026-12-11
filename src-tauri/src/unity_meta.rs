@@ -375,51 +375,117 @@ pub fn durations_ms(fps: u32) -> u64 {
 
 // --- meta (TextureImporter YAML) ------------------------------------------------------
 
-/// TextureImporter .meta YAML — Unity LTS(상수) 포맷. 필드 순서는 Unity 6000.x
-/// 샘플과 정렬했고, 테스트가 serde_yaml로 재파싱해 규격을 단정한다.
-pub fn texture_importer_meta(
+/// TextureImporter .meta — Unity 6000.3이 스스로 쓴 canonical meta를 템플릿으로
+/// 쓰고 우리 규격 값만 치환한다. Unity 6000.3은 구 필드(mipMapFadeDistance·
+/// buildTargetSettings·ignoreMasterTextureLimit·spritePackingTag 등)가 남아
+/// 있으면 TextureImporter 역직렬화를 중단하고 전부 기본값으로 떨어뜨린다
+/// (raw Case 24) — 그래서 필드 집합·순서를 canonical 그대로 유지하고 값만 바꾼다.
+/// canonical_template: docs/reference/unity-6000.3-canonical.meta (Unity 실출력).
+pub fn render_meta(
+    canonical_template: &str,
     layout: &SheetLayout,
     asset_id: &str,
     base_name: &str,
-    ppu: u32,
+    ppu: usize,
 ) -> String {
-    let guid = file_guid(asset_id);
-    let sheet_h = layout.sheet_height;
-    let mut sprites = String::new();
+    let nl = newline();
+    let mut t = canonical_template.replace('\r', ""); // CRLF → LF (Unity 파서 거부 방지)
+
+    // internalIDToNameTable: [] → 유니크 칸 엔트리 (internalID ↔ 이름 매핑)
+    let mut table = String::new();
+    for (k, (key, _rect)) in layout.cells.iter().enumerate() {
+        let state = layout.cell_states.get(k).cloned().unwrap_or_default();
+        let name = format!("{base_name}_{state}_{k}");
+        let internal = internal_id(asset_id, &key.key_string(), k);
+        table.push_str("  - first:");
+        table.push_str(&nl);
+        table.push_str("      first: ");
+        table.push_str(&internal.to_string());
+        table.push_str(&nl);
+        table.push_str("    second: ");
+        table.push_str(&name);
+        table.push_str(&nl);
+    }
+    if t.contains("  internalIDToNameTable: []") {
+        t = t.replace(
+            "  internalIDToNameTable: []",
+            &format!("  internalIDToNameTable:{}{}", nl, table),
+        );
+    }
+
+    // sprites: [] → 슬라이스 배열 (rect는 좌하단 원점 — Unity 좌표계 그대로)
+    let mut sprite_list = String::new();
     for (k, (key, rect)) in layout.cells.iter().enumerate() {
         let state = layout.cell_states.get(k).cloned().unwrap_or_default();
         let name = format!("{base_name}_{state}_{k}");
         let internal = internal_id(asset_id, &key.key_string(), k);
         let sid = sprite_id(asset_id, &key.key_string(), k);
-        // 좌하단 원점 변환: unity_y = sheetH − (genY + h) (조사문서 §4.7).
-        let unity_y = sheet_h.saturating_sub(rect.y + rect.h);
-        sprites.push_str(&format!(
-            "      - serializedVersion: 2\n        name: \"{name}\"\n        rect:\n          serializedVersion: 2\n          x: {}\n          y: {}\n          width: {}\n          height: {}\n        alignment: 0\n        pivot: {{x: 0.5, y: 0.5}}\n        border: {{x: 0, y: 0, z: 0, w: 0}}\n        generateOutlinePhysicsPass: 0\n        outline: []\n        physicsShape: []\n        tessellationDetail: 0\n        bones: []\n        spriteID: {sid}\n        internalID: {internal}\n        vertices: []\n        indices: \n        edges: []\n        weights: []\n",
-            rect.x, unity_y, rect.w, rect.h
-        ));
+        let unity_y = layout.sheet_height.saturating_sub(rect.y + rect.h);
+        sprite_list.push_str("    - name: \"");
+        sprite_list.push_str(&name);
+        sprite_list.push_str("\"");
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("      rect:"));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("        serializedVersion: 2"));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("        x: {}", rect.x));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("        y: {unity_y}"));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("        width: {}", rect.w));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("        height: {}", rect.h));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("      spriteID: {sid}"));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str(&format!("      internalID: {internal}"));
+        sprite_list.push_str(&nl);
+        sprite_list.push_str("      vertices: []");
+        sprite_list.push_str(&nl);
+        sprite_list.push_str("      indices: ");
+        sprite_list.push_str(&nl);
+        sprite_list.push_str("      edges: []");
+        sprite_list.push_str(&nl);
+        sprite_list.push_str("      weights: []");
+        sprite_list.push_str(&nl);
     }
-    let mut internal_name_table = String::new();
+    if t.contains("    sprites: []") {
+        t = t.replace("    sprites: []", &format!("    sprites:{}{}", nl, sprite_list));
+    }
+
+    // nameFileIdTable: {} → name ↔ internalID (Unity가 슬라이스 참조 복구에 씀)
+    let mut file_id = String::new();
     for (k, (key, _rect)) in layout.cells.iter().enumerate() {
         let state = layout.cell_states.get(k).cloned().unwrap_or_default();
         let name = format!("{base_name}_{state}_{k}");
         let internal = internal_id(asset_id, &key.key_string(), k);
-        internal_name_table.push_str(&format!("    - first:\n        first: {internal}\n      second: {name}\n"));
+        file_id.push_str("      ");
+        file_id.push_str(&name);
+        file_id.push_str(": ");
+        file_id.push_str(&internal.to_string());
+        file_id.push_str(&nl);
     }
-    format!(
-        "fileFormatVersion: 2\nguid: {guid}\n# AssetSmith {GEN} — target Unity {UNITY}\nTextureImporter:\n  internalIDToNameTable:\n{internal_name_table}  externalObjects: {{}}\n  serializedVersion: 13\n  mipmaps:\n    mipMapMode: 0\n    enableMipMap: {MIP}\n    linearTexture: 0\n    correctGammaMipmap: 0\n    fadeOut: 0\n    borderMipMap: 0\n    mipMapsPreserveCoverage: 0\n    alphaTestReferenceValue: 0.5\n    mipMapFadeDistanceStart: 1\n    mipMapFadeDistanceEnd: 3\n  bumpmap:\n    convertToNormalMap: 0\n    externalNormalMap: 0\n    heightScale: 0.25\n    normalMapFilter: 0\n  isReadable: 0\n  streamingMipmaps: 0\n  streamingMipmapsPriority: 0\n  vTOnly: 0\n  ignoreMasterTextureLimit: 0\n  grayScaleToAlpha: 0\n  generateCubemap: 6\n  cubemapConvolution: 0\n  seamlessCubemap: 0\n  textureFormat: 1\n  maxTextureSize: 2048\n  textureSettings:\n    serializedVersion: 2\n    filterMode: {FILTER}\n    aniso: 1\n    mipBias: 0\n    wrapU: 1\n    wrapV: 1\n    wrapW: 1\n  nPOTScale: {NPOT}\n  lightmap: 0\n  compressionQuality: 50\n  spriteMode: {MODE}\n  spriteExtrude: 1\n  spriteMeshType: 1\n  alignment: 0\n  spritePivot: {{x: 0.5, y: 0.5}}\n  spritePixelsToUnits: {PPU}\n  spriteBorder: {{x: 0, y: 0, z: 0, w: 0}}\n  spriteGenerateOutlinePhysicsPass: 0\n  spriteGeneratePhysicsShape: 1\n  spriteGenerateFallbackPhysicsShape: 1\n  alphaUsage: 1\n  alphaTestReferenceValue: 0.5\n  mipMapFadeDistanceStart: 1\n  mipMapFadeDistanceEnd: 3\n  textureType: {TTYPE}\n  buildTargetSettings: []\n  platformSettings:\n  - serializedVersion: 3\n    buildTarget: DefaultTexturePlatform\n    maxTextureSize: 2048\n    resizeAlgorithm: 0\n    textureFormat: -1\n    textureCompression: {COMPRESS}\n    compressionQuality: 50\n    crunchedCompression: 0\n    allowsAlphaSplitting: 0\n    overridden: 0\n    ignorePlatformSupport: 0\n    androidETC2FallbackOverride: 0\n    forceMaximumCompressionQuality_BC6H_BC7: 0\n  spriteSheet:\n    serializedVersion: 2\n    sprites:\n{sprites}    outline: []\n    physicsShape: []\n    bones: []\n    spriteID: \n    internalID: 0\n    vertices: []\n    indices: \n    edges: []\n    weights: []\n  spritePackingTag: \"\"\n  pSDRemoveCRMaterial: 0\n  pSDShowRemoveMaterialOption: 0\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n",
-        GEN = GENERATOR_VERSION,
-        UNITY = TARGET_UNITY_VERSION,
-        internal_name_table = internal_name_table,
-        MIP = MIPMAP_ENABLED,
-        FILTER = FILTER_MODE_POINT,
-        NPOT = NPOT_SCALE_NONE,
-        MODE = SPRITE_MODE_MULTIPLE,
-        PPU = ppu,
-        sprites = sprites,
-        TTYPE = TEXTURE_TYPE_SPRITE,
-        COMPRESS = COMPRESSION_NONE,
-    )
+    if t.contains("    nameFileIdTable: {}") {
+        t = t.replace("    nameFileIdTable: {}", &format!("    nameFileIdTable:{}{}", nl, file_id));
+    }
+
+    // 값 치환 (canonical 기본값 → 우리 규격; 전부 canonical이 아는 필드만)
+    t = t
+        .replace("enableMipMap: 1", "enableMipMap: 0")
+        .replace("textureType: 0", "textureType: 8")
+        .replace("filterMode: 1", "filterMode: 0")
+        .replace("spriteMode: 0", "spriteMode: 2")
+        .replace("spritePixelsToUnits: 100", &format!("spritePixelsToUnits: {ppu}"))
+        .replace("textureCompression: 1", "textureCompression: 0")
+        .replace("nPOTScale: 1", "nPOTScale: 0");
+    t
 }
+
+fn newline() -> &'static str {
+    "\n"
+}
+
 
 // --- deliverable ---------------------------------------------------------------------
 
@@ -454,7 +520,7 @@ pub struct DeliverableRequest<'a> {
     pub detail_bias: bool,
 }
 
-pub fn generate_deliverable(req: DeliverableRequest) -> Result<UnityDeliverable, String> {
+pub fn generate_deliverable(req: &DeliverableRequest) -> Result<UnityDeliverable, String> {
     if req.sources.is_empty() {
         return Err("no source frames — 파생 캐시가 비어 있다 (No Silent Fallback)".into());
     }
@@ -551,7 +617,8 @@ pub fn generate_deliverable(req: DeliverableRequest) -> Result<UnityDeliverable,
         generation: req.generation_params.clone(),
     };
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| format!("manifest serialize: {e}"))?;
-    let meta = texture_importer_meta(&layout, req.asset_id, req.base_name, req.tile_size);
+    let canonical = include_str!("../../docs/reference/unity-6000.3-canonical.meta");
+    let meta = render_meta(canonical, &layout, req.asset_id, req.base_name, req.tile_size as usize);
     Ok(UnityDeliverable {
         sheet_png: encoded,
         sheet_meta_yaml: meta,
@@ -642,7 +709,9 @@ mod tests {
         let timelines = two_state_timelines();
         let sources = [frame(32, 32), frame(32, 32), frame(32, 32)];
         let layout = compute_layout(32, 32, &timelines, "asset-1");
-        let meta = texture_importer_meta(&layout, "asset-1", "hero", 32);
+        let canonical = include_str!("../../docs/reference/unity-6000.3-canonical.meta");
+        let meta = render_meta(canonical, &layout, "asset-1", "hero", 32);
+        std::fs::write("../unity-verify/dump-meta.yaml", &meta).unwrap();
         let doc: serde_yaml::Value =
             serde_yaml::from_str(&meta).expect("generated meta must be parseable YAML");
         let ti = &doc["TextureImporter"];
@@ -708,7 +777,7 @@ mod tests {
             generation_params: &serde_json::json!({"seed": 42, "params": {"prompt": "x"}}),
             detail_bias: true,
         };
-        let d = generate_deliverable(req).expect("deliverable must generate");
+        let d = generate_deliverable(&req).expect("deliverable must generate");
         let manifest: Value = serde_json::from_str(&d.manifest_json).expect("manifest parse");
 
         // 필수 5필드 + 스키마/에코
@@ -797,7 +866,7 @@ mod tests {
             generation_params: &serde_json::Value::Null,
             detail_bias: true,
         };
-        let d = generate_deliverable(req).expect("generate");
+        let d = generate_deliverable(&req).expect("generate");
         let base = std::env::temp_dir().join(format!("assetsmith-meta-test-{}", std::process::id()));
         let dir = write_deliverable(&base, &d).expect("write curated");
         assert!(dir.ends_with(CURATED_DIR), "deliverable must land in curated/");
@@ -808,5 +877,149 @@ mod tests {
         let cache_base = base.join(DERIVED_CACHE_DIR);
         assert!(write_deliverable(&cache_base, &d).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// 실물 납품물 export (Unity 임포트 실증 카드 소비) — 테스트로만 호출.
+/// 실물 T1 green 픽스처(1024×1024)를 512px 셀 4칸(2×2) 시트로 굽고 검증
+/// 프로젝트(.unity-verify)에 curated 3종을 기록한다.
+#[cfg(test)]
+mod unity_verify_export {
+    use super::*;
+    use crate::gates::{g7_unity_meta, GatePolicy};
+
+    #[test]
+    fn export_curated_fixture_for_unity_verify() {
+        let png = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/t1_green_fixture.png"),
+        )
+        .expect("green fixture must exist");
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        let src_frame: SourceFrame = (img.width() as usize, img.height() as usize, img.into_raw());
+        let sources = vec![
+            src_frame.clone(),
+            src_frame.clone(),
+            src_frame.clone(),
+            src_frame,
+        ];
+        // 2상태 × 2인스턴스 — 2×2 그리드(1024×1024 캔버스). idle은 0번 셀을
+        // 재사용해 두 인스턴스가 같은 rect를 반복하는 셀 재사용 계약도 함께 검증.
+        let timelines = vec![
+            StateTimeline {
+                state: "idle".into(),
+                instances: vec![CellKey::at(0, 0.0), {
+                    let mut k = CellKey::at(0, 0.0);
+                    k.pixel_edit = 0; // 동일 키 — rect 재사용 인스턴스
+                    k
+                }],
+            },
+            StateTimeline {
+                state: "walk".into(),
+                instances: vec![CellKey::at(1, 0.0), CellKey::at(2, 0.0)],
+            },
+        ];
+        let req = DeliverableRequest {
+            sources: &sources,
+            states: &timelines,
+            cell_width: 512,
+            cell_height: 512,
+            tile_size: 32,
+            fps: 10,
+            asset_id: "unity-verify-1",
+            base_name: "verify",
+            game_input: "tests/fixtures/t1_green_fixture.png",
+            frame_variant: "quarter-tiles",
+            curation_applied: false,
+            generation_params: &serde_json::json!({
+                "fixture": "t1_green_fixture",
+                "grid": "2x2 of 512px cells on 1024 canvas"
+            }),
+            detail_bias: true,
+        };
+        let d = generate_deliverable(&req).expect("deliverable must generate");
+        assert_eq!((d.layout.sheet_width, d.layout.sheet_height), (1024, 1024));
+        assert_eq!(d.layout.cells.len(), 3, "duplicate keys share one baked cell");
+        let ids = d.layout.internal_ids("unity-verify-1");
+        let g7 = g7_unity_meta(&d.layout, &ids, &GatePolicy { strict: true });
+        assert_eq!(g7.verdict, crate::gates::GateVerdict::Pass, "{:?}", g7.detail);
+        let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../unity-verify/curated");
+        std::fs::create_dir_all(&out_dir).expect("mkdir verify dir");
+        std::fs::write(out_dir.join("sheet.png"), &d.sheet_png).unwrap();
+        // sheet.png.meta는 Unity가 임포트 시 자체 생성 — C# 검증기가 공식 API로
+        // 설정을 적용하므로 손작성 meta는 납품하지 않는다.
+        std::fs::write(out_dir.join("manifest.json"), &d.manifest_json).unwrap();
+
+        // expected.json — C# 검증기(JsonUtility)가 소비하는 평면 기대값.
+        // rect는 이미 좌하단 원점으로 변환된 값 (Unity sprite.rect와 직접 대조).
+        #[derive(serde::Serialize)]
+        struct ExpectedRect {
+            state: String,
+            order: usize,
+            sprite_name: String,
+            x: i64,
+            y: i64,
+            w: i64,
+            h: i64,
+        }
+        let sheet_h = d.layout.sheet_height as i64;
+        let mut rects: Vec<ExpectedRect> = Vec::new();
+        let mut states_dto: Vec<Value> = Vec::new();
+        for (row_index, st) in timelines.iter().enumerate() {
+            let _ = row_index;
+            let mut durations: Vec<i64> = Vec::new();
+            for (order, key) in st.instances.iter().enumerate() {
+                let rect = match d.layout.rect_of(key) {
+                    Some(r) => r,
+                    None => panic!("missing rect for {}", key.key_string()),
+                };
+                let unity_y = sheet_h - (rect.y as i64 + rect.h as i64);
+                let sprite_name = format!(
+                    "{}_{}_{:03?}",
+                    req.base_name,
+                    st.state,
+                    d.layout
+                        .cells
+                        .iter()
+                        .position(|(k, _)| k.key_string() == key.key_string())
+                        .unwrap_or(usize::MAX)
+                );
+                rects.push(ExpectedRect {
+                    state: st.state.clone(),
+                    order,
+                    sprite_name: sprite_name.clone(),
+                    x: rect.x as i64,
+                    y: unity_y,
+                    w: rect.w as i64,
+                    h: rect.h as i64,
+                });
+                durations.push(durations_ms(req.fps) as i64);
+                let _ = order;
+            }
+            states_dto.push(serde_json::json!({
+                "name": st.state,
+                "durationsMs": durations,
+            }));
+        }
+        let expected = serde_json::json!({
+            "sheetWidth": d.layout.sheet_width,
+            "sheetHeight": d.layout.sheet_height,
+            "ppu": req.tile_size,
+            "fps": req.fps,
+            "rects": rects,
+            "states": states_dto,
+        });
+        std::fs::write(
+            out_dir.join("expected.json"),
+            serde_json::to_string_pretty(&expected).unwrap(),
+        )
+        .unwrap();
+        println!(
+            "[export] curated 3종 기록: {} (sheet {}x{})",
+            out_dir.display(),
+            d.layout.sheet_width,
+            d.layout.sheet_height
+        );
     }
 }
