@@ -78,32 +78,23 @@ export default function App() {
   const running = queue?.filter((q) => q.status === "running").length ?? 0;
 
   return (
-    <main className="container">
+    <main className="shell">
       <QueueDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
-      {!reachable && status !== null && (
-        <div className="banner">
-          생성 화면을 쓰려면 먼저 ComfyUI를 기동해야 한다.
-          <button type="button" onClick={() => setScreen("settings")}>
-            설정으로
-          </button>
-        </div>
-      )}
-      <header className="topbar">
-        <h1>AssetSmith</h1>
+      <header className="appbar">
+        <span className="title">AssetSmith</span>
         <span className={badge} onClick={() => setScreen("settings")}>
           ComfyUI {badgeText}
         </span>
         <button
           type="button"
-          className="tab"
+          className="appbar-btn"
           onClick={() => setDrawerOpen(true)}
           title="큐 패널 열기"
         >
           큐 ▸ 대기 {queued} · 실행 {running}
         </button>
       </header>
-      <div className="body">
-        <nav className="sidebar">
+      <nav className="sidebar">
           {MENU_MAKE.map((m) => (
             <button
               key={m.id}
@@ -125,11 +116,19 @@ export default function App() {
           ))}
         </nav>
         <div className="content">
+          {!reachable && status !== null && (
+            <div className="banner">
+              생성 화면을 쓰려면 먼저 ComfyUI를 기동해야 한다.
+              <button type="button" onClick={() => setScreen("settings")}>
+                설정으로
+              </button>
+            </div>
+          )}
           {screen === "icons" && <IconsScreen reachable={reachable} />}
           {screen === "character" && <CharacterScreen reachable={reachable} />}
           {screen === "tiles" && <TilesScreen reachable={reachable} />}
           {screen === "textures" && <TexturesScreen reachable={reachable} />}
-          {screen === "vfx" && <VfxScreen reachable={reachable} />}
+          {screen === "vfx" && <VfxScreen />}
           {screen === "review" && <Review />}
           {screen === "library" && <LibraryScreen reachable={reachable} />}
           {screen === "settings" && (
@@ -142,7 +141,6 @@ export default function App() {
             />
           )}
         </div>
-      </div>
     </main>
   );
 }

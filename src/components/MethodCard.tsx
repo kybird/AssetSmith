@@ -14,33 +14,16 @@ export function MethodCard({ method, selected, onSelect }: CardProps) {
       type="button"
       className={`card method-card${selected ? " method-selected" : ""}`}
       onClick={() => onSelect(method.id)}
-      style={{ textAlign: "left", cursor: "pointer" }}
     >
       {method.sample ? (
-        <img
-          src={method.sample}
-          alt={`${method.summary} 예시`}
-          style={{ width: "100%", imageRendering: "pixelated" }}
-        />
+        <img src={method.sample} alt={`${method.summary} 예시`} className="method-sample" />
       ) : (
-        <div
-          style={{
-            width: "100%",
-            aspectRatio: "4 / 3",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            background: "#2a2a2e",
-            color: "#999",
-          }}
-        >
-          예시 준비 중
-        </div>
+        <div className="method-sample method-sample-empty">예시 준비 중</div>
       )}
-      <div style={{ padding: "6px 8px" }}>
-        <div style={{ fontWeight: 700 }}>{method.summary}</div>
+      <div className="method-body">
+        <div className="method-name">{method.summary}</div>
         <div className="muted">{method.how}</div>
-        <div style={{ marginTop: 6 }}>
+        <div>
           {method.goodFor.map((g) => (
             <div key={g}>■ {g}</div>
           ))}
@@ -50,9 +33,7 @@ export function MethodCard({ method, selected, onSelect }: CardProps) {
             </div>
           ))}
         </div>
-        <div className="muted" style={{ marginTop: 6 }}>
-          필요한 것: {method.needs}
-        </div>
+        <div className="muted">필요한 것: {method.needs}</div>
       </div>
     </button>
   );
@@ -72,13 +53,7 @@ export function MethodsRow({ screen, selected, onSelect, stepFilter }: RowProps)
     (m) => !stepFilter || m.step === stepFilter,
   );
   return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: `repeat(${methods.length}, minmax(200px, 1fr))`,
-        gap: 10,
-      }}
-    >
+    <div className={`method-grid method-${methods.length}`}>
       {methods.map((m) => (
         <MethodCard
           key={m.id}

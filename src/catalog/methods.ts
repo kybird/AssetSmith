@@ -116,7 +116,7 @@ export const METHODS: Method[] = [
     ],
     limits: [
       "기본 한 장(① 단계)이 먼저 필요하다",
-      "초록 계열 의상은 배경 제거 한계 (Case 31)",
+      "초록 계열 의상은 배경 제거 한계",
       // 출처: Case 31 — 크로마 매트 한계
     ],
     needs: "klein 4B + 4walk LoRA",
@@ -138,7 +138,7 @@ export const METHODS: Method[] = [
     ],
     limits: [
       "참고용 — 자동 검사에서 보행 신호가 약하면 화면에 표시된다",
-      "뒤방향 프레임은 머리 장식에 가려 몸 변화가 약한 경향 (Case 50)",
+      "뒤방향 프레임은 머리 장식에 가려 몸 변화가 약한 경향",
       "기본 한 장(① 단계)이 먼저 필요하다",
       // 출처: M5 12시드 실측(Case 50) — walk_status best-effort 상한
     ],
@@ -184,7 +184,7 @@ export const METHODS: Method[] = [
     ],
     limits: [
       "512·1024 외 크기는 거절된다 (조용한 리사이즈 없음)",
-      "고주파 질감은 이음새 등급이 참고용까지 떨어질 수 있다 (Case 33)",
+      "고주파 질감은 이음새 등급이 참고용까지 떨어질 수 있다",
       // 출처: t7.rs loud reject + Case 33
     ],
     needs: "SDXL + pixel art LoRA",

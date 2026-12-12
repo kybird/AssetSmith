@@ -6,12 +6,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ComfyProgress, GenError, GenResult, TemplateInfo } from "../wire";
+import type { ComfyProgress, GenError, GenResult } from "../wire";
 import { useGenerationSettings, dimsFor } from "../components/GenerationSettings";
 import { BrowseField } from "../components/BrowseField";
 import { ProgressBar } from "../components/ProgressBar";
 import { ImagePreview } from "../components/ImagePreview";
 import { MethodsRow } from "../components/MethodCard";
+import { VerdictSummary } from "../components/VerdictSummary";
 import {
   canRunSteps,
   masterPathFor,
@@ -43,20 +44,6 @@ export const CHARACTER_STEPS = [
   },
 ];
 
-/// 판정 사람 말 요약 + [자세히] 원문 (설계 §9 — 영문 상태는 자세히 안에만).
-function VerdictSummary({ human, detail }: { human: string; detail: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div>
-      <p className="message">{human}</p>
-      <button type="button" onClick={() => setOpen((o) => !o)}>
-        {open ? "자세히 ▾" : "자세히 ▸"}
-      </button>
-      {open && <pre className="muted">{detail}</pre>}
-    </div>
-  );
-}
-
 /// 승인 — 결과 data_url을 작업 폴더에 저장하고 승인 기록에 넣는다.
 async function approveResult(
   dataUrl: string,
@@ -84,8 +71,8 @@ function GenerateSection({
   onPromptChange: (v: string) => void;
 }) {
   const [genSettings] = useGenerationSettings();
-  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
-  const [templateId, setTemplateId] = useState("");
+  // 템플릿 선택은 방법 카드가 대신한다 — ① 단계의 방법은 '기본 한 장' 하나고
+  // 템플릿은 t3_master_still 고정(참조를 넣으면 백엔드가 참조 방식으로 자동 전환).
   const prompt = characterPrompt;
   const [negative, setNegative] = useState(genSettings.negative);
   const [seed, setSeed] = useState("");
@@ -105,15 +92,6 @@ function GenerateSection({
       },
     );
     return () => unlisten?.();
-  }, []);
-
-  useEffect(() => {
-    invoke<TemplateInfo[]>("templates_list")
-      .then((list) => {
-        setTemplates(list);
-        if (list.length > 0) setTemplateId((cur) => cur || list[0].id);
-      })
-      .catch(() => setTemplates([]));
   }, []);
 
   async function onGenerate(e: React.FormEvent) {
@@ -138,7 +116,7 @@ function GenerateSection({
     setProgress(null);
     try {
       const r = await invoke<GenResult>("comfy_generate", {
-        template: templateId,
+        template: "t3_master_still",
         params,
       });
       setResult(r);
@@ -172,25 +150,11 @@ function GenerateSection({
   }
 
   return (
-    <section className="card">
+    <div className="two-col">
+    <section className="card input-panel">
       <div className="card-title">① 기본 한 장 — 텍스트와 참조로 한 장을 만든다</div>
       <p className="muted">{CHARACTER_STEPS[0].desc}</p>
       <form onSubmit={onGenerate} className="gen-form">
-        <label className="field">
-          <span>템플릿</span>
-          <select
-            value={templateId}
-            onChange={(e) => setTemplateId(e.currentTarget.value)}
-            disabled={!reachable || genBusy || templates.length === 0}
-          >
-            {templates.length === 0 && <option value="">템플릿 없음</option>}
-            {templates.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
         <label className="field">
           <span>프롬프트</span>
           <textarea
@@ -252,6 +216,30 @@ function GenerateSection({
       )}
       {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
     </section>
+    <section className="card result-panel">
+      <div className="card-title">결과</div>
+      {genMessage && <p className="message">{genMessage}</p>}
+      {progress && genBusy && <ProgressBar p={progress} />}
+      {result && (
+        <>
+          <div className="result">
+            <img src={result.image_data_url} alt="generated" />
+            <div className="result-meta">
+              {result.filename} · seed {result.seed}
+            </div>
+          </div>
+          <button type="button" onClick={onApprove} disabled={!reachable}>
+            승인 → ② 방향 단계 입력으로
+          </button>
+          {approvedMsg && <p className="message">{approvedMsg}</p>}
+        </>
+      )}
+      {!result && !genBusy && (
+        <p className="muted">왼쪽에서 생성하면 결과가 여기에 보인다. 마음에 들면 승인한다.</p>
+      )}
+      {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
+    </section>
+    </div>
   );
 }
 
@@ -383,7 +371,8 @@ function DirectionSection({
     : "";
 
   return (
-    <section className="card">
+    <div className="two-col">
+    <section className="card input-panel">
       <div className="card-title">② 방향 — 4컷 정지</div>
       <p className="muted">{CHARACTER_STEPS[1].desc}</p>
       <div className="field-row">
@@ -488,6 +477,71 @@ function DirectionSection({
       {message && <p className="message">{message}</p>}
       {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
     </section>
+    <section className="card result-panel">
+      <div className="card-title">결과</div>
+      {progress && busy && (
+        <p className="message">
+          [스테이지 {progress.stage}] {progress.direction} — {phaseLabel(progress.phase)}
+        </p>
+      )}
+      {report && (
+        <>
+          <VerdictSummary
+            human={
+              report.success_count === 4
+                ? "사용 가능 — 4방향 정지 4컷이 모두 성공했다"
+                : `일부 실패 — 성공 ${report.success_count}/4`
+            }
+            detail={detail}
+          />
+          <ul className="batch-results">
+            {report.results.map((r) => (
+              <li key={r.direction} className={r.status === "success" ? "ok" : "err"}>
+                {r.direction} ({r.reference ?? "?"} 참조) —{" "}
+                {r.status === "success" ? `성공 (seed ${r.seed})` : `실패: ${r.reason}`}
+              </li>
+            ))}
+          </ul>
+          <div className="chips">
+            {report.gates.map((g) => (
+              <span
+                key={g.direction}
+                className={`chip ${g.verdict === "match" ? "chip-ok" : g.verdict === "mismatch" ? "chip-warn" : "chip-pending"}`}
+                title="방향 게이트 — 기록 전용 (디텍터는 틀릴 수 있다)"
+              >
+                {g.direction}: 판독 {g.detected} · {verdictLabel(g.verdict)}
+              </span>
+            ))}
+          </div>
+          {report.sheet_png_base64 && (
+            <div className="result">
+              <img
+                src={`data:image/png;base64,${report.sheet_png_base64}`}
+                alt="4방향 시트"
+                className="sheet-preview"
+              />
+              <div className="result-meta">
+                4방향 시트 · 셀 {report.cell_size}px · shared 팔레트{" "}
+                {report.shared_palette_size}색
+              </div>
+            </div>
+          )}
+          {report.success_count > 0 && report.sheet_png_base64 && (
+            <>
+              <button type="button" onClick={onApprove} disabled={!reachable}>
+                승인 → ③ 걷기 단계 입력으로
+              </button>
+              {approvedMsg && <p className="message">{approvedMsg}</p>}
+            </>
+          )}
+        </>
+      )}
+      {!report && !busy && (
+        <p className="muted">왼쪽에서 4방향을 만들면 결과가 여기에 보인다.</p>
+      )}
+      {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
+    </section>
+    </div>
   );
 }
 
@@ -599,7 +653,8 @@ function WalkSection({
     : "";
 
   return (
-    <section className="card">
+    <div className="two-col">
+    <section className="card input-panel">
       <div className="card-title">③ 걷기 — 참고용</div>
       <p className="muted">{CHARACTER_STEPS[2].desc}</p>
       <div className="field-row">
@@ -679,6 +734,59 @@ function WalkSection({
       {message && <p className="message">{message}</p>}
       {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
     </section>
+    <section className="card result-panel">
+      <div className="card-title">결과</div>
+      {report && (
+        <>
+          <VerdictSummary
+            human={`${humanOverall(report.overall)} — 걷기시트 · 자동 검사는 참고용 등급까지`}
+            detail={detail}
+          />
+          <ul className="batch-results">
+            {report.rows.map((r) => (
+              <li
+                key={r.direction}
+                className={r.verdict === "pass" ? "ok" : r.verdict === "best-effort" ? "" : "err"}
+              >
+                {r.direction} —{" "}
+                {r.verdict === "pass"
+                  ? "사용 가능"
+                  : r.verdict === "best-effort"
+                    ? "참고용"
+                    : "참고용 (새 방식)"}{" "}
+                — 걷기 변화{" "}
+                {r.gait_warn || r.still_warn ? "약함" : "있음"} (자세한 수치는 자세히)
+              </li>
+            ))}
+          </ul>
+          {report.sheet_png_base64 && (
+            <div className="result">
+              <img
+                src={`data:image/png;base64,${report.sheet_png_base64}`}
+                alt="걷기시트"
+                className="sheet-preview"
+              />
+              <div className="result-meta">
+                4×4 걷기시트 · 셀 {report.cell_size}px · {report.frames_registered}프레임
+              </div>
+            </div>
+          )}
+          {report.sheet_png_base64 && (
+            <>
+              <button type="button" onClick={onApprove} disabled={!reachable}>
+                승인 → 완성
+              </button>
+              {approvedMsg && <p className="message">{approvedMsg}</p>}
+            </>
+          )}
+        </>
+      )}
+      {!report && !busy && (
+        <p className="muted">왼쪽에서 걷기시트를 만들면 결과가 여기에 보인다.</p>
+      )}
+      {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
+    </section>
+    </div>
   );
 }
 

@@ -517,7 +517,7 @@ mod live_t1_to_t8 {
 #[cfg(test)]
 mod live_method_samples_tests {
     use crate::batch::{Generated, ItemFail};
-    use crate::t4::CutReference;
+    use crate::t4::{CutReference, Direction};
     use base64::Engine as _;
     use std::rc::Rc;
 
@@ -711,8 +711,8 @@ mod live_method_samples_tests {
             eprintln!("[samples] character-still: {}", save_sample("character-still", &bytes));
         }
 
-        // ── character-directions (t4_direction, 시드 4204) ──────────────
-        // 4방향 드라이버 전체 대신 1컷(앵커)만 — 예시용 단일 컷.
+        // ── character-directions — 실제 명령(t4_generate_sheet 드라이버)이
+        // 돌려주는 매트·팔레트 적용 시트로 수집 (스타일 카드 ⑦). ──
         {
             let master = std::path::PathBuf::from(
                 r"D:\Project\ToySurvival_walktest\Assets\_Project\Resources\Textures\knight.png",
@@ -722,63 +722,181 @@ mod live_method_samples_tests {
                 .upload_reference_bytes(&master_bytes, "png")
                 .await
                 .expect("마스터 업로드");
-            let mut p = serde_json::Map::new();
-            p.insert("prompt".into(), serde_json::json!("a chibi knight in silver armor with a red plume, front view, standing, full body"));
-            p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
-            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
-            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
-            p.insert("lora_strength".into(), serde_json::json!(1.0));
-            p.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
-            p.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
-            p.insert("reference_image".into(), serde_json::json!(ref_name));
-            p.insert("seed".into(), serde_json::json!(4204u64));
-            let g = generate(&manager, &handle, crate::template::TemplateKind::T4Direction, p, None)
-                .await
-                .expect("character-directions");
-            let bytes = decode_png(&g.png_base64);
-            eprintln!("[samples] character-directions: {}", save_sample("character-directions", &bytes));
+            let report = crate::t4::run_t4(
+                &ref_name,
+                "a chibi knight in silver armor with a red plume, holding a greatsword and a shield",
+                &[
+                    Direction::Front,
+                    Direction::Left,
+                    Direction::Right,
+                    Direction::Back,
+                ],
+                32,
+                "method-samples",
+                "keyboard",
+                true,
+                |stage, dir, phase| eprintln!("[samples] t4 stage{stage} {dir} — {phase}"),
+                |req, reference| {
+                    let manager = manager.clone();
+                    let handle = handle.clone();
+                    async move {
+                        let reference_name = match reference {
+                            CutReference::Anchor(b64) => {
+                                let bytes = base64::engine::general_purpose::STANDARD
+                                    .decode(&b64)
+                                    .map_err(|e| ItemFail::Process {
+                                        message: format!("앵커 base64 디코딩 실패: {e}"),
+                                    })?;
+                                manager
+                                    .upload_reference_bytes(&bytes, "png")
+                                    .await
+                                    .map_err(|e| ItemFail::Generate {
+                                        attempts: 1,
+                                        message: e.message().to_string(),
+                                        seeds: vec![],
+                                    })?
+                            }
+                            CutReference::Master(n) => n,
+                        };
+                        let mut p = serde_json::Map::new();
+                        p.insert("prompt".into(), serde_json::json!(req.prompt));
+                        p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                        p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+                        p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+                        p.insert("lora_strength".into(), serde_json::json!(1.0));
+                        p.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+                        p.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                        p.insert("reference_image".into(), serde_json::json!(reference_name));
+                        p.insert("seed".into(), serde_json::json!(4204u64));
+                        let generated = manager
+                            .generate(crate::template::TemplateKind::T4Direction, p, handle, None)
+                            .await
+                            .map_err(|e| ItemFail::Generate {
+                                attempts: e.attempts,
+                                message: e.message,
+                                seeds: e.seeds,
+                            })?;
+                        let png = generated
+                            .image_data_url
+                            .split(',')
+                            .nth(1)
+                            .map(|x| x.to_string())
+                            .ok_or_else(|| ItemFail::Process {
+                                message: "생성 결과가 data URL이 아니다".into(),
+                            })?;
+                        Ok(Generated {
+                            png_base64: png,
+                            seed: generated.seed,
+                            attempts: 1,
+                            params: generated.params,
+                        })
+                    }
+                },
+            )
+            .await
+            .expect("character-directions 드라이버");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(report.sheet_png_base64.as_ref().expect("4방향 시트"))
+                .expect("base64");
+            eprintln!(
+                "[samples] character-directions: {} (성공 {}/4)",
+                save_sample("character-directions", &bytes),
+                report.success_count
+            );
         }
 
-        // ── character-walk (t5, 시드 4205) — 회색 마스터로 텍스트 전용 ──
+        // ── character-walk — 실제 명령(t5_generate_walksheet)이 돌려주는
+        // 매트·팔레트 적용 시트로 수집 (스타일 카드 ⑦). 마스터는 중립 캔버스
+        // (텍스트 전용 warrior — 참조 기각 방침 유지). ──
         {
             let (mw, mh, master) = {
                 let img = image::RgbaImage::from_pixel(512, 512, image::Rgba([128, 128, 132, 255]));
                 (512usize, 512usize, img.into_raw())
             };
-            let guide = crate::t5::compose_layout_guide(&master, mw, mh, 4, 4);
-            let guide_b64 = {
-                let img = image::RgbaImage::from_fn(mw as u32, mh as u32, |x, y| {
-                    let i = (y as usize * mw + x as usize) * 4;
-                    image::Rgba([guide[i], guide[i + 1], guide[i + 2], guide[i + 3]])
-                });
-                let mut buf = Vec::new();
-                image::DynamicImage::ImageRgba8(img)
-                    .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
-                    .unwrap();
-                base64::engine::general_purpose::STANDARD.encode(&buf)
-            };
-            let mut p = serde_json::Map::new();
-            p.insert("prompt".into(), serde_json::json!("A pixel art spritesheet of a single game warrior. The spritesheet is a 4 by 4 grid of 4 rows of 4 frames — row 1 is 4 walking frames facing down, row 2 is 4 walking frames facing left, row 3 is 4 walking frames facing right, row 4 is 4 walking frames back view facing up. Do not draw guide grid lines or cell borders. pure green screen background, flat solid background, pixel art warrior"));
-            p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
-            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
-            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
-            p.insert("lora_strength".into(), serde_json::json!(1.0));
-            p.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
-            p.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
-            p.insert("seed".into(), serde_json::json!(4205u64));
-            // 가이드는 gen 헬퍼의 업로드 경로로 전달한다 — raw base64를 파일명
-            // 자리에 넣으면 서버 검증이 거절한다(실측: custom_validation_failed).
-            let g = generate(
-                &manager,
-                &handle,
-                crate::template::TemplateKind::T4Direction,
-                p,
-                Some(guide_b64),
+            let report = crate::t5::run_t5(
+                master,
+                mw,
+                mh,
+                "a pixel art warrior with a sword and a shield",
+                &[
+                    Direction::Front,
+                    Direction::Left,
+                    Direction::Right,
+                    Direction::Back,
+                ],
+                4,
+                32,
+                "method-samples",
+                "keyboard",
+                true,
+                |stage, detail| eprintln!("[samples] t5 {stage} — {detail}"),
+                |prompt, reference| {
+                    let manager = manager.clone();
+                    let handle = handle.clone();
+                    async move {
+                        let reference_name = match reference {
+                            CutReference::Anchor(b64) => {
+                                let bytes = base64::engine::general_purpose::STANDARD
+                                    .decode(&b64)
+                                    .map_err(|e| ItemFail::Process {
+                                        message: format!("가이드 base64 디코딩 실패: {e}"),
+                                    })?;
+                                manager
+                                    .upload_reference_bytes(&bytes, "png")
+                                    .await
+                                    .map_err(|e| ItemFail::Generate {
+                                        attempts: 1,
+                                        message: e.message().to_string(),
+                                        seeds: vec![],
+                                    })?
+                            }
+                            CutReference::Master(n) => n,
+                        };
+                        let mut p = serde_json::Map::new();
+                        p.insert("prompt".into(), serde_json::json!(prompt));
+                        p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                        p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+                        p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+                        p.insert("lora_strength".into(), serde_json::json!(1.0));
+                        p.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+                        p.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                        p.insert("reference_image".into(), serde_json::json!(reference_name));
+                        p.insert("seed".into(), serde_json::json!(4205u64));
+                        let generated = manager
+                            .generate(crate::template::TemplateKind::T4Direction, p, handle, None)
+                            .await
+                            .map_err(|e| ItemFail::Generate {
+                                attempts: e.attempts,
+                                message: e.message,
+                                seeds: e.seeds,
+                            })?;
+                        let png = generated
+                            .image_data_url
+                            .split(',')
+                            .nth(1)
+                            .map(|x| x.to_string())
+                            .ok_or_else(|| ItemFail::Process {
+                                message: "생성 결과가 data URL이 아니다".into(),
+                            })?;
+                        Ok(Generated {
+                            png_base64: png,
+                            seed: generated.seed,
+                            attempts: 1,
+                            params: generated.params,
+                        })
+                    }
+                },
             )
             .await
-            .expect("character-walk");
-            let bytes = decode_png(&g.png_base64);
-            eprintln!("[samples] character-walk: {}", save_sample("character-walk", &bytes));
+            .expect("character-walk 드라이버");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(report.sheet_png_base64.as_ref().expect("걷기시트"))
+                .expect("base64");
+            eprintln!(
+                "[samples] character-walk: {} (overall {} — 참고용)",
+                save_sample("character-walk", &bytes),
+                report.overall
+            );
         }
 
         // ── tiles-single (t6_tile, 시드 4206) ───────────────────────────

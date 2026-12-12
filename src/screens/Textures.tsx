@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MethodsRow } from "../components/MethodCard";
 import { invoke } from "@tauri-apps/api/core";
+import { VerdictSummary } from "../components/VerdictSummary";
 
 type T7Wire = {
   size: number;
@@ -41,59 +42,75 @@ function T7Section({ reachable }: { reachable: boolean }) {
   }
 
   return (
-    <section className="card">
-      <div className="card-title">
-        T7 · 시밀러 텍스처 (SDXL+pixel-art-xl — 2^n 강제·매트 없음·원본 유지)
-      </div>
-      <label className="field">
-        <span>텍스처 프롬프트 (크로마 배경 리터럴 금지 — 배경이 곧 콘텐츠)</span>
-        <input
-          value={prompt}
-          onChange={(e) => setPrompt(e.currentTarget.value)}
-          disabled={!reachable || busy}
-        />
-      </label>
-      <div className="field-row">
-        <label className="field small">
-          <span>출력 (2^n 강제)</span>
-          <select
-            value={size}
-            onChange={(e) => setSize(Number(e.currentTarget.value))}
+    <div className="two-col">
+      <section className="card input-panel">
+        <div className="card-title">텍스처 — 반복되는 질감 한 장 (512 또는 1024)</div>
+        <label className="field">
+          <span>텍스처 프롬프트 (배경이 곧 콘텐츠 — 크로마 배경 금지)</span>
+          <input
+            value={prompt}
+            onChange={(e) => setPrompt(e.currentTarget.value)}
             disabled={!reachable || busy}
-          >
-            <option value={512}>512</option>
-            <option value={1024}>1024</option>
-          </select>
+          />
         </label>
-        <button type="button" onClick={onRun} disabled={!reachable || busy}>
-          {busy ? "시밀러 텍스처 생성 중…" : "시밀러 텍스처 생성"}
-        </button>
-      </div>
-      {report && (
-        <>
-          <ul className="batch-results">
-            <li className={report.before.continuous ? "ok" : "err"}>
-              before — 어긋남 {report.before.wrap_mismatch_px}px · seam {report.before.seam_mean_dist} / 내부 {report.before.interior_baseline} ({report.before.verdict})
-            </li>
-            <li className={report.after.verdict === "pass" ? "ok" : ""}>
-              after — 어긋남 {report.after.wrap_mismatch_px}px · seam {report.after.seam_mean_dist} / 내부 {report.after.interior_baseline} ({report.after.verdict} — AC 물증)
-            </li>
-          </ul>
-          <div className="result">
-            <img
-              src={`data:image/png;base64,${report.texture_png_base64}`}
-              alt="t7 texture"
-              className="sheet-preview"
+        <div className="field-row">
+          <label className="field small">
+            <span>출력 크기 (512 또는 1024)</span>
+            <select
+              value={size}
+              onChange={(e) => setSize(Number(e.currentTarget.value))}
+              disabled={!reachable || busy}
+            >
+              <option value={512}>512</option>
+              <option value={1024}>1024</option>
+            </select>
+          </label>
+          <button type="button" onClick={onRun} disabled={!reachable || busy}>
+            {busy ? "시밀러 텍스처 생성 중…" : "시밀러 텍스처 생성"}
+          </button>
+        </div>
+        {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
+      </section>
+      <section className="card result-panel">
+        <div className="card-title">결과</div>
+        {message && <p className="message">{message}</p>}
+        {report && (
+          <>
+            <VerdictSummary
+              human={
+                report.after.verdict === "pass"
+                  ? "이음새 사용 가능 — 반복 질감으로 쓸 수 있다"
+                  : "이음새 참고용 — 고주파 질감은 알려진 한계 (자세히에 수치)"
+              }
+              detail={JSON.stringify(
+                {
+                  이음새_이전: report.before,
+                  이음새_이후: report.after,
+                  크기: report.size,
+                  seed: report.seed,
+                },
+                null,
+                2,
+              )}
             />
-            <div className="result-meta">
-              {report.size}² 시밀러 PNG · seed {report.seed}
+            <div className="result">
+              <img
+                src={`data:image/png;base64,${report.texture_png_base64}`}
+                alt="시밀러 텍스처"
+                className="sheet-preview"
+              />
+              <div className="result-meta">
+                {report.size}² 시밀러 PNG · seed {report.seed}
+              </div>
             </div>
-          </div>
-        </>
-      )}
-      {message && <p className="message">{message}</p>}
-      {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
-    </section>
+          </>
+        )}
+        {!report && !busy && (
+          <p className="muted">왼쪽에서 생성하면 텍스처와 이음새 검사 결과가 여기에 보인다.</p>
+        )}
+        {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
+      </section>
+    </div>
   );
 }
 

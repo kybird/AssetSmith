@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { BrowseField } from "./BrowseField";
+import { VerdictSummary } from "./VerdictSummary";
 
 // T6 · 시밀러 타일셋 — t6_generate_tileset 연결 (UI 연결 카드 2026-12-12).
 // 명령 반환은 serde_json::Value 그대로: tileSize·seed·g8Before/After·cuts·
@@ -67,16 +68,17 @@ export function TilesetForm({ reachable }: { reachable: boolean }) {
         `타일셋 완료 — ${r.cuts}컷 · G8 ${r.g8Before.verdict}→${r.g8After.verdict} · seed ${r.seed}`,
       );
     } catch (e) {
-      setMessage(`T6 실패: ${e}`);
+      setMessage(`타일셋 생성 실패: ${e}`);
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="card">
+    <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+    <section className="card" style={{ flex: "0 0 46%" }}>
       <div className="card-title">
-        타일 생성 (T6 · 시밀러 타일셋) (SDXL+pixel-art-xl — 오프셋 블렌드 시밀러·blob47 파생)
+        타일 — 이어지는 타일셋 한 세트 (오프셋 블렌드 시밀러 · 47종 파생)
         {progress && (
           <span className="chip">
             {progress.stage} — {progress.detail}
@@ -152,6 +154,8 @@ export function TilesetForm({ reachable }: { reachable: boolean }) {
           </button>
         </div>
       </form>
+      </section>
+      <section className="card" style={{ flex: 1 }}>
       {message && <p className="message">{message}</p>}
       {progress && busy && (
         <p className="muted">
@@ -160,10 +164,26 @@ export function TilesetForm({ reachable }: { reachable: boolean }) {
       )}
       {result && (
         <>
+          <VerdictSummary
+            human={
+              result.g8After.verdict === "pass"
+                ? "이음새 사용 가능 — 반복 타일로 쓸 수 있다"
+                : "이음새 참고용 — 고주파 질감은 알려진 한계 (자세히에 수치)"
+            }
+            detail={JSON.stringify(
+              {
+                이음새_이전: result.g8Before,
+                이음새_이후: result.g8After,
+                cuts: result.cuts,
+                tileSize: result.tileSize,
+                seed: result.seed,
+              },
+              null,
+              2,
+            )}
+          />
           <p className="message">
-            cuts {result.cuts} · tileSize {result.tileSize} · seed {result.seed} · G8{" "}
-            {result.g8Before.verdict}→{result.g8After.verdict} (
-            {result.g8Before.wrapMismatchPx}→{result.g8After.wrapMismatchPx}px)
+            cuts {result.cuts} · tileSize {result.tileSize} · seed {result.seed}
           </p>
           <img
             src={`data:image/png;base64,${result.sheetPngBase64}`}
@@ -173,6 +193,7 @@ export function TilesetForm({ reachable }: { reachable: boolean }) {
         </>
       )}
       {!reachable && <p className="muted">타일셋 생성은 앱 런타임에서 가능</p>}
-    </section>
+      </section>
+    </div>
   );
 }
