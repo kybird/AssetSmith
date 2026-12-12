@@ -51,18 +51,23 @@ import {
   g7VerdictHuman,
   initialPlaybackFor,
   kindForClip,
+  maskIsFresh,
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   referenceFillMessage,
+  regenApproveTransition,
+  regenDenoise,
+  regenPrompt,
   verdictHuman,
   type ExportCell,
+  type RegenStrength,
 } from "./studioLogic";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { MethodsRow } from "../components/MethodCard";
 import { ProgressBar } from "../components/ProgressBar";
 import { BASE_DIMS, CLIP_METHOD, METHOD_CLIP } from "./studioLogic";
-import type { ComfyProgress, GenResult } from "../wire";
+import type { ComfyProgress, GenResult, RegenReportWire } from "../wire";
 import type { ScreenId } from "../state/uiStore";
 
 // --- 와이어 타입 — 지워진 캐릭터 화면에서 인자 그대로 이식 -------------------
@@ -139,12 +144,20 @@ type StudioApi = {
   spec: SheetSpec;
   statusLine: string;
   // 마스크 도구 — '기본' 승인본 위에서 다시 그릴 부분을 고른다(설계 §13.2).
-  // 결과(maskPng·넓이 %)는 다음 카드('뒤 단 명령·인스펙터 섹션')가 쓴다.
+  // 결과(maskPng·넓이 %)는 '다시 그리기' 섹션이 쓴다. maskForPath 는 마스크를
+  // 올린 승인본 경로 — 승인본이 바뀌면 마스크가 오래된 것으로 안내한다(Case 55).
   maskOpen: boolean;
   openMaskTool: () => void;
   closeMaskTool: () => void;
   maskResult: MaskResult | null;
   setMaskResult: (r: MaskResult | null) => void;
+  maskForPath: string | null;
+  setMaskForPath: (p: string | null) => void;
+  // 다시 그리기(부분 재생성) — 마스크 칠한 부분만 후보로 만들고, 고른 후보를
+  // 새 승인본으로 승인한다(원본 승인본은 파일로 남는다).
+  regeneratePart: (args: { partPrompt: string; strength: RegenStrength; count: number; seedText: string }) => void;
+  approveRegen: () => void;
+  discardRegenCandidate: () => void;
   // 후보 띠 — 이번 작업에서 나온 결과(클릭하면 크게 본다)
   candidates: Candidate[];
   selectedCandidateId: string | null;
@@ -215,9 +228,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const [view, setView] = useState<ViewOptions>({ zoom: "fit", background: "checker", grid: null, onion: false });
 
   // 마스크 도구 상태 — 일회성 도구라 캐릭터 데이터에 저장하지 않는다(지시서).
-  // 편집 결과(maskPng·넓이 %)만 컨텍스트에 남겨 다음 카드가 쓴다.
+  // 편집 결과(maskPng·넓이 %)만 컨텍스트에 남겨 '다시 그리기' 섹션이 쓴다.
+  // maskForPath — 마스크를 올린 승인본 경로(신선도 판정).
   const [maskOpen, setMaskOpen] = useState(false);
   const [maskResult, setMaskResult] = useState<MaskResult | null>(null);
+  const [maskForPath, setMaskForPath] = useState<string | null>(null);
 
   // 후보 — 이번 세션에서 만든 결과(클릭하면 크게 본다).
   const [candidatesMap, setCandidatesMap] = useState<Record<string, Candidate[]>>({});
@@ -294,6 +309,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setStageText(null);
     setMaskOpen(false); // 마스크 편집도 대상이 바뀌면 닫는다 — 다른 그림 위에 겹쳐 두지 않게
     setMaskResult(null);
+    setMaskForPath(null);
     const ch = characters.find((c) => c.id === selectedCharacterId) ?? null;
     if (!ch) {
       setPlayback(initialPlayback(0));
@@ -556,6 +572,133 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     log(label, "버렸다 — 기록을 비웠다 (저장된 파일은 버전으로 남는다)");
   }
 
+  // --- 다시 그리기 (부분 재생성) — 마스크 칠한 부분만 후보로 -------------------
+
+  const REGEN_LABEL = "다시 그리기";
+
+  async function regeneratePart(args: {
+    partPrompt: string;
+    strength: RegenStrength;
+    count: number;
+    seedText: string;
+  }) {
+    if (!character) return;
+    const basePath = character.clips.base.approvedPath ?? null;
+    if (!reachable) {
+      log(REGEN_LABEL, "생성을 막았다 — ComfyUI 가 꺼져 있다", "설정 화면에서 기동한 뒤 다시 누른다.");
+      return;
+    }
+    if (!maskResult) {
+      log(REGEN_LABEL, "다시 그릴 부분이 없다 — 뷰포트 위 '다시 그릴 부분 고르기'로 칠한다");
+      return;
+    }
+    if (!maskIsFresh(maskForPath, basePath)) {
+      log(REGEN_LABEL, "마스크가 오래됐다 — 승인본이 바뀌었다. 다시 그릴 부분을 다시 고른다");
+      return;
+    }
+    if (!basePath) {
+      log(REGEN_LABEL, "승인본이 없다 — 부분 재생성은 항상 승인본 원본 + 마스크에서 시작한다");
+      return;
+    }
+    const fullPrompt = regenPrompt(character.prompt, args.partPrompt);
+    if (fullPrompt === "") {
+      log(REGEN_LABEL, "프롬프트가 비어 있다 — 캐릭터 프롬프트 또는 이 부분에 넣을 것을 쓴다");
+      return;
+    }
+    const seedNum = args.seedText.trim() !== "" ? Number(args.seedText) : null;
+    setGenBusy(true);
+    setProgress(null);
+    setStageText("부분을 다시 그리는 중…");
+    log(
+      REGEN_LABEL,
+      `다시 그리기 시작 — 넓이 ${maskResult.areaPercent.toFixed(1)}% · 후보 ${args.count}장 (첫 회는 모델 로드로 수십 초)`,
+    );
+    try {
+      const r = await invoke<RegenReportWire>("partial_regen", {
+        originalPath: basePath,
+        maskPngBase64: maskResult.maskPng,
+        prompt: fullPrompt,
+        negative: null,
+        denoise: regenDenoise(args.strength),
+        seed: seedNum !== null && Number.isFinite(seedNum) ? seedNum : null,
+        count: args.count,
+      });
+      // 성공 후보만 후보 띠에 올린다 — 실패한 장은 이유를 로그에 남긴다(조용한 누락 금지).
+      const ok = r.candidates.filter((c) => c.status === "success" && c.data_url);
+      for (const c of ok) {
+        const cand: Candidate = {
+          id: `cand-${++idRef.current}`,
+          dataUrl: c.data_url as string,
+          label: REGEN_LABEL,
+          seed: c.seed ?? null,
+        };
+        setCandidatesMap((m) => ({ ...m, [clipKey]: [...(m[clipKey] ?? []), cand] }));
+        setSelectedCandidateId(cand.id);
+      }
+      const fails = r.candidates.filter((c) => c.status !== "success");
+      if (ok.length > 0) {
+        const failNote = fails.length > 0 ? ` · 실패 ${fails.length}장 (${firstLine(fails[0].reason ?? "")})` : "";
+        log(REGEN_LABEL, `다시 그리기 성공 — 후보 ${ok.length}/${r.candidates.length}장${failNote}`);
+      } else {
+        log(REGEN_LABEL, "다시 그리기 실패 — 후보 0장", JSON.stringify(r.candidates, null, 2));
+      }
+    } catch (err) {
+      log(REGEN_LABEL, `다시 그리기 실패: ${firstLine(String(err))}`, String(err));
+    } finally {
+      setGenBusy(false);
+      setStageText(null);
+    }
+  }
+
+  async function approveRegen() {
+    if (!character) return;
+    const dataUrl = (selectedCandidate ?? lastResult)?.dataUrl;
+    if (!dataUrl) {
+      log(REGEN_LABEL, "승인할 후보가 없다 — 먼저 이 부분만 다시 그린다");
+      return;
+    }
+    setApproveBusy(true);
+    try {
+      const r = await invoke<{ path: string }>("save_result", {
+        dataUrl,
+        kind: kindForClip("base"),
+        label: clipLabel("base"),
+      });
+      const ch = characters.find((c) => c.id === character.id) ?? character;
+      // 승인→승인 전이는 store 가드(없음→만듦→승인)를 우회할 수 없다 — 순수 합성
+      // regenApproveTransition(vitest 계약: AC#3)과 같은 세 전이를 store 액션으로
+      // 순서대로 통과시킨다. 속도·반복은 합성 결과(버리기 전 칸 값)에서 읽는다.
+      // 원본 승인본 파일은 그대로 남는다 — 칸의 경로만 바뀐다.
+      const updated = regenApproveTransition(ch, r.path);
+      const st = useProjectStore.getState();
+      st.discardClip(ch.id, "base");
+      st.markGenerated(ch.id, "base", r.path, null, fileExists);
+      st.approveClip(ch.id, "base", r.path, null, updated.clips.base.fps, updated.clips.base.loop);
+      // 옛 승인본의 마스크는 이제 오래됐다 — 새 승인본에서 다시 고르게 안내한다.
+      setMaskResult(null);
+      setMaskForPath(null);
+      log(REGEN_LABEL, `승인 — 저장: ${r.path} (원본 승인본은 파일로 남는다)`);
+    } catch (e) {
+      log(REGEN_LABEL, `승인 실패: ${firstLine(String(e))}`, String(e));
+    } finally {
+      setApproveBusy(false);
+    }
+  }
+
+  function discardRegenCandidate() {
+    const target = selectedCandidate ?? lastResult;
+    if (!target) {
+      log(REGEN_LABEL, "버릴 후보가 없다");
+      return;
+    }
+    setCandidatesMap((m) => ({
+      ...m,
+      [clipKey]: (m[clipKey] ?? []).filter((c) => c.id !== target.id),
+    }));
+    setSelectedCandidateId(null);
+    log(REGEN_LABEL, "후보를 버렸다 — 세션 후보에서만 빠진다 (저장된 파일은 없다)");
+  }
+
   // 승인본 시트를 칸별 PNG(base64)로 자른다 — 내보내기 명령의 frames 입력.
   async function cropCellsToBase64(src: string, spec: NonNullable<SheetSpec>, cells: ExportCell[]): Promise<string[]> {
     const img = await new Promise<HTMLImageElement>((res, rej) => {
@@ -721,6 +864,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     closeMaskTool: () => setMaskOpen(false),
     maskResult,
     setMaskResult,
+    maskForPath,
+    setMaskForPath,
+    regeneratePart: (args) => void regeneratePart(args),
+    approveRegen: () => void approveRegen(),
+    discardRegenCandidate,
     candidates,
     selectedCandidateId,
     selectCandidate: setSelectedCandidateId,
@@ -789,6 +937,9 @@ export function CharacterCenter() {
           parts={[]}
           onApply={(r) => {
             s.setMaskResult(r);
+            // 마스크는 지금 보이는 승인본 위에 칠한다 — 신선도 판정 기준을 여기서
+            // 찍는다(승인본이 바뀌면 오래된 마스크로 안내한다).
+            s.setMaskForPath(r ? baseApprovedPath : null);
             s.log(
               "마스크",
               r

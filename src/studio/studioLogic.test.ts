@@ -7,11 +7,18 @@ import {
   WALK_SHEET,
   DIRECTIONS_SHEET,
   newCharacter,
+  applyApprove,
   applyMarkGenerated,
   applySetClipFps,
+  nextClipFor,
 } from "../state/projectStore";
 import {
   approvalTransition,
+  maskIsFresh,
+  REGEN_STRENGTHS,
+  regenApproveTransition,
+  regenDenoise,
+  regenPrompt,
   approvedCount,
   base64Bytes,
   BASE_DIMS,
@@ -254,5 +261,66 @@ describe("표시 유틸", () => {
       "내보내기 실패: 출력 폴더는 절대 경로여야 한다",
     );
     expect(exportFailedNote("문자열 오류")).toBe("내보내기 실패: 문자열 오류");
+  });
+});
+
+// ── 다시 그리기(부분 재생성) — 부분 프롬프트·바꾸는 정도·마스크 신선도·재승인 ──
+
+describe("다시 그리기 — 부분 프롬프트·바꾸는 정도·마스크 신선도·재승인 전이", () => {
+  const charWithApprovedBase = (
+    path: string,
+    fps = 6,
+    loop: "loop" | "once" | "pingpong" = "once",
+  ) => {
+    const generated = applyMarkGenerated(newCharacter("기사", "a chibi knight"), "base", "m.png", null);
+    return applyApprove(generated, "base", path, null, fps, loop);
+  };
+
+  it("부분 프롬프트 — 빈 칸은 캐릭터 프롬프트를 유지하고, 쓰면 전신 묘사에 부위 문구를 얹는다(실증 방식)", () => {
+    expect(regenPrompt("a knight in armor", "")).toBe("a knight in armor");
+    expect(regenPrompt("a knight in armor", "  ")).toBe("a knight in armor");
+    expect(regenPrompt("a knight in armor", "the cape is crimson red")).toBe(
+      "a knight in armor, the cape is crimson red",
+    );
+    expect(regenPrompt("  ", "cape")).toBe("cape");
+    expect(regenPrompt("", "")).toBe("");
+  });
+
+  it("바꾸는 정도 3단 — 살짝 0.5·많이 0.75·완전히 1.0 (실증 문서 §3 의 3단)", () => {
+    expect(REGEN_STRENGTHS.map((s) => s.label)).toEqual(["살짝", "많이", "완전히"]);
+    expect(REGEN_STRENGTHS.map((s) => s.denoise)).toEqual([0.5, 0.75, 1.0]);
+    expect(regenDenoise("slight")).toBe(0.5);
+    expect(regenDenoise("much")).toBe(0.75);
+    expect(regenDenoise("full")).toBe(1.0);
+  });
+
+  it("마스크 신선도 — 마스크를 올린 승인본 경로가 지금 승인본과 같을 때만 신선하다", () => {
+    expect(maskIsFresh("D:\작업\a.png", "D:\작업\a.png")).toBe(true);
+    expect(maskIsFresh("D:\작업\a.png", "D:\작업\b.png")).toBe(false);
+    expect(maskIsFresh(null, "D:\작업\a.png")).toBe(false);
+    expect(maskIsFresh("D:\작업\a.png", null)).toBe(false);
+    expect(maskIsFresh(undefined, undefined)).toBe(false);
+  });
+
+  it("재승인 전이 (AC#3) — 승인본 위의 다시 그리기 승인은 새 승인본이 되고 속도·반복은 유지된다", () => {
+    const c0 = charWithApprovedBase("D:\작업\원본.png", 6, "once");
+    const c1 = regenApproveTransition(c0, "D:\작업\다시.png");
+    expect(c1.clips.base.status).toBe("approved");
+    expect(c1.clips.base.approvedPath).toBe("D:\작업\다시.png");
+    // 원본 승인본은 파일로 남는다 — 칸의 경로만 새 승인본으로 바뀐다.
+    expect(c1.clips.base.approvedPath).not.toBe("D:\작업\원본.png");
+    expect(c1.clips.base.fps).toBe(6);
+    expect(c1.clips.base.loop).toBe("once");
+    // 다음 동작의 기준 한 장은 곧바로 새 승인본을 본다.
+    expect(nextClipFor(c1)).toEqual({ clipId: "directions", referencePath: "D:\작업\다시.png" });
+  });
+
+  it("재승인 전이 — 만듦 상태(승인본 파일이 없어 내려간 칸)에서도 새 승인본이 된다", () => {
+    const c0 = charWithApprovedBase("D:\작업\원본.png");
+    const gen = applyMarkGenerated(c0, "base", "D:\작업\다시만듦.png", null, () => false);
+    expect(gen.clips.base.status).toBe("generated");
+    const c1 = regenApproveTransition(gen, "D:\작업\재승인.png");
+    expect(c1.clips.base.status).toBe("approved");
+    expect(c1.clips.base.approvedPath).toBe("D:\작업\재승인.png");
   });
 });

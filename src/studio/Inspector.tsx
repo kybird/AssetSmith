@@ -15,7 +15,15 @@ import { VerdictSummary } from "../components/VerdictSummary";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { canRunSteps } from "../state/workStore";
 import { CLIP_CATALOG, isApprovedFileMissing, type ClipId } from "../state/projectStore";
-import { BASE_DIMS, exportSummary, PROMPT_REQUIRED_MESSAGE, promptReady } from "./studioLogic";
+import {
+  BASE_DIMS,
+  exportSummary,
+  maskIsFresh,
+  PROMPT_REQUIRED_MESSAGE,
+  promptReady,
+  REGEN_STRENGTHS,
+  type RegenStrength,
+} from "./studioLogic";
 
 const METHODS = methodsForScreen("character");
 
@@ -33,6 +41,16 @@ export function Inspector() {
   const [heightText, setHeightText] = useState(String(baseDims.height));
   const [cellSize, setCellSize] = useState(32);
   useEffect(() => setSeedText(""), [s.clipId, character?.id]);
+
+  // 다시 그리기 폼의 지역 값 — 부분 프롬프트는 캐릭터가 바뀌면 비운다.
+  const [partPrompt, setPartPrompt] = useState("");
+  const [strength, setStrength] = useState<RegenStrength>("much");
+  const [regenCount, setRegenCount] = useState(2);
+  const [regenSeedText, setRegenSeedText] = useState("");
+  useEffect(() => {
+    setPartPrompt("");
+    setRegenSeedText("");
+  }, [character?.id]);
 
   if (!character || !clip) {
     return (
@@ -54,6 +72,8 @@ export function Inspector() {
   const approved = clip.status === "approved" && !fileMissing;
   // 빈 프롬프트 차단 (정정 2건) — 공백만 있어도 막는다(trim 뒤 기준).
   const promptOk = promptReady(character.prompt);
+  // 마스크 신선도 — 마스크를 올린 승인본이 지금 승인본과 같을 때만 유효하다.
+  const maskFresh = maskIsFresh(s.maskForPath, character.clips.base.approvedPath ?? null);
 
   const dimsOk =
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
@@ -202,6 +222,112 @@ export function Inspector() {
         {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
         {!dimsOk && s.clipId === "base" && <p className="message">크기는 16 이상의 숫자여야 한다.</p>}
       </section>
+
+      {/* --- 다시 그리기 (기본 동작 — 승인본 위의 부분 재생성, 설계 §13.2) ---
+          늘 승인본 원본 + 마스크에서 시작한다(Case 55). 마스크는 뷰포트 도구가
+          컨텍스트에 올려 둔 것(maskResult) — 승인본이 바뀌면 오래된 것으로
+          안내하고 다시 고르게 한다. */}
+      {s.clipId === "base" && (
+        <section className="insp-section">
+          <div className="insp-title">다시 그리기</div>
+          {!s.maskResult ? (
+            <p className="muted">
+              뷰포트 위 '다시 그릴 부분 고르기'로 다시 그릴 부분을 칠한다 — 칠한 부분만 새 그림으로 바꾸고 나머지는 원본 그대로다.
+            </p>
+          ) : !maskFresh ? (
+            <p className="message">
+              승인본이 바뀌어 마스크가 오래됐다 — 뷰포트 위 '다시 그릴 부분 고르기'로 부분을 다시 고른다.
+            </p>
+          ) : (
+            <>
+              <p className="muted">
+                다시 그릴 부분 — 넓이 {s.maskResult.areaPercent.toFixed(1)}% · 승인본 위에 칠한 마스크
+              </p>
+              <label className="field">
+                <span>이 부분에 넣을 것 (비우면 캐릭터 프롬프트를 유지한다)</span>
+                <input
+                  value={partPrompt}
+                  onChange={(e) => setPartPrompt(e.currentTarget.value)}
+                  placeholder="the cape is crimson red"
+                  disabled={!s.reachable || s.genBusy}
+                />
+              </label>
+              <div className="field-row">
+                <label className="field small">
+                  <span>바꾸는 정도</span>
+                  <select
+                    value={strength}
+                    onChange={(e) => setStrength(e.currentTarget.value as RegenStrength)}
+                    disabled={!s.reachable || s.genBusy}
+                  >
+                    {REGEN_STRENGTHS.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field small">
+                  <span>후보 수</span>
+                  <select
+                    value={regenCount}
+                    onChange={(e) => setRegenCount(Number(e.currentTarget.value))}
+                    disabled={!s.reachable || s.genBusy}
+                  >
+                    {[2, 3, 4].map((n) => (
+                      <option key={n} value={n}>
+                        {n}장
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field small">
+                  <span>시드 (비우면 후보마다 다르게)</span>
+                  <input
+                    value={regenSeedText}
+                    onChange={(e) => setRegenSeedText(e.currentTarget.value)}
+                    placeholder="123"
+                    disabled={!s.reachable || s.genBusy}
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText })
+                }
+                disabled={!s.reachable || s.genBusy}
+              >
+                {s.genBusy ? "다시 그리는 중…" : "이 부분만 다시 그리기"}
+              </button>
+              {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
+              {s.candidates.length > 0 ? (
+                <>
+                  <div className="field-row">
+                    <button type="button" onClick={s.discardRegenCandidate} disabled={s.approveBusy || s.genBusy}>
+                      후보 버리기
+                    </button>
+                    <button
+                      type="button"
+                      className="insp-approve"
+                      onClick={s.approveRegen}
+                      disabled={s.approveBusy || s.genBusy}
+                      title="고른 후보(뷰포트 아래)를 새 승인본으로 기록한다 — 원본 승인본은 파일로 남는다"
+                    >
+                      {s.approveBusy ? "승인 중…" : "승인 →"}
+                    </button>
+                  </div>
+                  <p className="muted">
+                    뷰포트 아래에서 후보를 눌러 크게 본다 — 승인하면 새 승인본이 되고 트리 ✓ 이 그대로 유지된다.
+                  </p>
+                </>
+              ) : (
+                <p className="muted">만들어진 후보는 뷰포트 아래 후보 띠에 모인다.</p>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {/* --- 결과 --- */}
       <section className="insp-section">

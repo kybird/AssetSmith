@@ -35,6 +35,22 @@ export type GenError = {
 
 export type TemplateInfo = { id: string; label: string; required_params: string[] };
 
+// 부분 재생성(partial_regen) — 후보 한 장·보고. 저장은 프론트의 승인 흐름이
+// save_result 로 하므로 후보는 base64 data URL 로만 온다.
+export type RegenCandidateWire = {
+  status: "success" | "failed";
+  data_url?: string | null;
+  filename?: string | null;
+  seed?: number | null;
+  attempts: number;
+  reason?: string | null;
+};
+
+export type RegenReportWire = {
+  candidates: RegenCandidateWire[];
+  success_count: number;
+};
+
 export type ComfyProgress = {
   kind: string; // execution_start | executing | progress | execution_success | execution_error | ws_closed
   node: string | null;

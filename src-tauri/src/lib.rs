@@ -6,6 +6,7 @@ mod kenney_indexer;
 #[cfg(test)]
 mod regression;
 mod queue;
+mod regen;
 mod preview;
 mod recovery;
 mod style_anchor;
@@ -1200,6 +1201,37 @@ fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManife
 /// 런 스냅샷 — Review 화면이 한 번 받는 것. 격자 피치는 여기서 **서버 1회**
 /// 측정한다(계약 ⑪ — 검출은 서버, 워프만 클라 미러). 표시 계약 4요소의
 /// 충족 여부도 함께 돌려 화면 기동 시 self-report 한다.
+// ── 부분 재생성 (마일스톤 '다시 그리기' — 마스크 인페인트 단순 경로) ──────
+
+/// 마스크 칠한 부분만 다시 그린다 — 원본 승인본 + 마스크 + 부분 프롬프트에서
+/// 후보 1~4장을 만든다. 그래프는 실증(2026-12-12)의 단순 경로 그대로
+/// (regen.rs — 노드별 단위 시험이 실증 문서 §3 과 대조한다). 진행은 기존
+/// comfy-progress 이벤트, 결과는 base64 data URL 로 프론트에 — 저장(파일 기록)
+/// 은 프론트의 승인 흐름(save_result)이 한다.
+#[tauri::command]
+async fn partial_regen(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    original_path: String,
+    mask_png_base64: String,
+    prompt: String,
+    negative: Option<String>,
+    denoise: f64,
+    seed: Option<u64>,
+    count: Option<u32>,
+) -> Result<regen::RegenReport, String> {
+    let args = regen::RegenArgs {
+        original_path,
+        mask_png_base64,
+        prompt,
+        negative,
+        denoise,
+        seed,
+        count: count.unwrap_or(regen::DEFAULT_COUNT),
+    };
+    regen::run_regen(state.inner(), app, args).await
+}
+
 // ── T4 4방향 정지 (M3 — 2단계 앵커 + shared 팔레트) ───────────────────
 
 /// 승인된 마스터 스틸 → 4컷 정지 시트(front/left/right/back).
@@ -1615,6 +1647,7 @@ pub fn run() {
             comfy_gpus,
             comfy_runtime_info,
             comfy_generate,
+            partial_regen,
             batch_generate_icons,
             t4_generate_sheet,
             t5_generate_walksheet,

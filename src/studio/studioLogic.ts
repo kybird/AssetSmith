@@ -10,6 +10,8 @@
 
 import {
   applyApprove,
+  applyDiscard,
+  applyMarkGenerated,
   isApprovedFileMissing,
   nextClipFor,
   type Character,
@@ -137,6 +139,55 @@ export function kindForClip(clipId: ClipId): "character_master" | "character_dir
     default:
       return "character_walk";
   }
+}
+
+// --- 다시 그리기 (부분 재생성 — 설계 §13.2, 마일스톤 '다시 그리기') -----------
+
+/** 부분 프롬프트 합성 — 빈 칸이면 캐릭터 프롬프트를 유지하고, 쓰면 전신 묘사에
+ *  부위 문구를 얹는다(실증에서 잘 맞던 방식: docs/reference/research/
+ *  2026-12-12-partial-regen-trial.md §3). 캐릭터 프롬프트가 비면 부분 문구만. */
+export function regenPrompt(characterPrompt: string, partPrompt: string): string {
+  const base = characterPrompt.trim();
+  const part = partPrompt.trim();
+  if (part === "") return base;
+  if (base === "") return part;
+  return `${base}, ${part}`;
+}
+
+/** '바꾸는 정도' 3단 — 실증 3단 그대로(살짝 0.5·많이 0.75·완전히 1.0). */
+export type RegenStrength = "slight" | "much" | "full";
+
+export const REGEN_STRENGTHS: { id: RegenStrength; label: string; denoise: 0.5 | 0.75 | 1.0 }[] = [
+  { id: "slight", label: "살짝", denoise: 0.5 },
+  { id: "much", label: "많이", denoise: 0.75 },
+  { id: "full", label: "완전히", denoise: 1.0 },
+];
+
+/** 단 id → KSampler denoise — 뒤 단 명령(partial_regen)이 받는 3단 값. */
+export function regenDenoise(id: RegenStrength): 0.5 | 0.75 | 1.0 {
+  return REGEN_STRENGTHS.find((s) => s.id === id)?.denoise ?? 1.0;
+}
+
+/** 마스크 신선도 — 마스크를 올릴 때의 승인본 경로와 지금 승인본 경로가 같을 때만
+ *  신선하다(Case 55: 늘 승인본 원본 + 마스크에서 시작). 승인본이 바뀌면 마스크를
+ *  다시 고르게 안내한다. */
+export function maskIsFresh(
+  maskForPath: string | null | undefined,
+  currentApprovedPath: string | null | undefined,
+): boolean {
+  if (!maskForPath || !currentApprovedPath) return false;
+  return maskForPath === currentApprovedPath;
+}
+
+/** 재승인 전이 (AC#3) — 승인된 '기본' 칸 위의 다시 그리기 승인. store 가드는
+ *  없음→만듦→승인 전이만 통과시키므로 같은 세 칸 전이를 합성해 **승인→승인**을
+ *  만든다: 버리기(칸 비움) → 만듦(새 경로) → 승인(새 경로). 속도·반복은 버리기
+ *  전 칸 값을 그대로 기록하고, 원본 승인본은 파일로 남는다(칸 경로만 바뀐다). */
+export function regenApproveTransition(character: Character, approvedPath: string): Character {
+  const base = character.clips.base;
+  const cleared = applyDiscard(character, "base");
+  const generated = applyMarkGenerated(cleared, "base", approvedPath, null, () => true);
+  return applyApprove(generated, "base", approvedPath, null, base.fps, base.loop);
 }
 
 // --- 재생 초기 상태 ----------------------------------------------------------
