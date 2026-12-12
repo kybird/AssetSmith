@@ -17,9 +17,13 @@
 //!   픽셀 트랙(16|32 폴백)은 기존 계약 유지 — 4컷은 같은 캐릭터다: pixel.rs의
 //!   build_shared_palette/apply_palette/binarize_alpha/enforce_outline_adjacent
 //!   (전부 pub)를 컷 후 패스로 조합한다.
-//! - **유령 스프라이트 이중 방어(결함 1, 라이브 실측 정정)** — ① 프롬프트 금지
-//!   조항 SPRITE_FORBID_CLAUSE(템플릿 {{sprite_forbid}}) ② 후처리 안전망
-//!   pixel::prune_detached_blobs(주 피사체와 동떨어진 셀 면적 5% 미만 성분 제거).
+//! - **유령 스프라이트 삼중 방어(결함 1, 라이브 실측 정정 1·2차)** — ① 프롬프트
+//!   금지 조항 SPRITE_FORBID_CLAUSE(템플릿 {{sprite_forbid}}) ② 홍수 매트
+//!   matte::remove_background_flood(2차 정정: 세이지 그린 그라데이션 배경을
+//!   엄격 키 대신 근원=테두리 홍수로 제거 — 알파 분리가 되어야 프루닝이 산다)
+//!   ③ 후처리 안전망 pixel::prune_detached_blobs(주 피사체와 동떨어진 셀 면적
+//!   5% 미만 성분 제거). 배경 제거 비율이 비정상적으로 낮으면
+//!   key_unsafe_warning·콘솔 기록을 남긴다(조용한 누락 금지).
 //! - 엔진(2026-12-12 개정): 방향 본대는 hassaku XL Illustrious(SDXL 계열)
 //!   **1024² 정사각 방향별 생성** — 캐릭터가 32px 실제 픽셀로 굳는 klein 512²
 //!   트랙을 기본 한 장급 해상도로 교체(카드 지시). 승인 단위는 여전히 '시트 한
@@ -75,7 +79,11 @@ impl Direction {
     /// '고개 들기'로 오독된다 — 뒷면은 from behind 계열로 교체(2026-12-12 개정).
     /// [결함 2, 라이브 실측 2026-12-12] 좌우가 "side view"만으로는 정면 3/4로
     /// 나왔다(게이트도 front-or-back 판정) — full side profile·seen from its
-    /// left/right side로 강화한다. 게이트 판정 로직은 여전히 기록 전용(불변).
+    /// left/right side로 강화했다. **2차 실측: 강화로도 미해결(2·3행이 여전히
+    /// 정면 3/4) — 더 반복하지 않는다**(발령: 프롬프트 한계 확정). 정식 해법은
+    /// 걷기 카드의 ControlNet 포즈 경로를 방향에도 쓰는 것(별도 후속 카드) —
+    /// 실증 근거는 docs/reference/research/2026-12-12-rigpose-trial.md §9
+    /// (포즈 조건 6/6 일관성). 게이트 판정 로직은 여전히 기록 전용(불변).
     /// 걷기의 4walk 어휘는 t5.rs walking_suffix에만 남는다(폴백 존치).
     pub fn prompt_suffix(self) -> &'static str {
         match self {
@@ -531,25 +539,29 @@ mod tests {
         }
     }
 
-    /// 가짜 HD 컷 PNG — green 배경 + **픽셀마다 다른 색**의 2축 그라데이션 주제
-    /// (균일 블록이 없어 격자 검출이 발화하지 않고, 양자화 생략을 증명하는 물질)
-    /// + (with_ghost) 우측 상단 구석의 분리 덩어리(유령 스프라이트 — 라이브 실측
-    /// 결함 1의 위치와 같은 형태).
+    /// 가짜 HD 컷 PNG — **세이지 그린 그라데이션 배경**(2차 라이브 실측과 같은
+    /// 형태 — 엄격 초록 키를 통과하지 않는 옅은 변주) + **픽셀마다 다른 색**의
+    /// 2축 그라데이션 주제(균일 블록이 없어 격자 검출이 발화하지 않고, 양자화
+    /// 생략을 증명하는 물질) + (with_ghost) 구석 분리 덩어리 2기(유령 스프라이트
+    /// — 라이브 실측 결함 1의 형태: 셀당 1~2기).
     fn hd_cut_png(with_ghost: bool) -> String {
         let size = 256u32;
         let mut img = image::RgbaImage::new(size, size);
         for (x, y, p) in img.enumerate_pixels_mut() {
             let in_subject = x >= size / 4 && x < size * 3 / 4 && y >= size / 4 && y < size * 3 / 4;
             *p = if in_subject {
-                image::Rgba([x as u8, y as u8, 60, 255])
+                image::Rgba([x as u8, 60, y as u8, 255])
             } else {
-                image::Rgba([0, 255, 0, 255])
+                let lift = ((x + y) % 48) as u8;
+                image::Rgba([140 + lift, 170 + lift, 140 + lift, 255])
             };
         }
         if with_ghost {
-            for y in 8..28u32 {
-                for x in 230..250u32 {
-                    img.put_pixel(x, y, image::Rgba([200, 30, 30, 255]));
+            for (x0, y0) in [(230u32, 8u32), (8u32, 230u32)] {
+                for y in y0..y0 + 20 {
+                    for x in x0..x0 + 20 {
+                        img.put_pixel(x, y, image::Rgba([200, 30, 30, 255]));
+                    }
                 }
             }
         }
@@ -839,9 +851,11 @@ mod tests {
         );
     }
 
-    /// [결함 1 — 유령 스프라이트 안전망] 구석 분리 덩어리는 프루닝으로 잘려나가고
-    /// 주 피사체만 남는다(셀당 8연결 성분 1개). 증거는 manifest generation의
-    /// blob_pruned에 남는다. 프롬프트 금지 조항(SPRITE_FORBID_CLAUSE)과 두 겹.
+    /// [결함 1 — 유령 스프라이트 방어] 세이지 그린 그라데이션 배경에서 홍수 매트가
+    /// 배경을 알파 0으로 분리하고(2차 실측 정정 — 엄격 키는 못 건다), 프루닝이
+    /// 구석 유령 2기를 잘라낸다(셀당 8연결 성분 1개). 증거는 manifest generation의
+    /// blob_pruned. 금지 조항(SPRITE_FORBID_CLAUSE)·홍수 매트·프루닝 삼중 방어의
+    /// 뒤 두 층을 이 테스트가 단언한다.
     #[tokio::test]
     async fn t4_hd_prunes_ghost_sprites() {
         let report = run_t4(
@@ -873,8 +887,8 @@ mod tests {
             serde_json::from_str(report.manifest_json.as_ref().unwrap()).unwrap();
         for entry in manifest["generation"]["t4"].as_array().unwrap() {
             assert_eq!(
-                entry["blob_pruned"], 1,
-                "컷마다 유령 1개가 잘렸다는 증거: {entry}"
+                entry["blob_pruned"], 2,
+                "컷마다 유령 2기가 잘렸다는 증거: {entry}"
             );
         }
     }

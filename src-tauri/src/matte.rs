@@ -1391,6 +1391,156 @@ fn encode_png(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
+// --- HD 방향 컷용 가장자리 홍수 매트 ---------------------------------------------
+
+/// [2차 라이브 실측 정정 2026-12-12, 결함: 유령 잔존] HD 방향 컷 배경 제거 —
+/// **가장자리 홍수 채우기(근원=테두리)**. 모델이 요청한 비비드 초록 대신 옅은
+/// 세이지 그린 그라데이션을 그리면 엄격한 초록 키(G≥64·min(R,B)<64)가 배경을
+/// 못 걸렀다 — 배경이 남아 유령 스프라이트가 배경 성분과 이어졌고(또는 알파
+/// 분리 전이라) 프루닝이 무력해졌다. 키 색 단일 매칭은 이 설치의 생성 배경
+/// (그라데이션·변주)에 원래 부적합하다. M3에서 채택된 chroma_border_flood
+/// 기계(근원=테두리, 배경 연결 성분 홍수)를 재사용하되 술어를 greenish
+/// (g가 r·b보다 우세)로 완화하고 국소 유사색 확장으로 그라데이션을 따라간다.
+/// 소재 **내부** 크로마 소재(녹색 망토)는 외곽선에 막혀 홍수가 도달하지 못한다
+/// (chroma_border_flood와 같은 성질). 한계: 테두리에 닿은 그린 계열 소재는
+/// 배경과 함께 제거될 수 있다(근원=테두리 방식의 본질적 한계).
+/// 순서 계약: 매트(알파 분리) → prune_detached_blobs → 조립 — 매트가 배경을
+/// 알파 0으로 분리해야 유령이 분리 성분이 되어 프루닝이 작동한다.
+pub fn remove_background_flood(png_bytes: &[u8]) -> Result<(Vec<u8>, MatteStats), String> {
+    let img = image::load_from_memory(png_bytes).map_err(|e| format!("decode failed: {e}"))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    let mut data = rgba.into_raw();
+    let mut stats = MatteStats::default();
+
+    // painted checkerboard → refuse BEFORE keying (remove_background와 같은 계약)
+    if let Some(square) = painted_checkerboard(&data, w, h) {
+        stats.checkerboard_square_px = Some(square);
+        return Err(format!(
+            "painted transparency checkerboard detected ({square}px squares) — the model painted \
+             the editor's transparency pattern instead of a chroma background; 크로마키 전 거부"
+        ));
+    }
+
+    // native alpha gate — 이미 투명 배경이면 홍수 없이 통과 (chroma 생략 계약 동일)
+    let (native, zero_pct, border_pct) = native_alpha_gate(&data, w, h);
+    stats.native_alpha = native;
+    stats.native_alpha_zero_pct = zero_pct;
+    stats.native_alpha_border_zero_pct = border_pct;
+    if native {
+        let (input_scrubbed, total_scrubbed) = scrub_transparent(&mut data, w * h);
+        stats.scrubbed_input = input_scrubbed;
+        stats.scrubbed_total = total_scrubbed;
+        let png = encode_png(&data, w, h)?;
+        return Ok((png, stats));
+    }
+
+    // 증거 기록 — 제거 대상 배경의 추정색(경계 모드색; 없으면 관례 초록).
+    let key = border_mode_colour(&data, w, h).unwrap_or([0, 255, 0]);
+    stats.key = Some(key);
+    stats.key_selection = Some("flood:border-greenish".to_string());
+
+    let mask = border_flood_greenish(&data, w, h);
+    let keyed = mask.iter().filter(|&&m| m).count();
+    stats.keyed_px = keyed;
+    // 배경 비율 안전장치(조용한 누락 금지) — 홍수가 불투명 픽셀의 5% 미만만
+    // 걷었으면 매트 실패 의심: 배경이 남아 프루닝이 무력해진다는 신호다. 흐름은
+    // 막지 않는다(기록 전용 — 경고는 stats.key_unsafe_warning으로 남는다).
+    let opaque = data.chunks_exact(4).filter(|p| p[3] != 0).count();
+    if opaque > 0 && keyed * 20 < opaque {
+        stats.key_unsafe_warning = true;
+    }
+    for (i, m) in mask.iter().enumerate() {
+        if *m {
+            data[i * 4 + 3] = 0;
+        }
+    }
+    let (input_scrubbed, total_scrubbed) = scrub_transparent(&mut data, w * h);
+    stats.scrubbed_input = input_scrubbed;
+    stats.scrubbed_total = total_scrubbed;
+    let png = encode_png(&data, w, h)?;
+    Ok((png, stats))
+}
+
+/// 명령 보고 변형 — remove_background_report와 같은 모양(IPC 브리지용).
+pub fn remove_background_flood_report(png_bytes: &[u8]) -> Result<MatteReport, String> {
+    use base64::Engine;
+    let (png, stats) = remove_background_flood(png_bytes)?;
+    let decoded = image::load_from_memory(&png).map_err(|e| format!("re-decode failed: {e}"))?;
+    let (w, h) = (decoded.width() as usize, decoded.height() as usize);
+    let rgba = decoded.to_rgba8().into_raw();
+    // 홍수 경로는 디필 패스가 없다 — 헤이즈 감사는 추정 키 기준 기록 전용.
+    let key = stats.key.unwrap_or([0, 255, 0]);
+    let (haze_correctable, haze_overkey) = haze_audit(&rgba, w, h, key, key);
+    Ok(MatteReport {
+        png_base64: base64::engine::general_purpose::STANDARD.encode(&png),
+        stats,
+        haze_px: haze_correctable,
+        haze_overkey_px: haze_overkey,
+    })
+}
+
+/// greenish 술어 — g가 r·b보다 우세하다. 세이지 그린 그라데이션(옅은 변주
+/// 포함)을 담고, 중립색·피부톤·은색 갑옷은 가린다: 2g ≥ r+b+20.
+fn greenish(c: &Rgb) -> bool {
+    let (r, g, b) = (c[0] as i64, c[1] as i64, c[2] as i64);
+    g >= r && g >= b && g * 2 >= r + b + 20
+}
+
+/// 가장자리 홍수 — 시드는 테두리의 greenish 픽셀, 확장은 greenish 이웃 또는
+/// 직전 픽셀과 비슷한 색(4연결, 단계 Δ²≤400 — 부드러운 배경 그라데이션 추종).
+/// chroma_border_flood의 골격(근원=테두리, 4연결 홍수)과 같다.
+fn border_flood_greenish(data: &[u8], w: usize, h: usize) -> Vec<bool> {
+    const STEP_TOL2: i64 = 400;
+    let rgb = |i: usize| -> Rgb { data[i * 4..i * 4 + 3].try_into().unwrap() };
+    let mut mask = vec![false; w * h];
+    let mut queue = std::collections::VecDeque::new();
+    for x in 0..w {
+        for i in [x, (h - 1) * w + x] {
+            if data[i * 4 + 3] != 0 && greenish(&rgb(i)) {
+                mask[i] = true;
+                queue.push_back(i);
+            }
+        }
+    }
+    for y in 0..h {
+        for i in [y * w, y * w + w - 1] {
+            if data[i * 4 + 3] != 0 && greenish(&rgb(i)) {
+                mask[i] = true;
+                queue.push_back(i);
+            }
+        }
+    }
+    while let Some(i) = queue.pop_front() {
+        let cur = rgb(i);
+        let x = i % w;
+        let y = i / w;
+        let mut consider = |j: usize, mask: &mut Vec<bool>, queue: &mut std::collections::VecDeque<usize>| {
+            if mask[j] || data[j * 4 + 3] == 0 {
+                return;
+            }
+            let c = rgb(j);
+            if greenish(&c) || dist2(&c, cur) <= STEP_TOL2 {
+                mask[j] = true;
+                queue.push_back(j);
+            }
+        };
+        if x > 0 {
+            consider(i - 1, &mut mask, &mut queue);
+        }
+        if x + 1 < w {
+            consider(i + 1, &mut mask, &mut queue);
+        }
+        if y > 0 {
+            consider(i - w, &mut mask, &mut queue);
+        }
+        if y + 1 < h {
+            consider(i + w, &mut mask, &mut queue);
+        }
+    }
+    mask
+}
+
 // --- tests -----------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1786,5 +1936,103 @@ mod tests {
             })
             .count();
         assert!(opaque_colored > 0, "subject material must survive");
+    }
+
+    /// [2차 라이브 실측 정정 2026-12-12] 세이지 그린 그라데이션 배경 + 주 피사체
+    /// + 작은 분리 유령 2기 — 엄격 초록 키는 못 거르는 배경을 홍수 매트가 걷어내고
+    /// (매트→알파 분리), prune_detached_blobs가 유령 2기를 잘라낸다(매트→prune
+    /// 사슬 단언 — 순서 계약: 알파 분리가 먼저 와야 유령이 분리 성분이 된다).
+    #[test]
+    fn flood_matte_removes_sage_gradient_and_prune_removes_ghosts() {
+        use base64::Engine;
+        let (w, h) = (256usize, 256usize);
+        let mut img = image::RgbaImage::new(w as u32, h as u32);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            // 세이지 그라데이션 — 대각선 리프트(라이브 실측: 옅은 세이지, 엄격 키
+            // 술어 G≥64·min(R,B)<64를 만족하지 않는다: min(R,B)=150+ ≥ 64).
+            let lift = ((x + y) % 48) as u8;
+            let in_subject = (64..192).contains(&x) && (64..192).contains(&y);
+            *p = if in_subject {
+                image::Rgba([x as u8, 60, y as u8, 255]) // 은색 갑옷 대용 — 비그린
+            } else {
+                image::Rgba([140 + lift, 170 + lift, 140 + lift, 255])
+            };
+        }
+        // 유령 2기 — 구석 작은 기사(투구+아머, 비그린) — 라이브 결함과 같은 형태.
+        for (x0, y0) in [(8usize, 8usize), (230usize, 230usize)] {
+            for y in y0..y0 + 12 {
+                for x in x0..x0 + 12 {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([200, 30, 30, 255]));
+                }
+            }
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+
+        let report = remove_background_flood_report(&buf.into_inner()).unwrap();
+        assert!(
+            !report.stats.key_unsafe_warning,
+            "홍수가 세이지 배경을 걷었으므로 경고가 없다: stats={:?}",
+            report.stats
+        );
+        assert!(
+            report.stats.keyed_px * 2 > w * h,
+            "배경 절반이 이상 제거됐다: keyed={}",
+            report.stats.keyed_px
+        );
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&report.png_base64)
+            .unwrap();
+        let rgba = image::load_from_memory(&png_bytes)
+            .unwrap()
+            .to_rgba8()
+            .into_raw();
+        let at = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3];
+        assert_eq!(at(5, 128), 0, "배경(좌 변)은 알파 0");
+        assert_eq!(at(128, 128), 255, "주 피사체는 보존");
+        assert_eq!(at(14, 14), 255, "유령은 매트 단계에서 아직 살아 있다(비그린 — 분리 성분)");
+        assert_eq!(at(236, 236), 255, "유령 2기도 살아 있다");
+
+        // prune — 유령 2기가 분리 성분으로 잘려나간다(사슬 2단계).
+        let mut out_rgba = rgba.clone();
+        let removed = crate::pixel::prune_detached_blobs(&mut out_rgba, w, h, 1024);
+        assert_eq!(removed, 2, "유령 정확히 2기가 잘린다: {removed}");
+        assert_eq!(out_rgba[(14 * w + 14) * 4 + 3], 0, "유령 1기 제거");
+        assert_eq!(out_rgba[(236 * w + 236) * 4 + 3], 0, "유령 2기 제거");
+        assert_eq!(out_rgba[(128 * w + 128) * 4 + 3], 255, "주 피사체 보존");
+    }
+
+    /// 배경 비율 안전장치(조용한 누락 금지) — 그린 배경이 전혀 없는 이미지는
+    /// 홍수가 거의 못 걷어 key_unsafe_warning이 켜진다(기록 전용 — 흐름은 막지
+    /// 않는다: 매트 실패를 조용히 지나치지 않게 하는 신호).
+    #[test]
+    fn flood_matte_warns_when_no_green_background() {
+        use base64::Engine;
+        let (w, h) = (64usize, 64usize);
+        let mut img = image::RgbaImage::new(w as u32, h as u32);
+        for (_, _, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgba([200, 200, 210, 255]); // 은색 전체 — 배경 없음
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let report = remove_background_flood_report(&buf.into_inner()).unwrap();
+        assert!(
+            report.stats.key_unsafe_warning,
+            "제거 비율 5% 미만 → 경고 기록: stats={:?}",
+            report.stats
+        );
+        // 주 피사체는 무사히 보존된다(과다키 없음).
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&report.png_base64)
+            .unwrap();
+        let rgba = image::load_from_memory(&png_bytes)
+            .unwrap()
+            .to_rgba8()
+            .into_raw();
+        assert_eq!(rgba[(32 * w + 32) * 4 + 3], 255);
     }
 }

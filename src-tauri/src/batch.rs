@@ -114,47 +114,62 @@ pub(crate) fn process_icon(
     cell_size: usize,
     detail_bias: bool,
 ) -> Result<(usize, usize, Vec<u8>), String> {
-    matte_snap_check(name, png_base64, cell_size, detail_bias, true)
+    matte_snap_check(name, png_base64, cell_size, detail_bias, false)
 }
 
-/// HD 방향 컷 후처리 — 크로마 매트 + 스냅(**격자 스냅·양자화 3종 생략**) + 셀
-/// 정합 단언. [라이브 실측 정정 2026-12-12, 결함 3] 격자 스냅(피치 오판정)이
-/// HD 원본을 소수 색 블록으로 뭉개고 팔레트 양자화·알파 이진화·윤곽 강제는
-/// 띠짐을 새겼다 — 원본 최고 품질 보존이 마일스톤 '원본 크게'의 존재 이유라
-/// HD 단계에서는 생략한다. 격자 스냅·양자화 3종은 내보내기 축소 단계(카드
-/// '내보내기 축소 규격')가 축소 뒤 적용한다. 매트·정합 단언 계약은
-/// process_icon과 같다.
+/// HD 방향 컷 후처리 — **가장자리 홍수 매트** + 스냅(격자 스냅·양자화 3종 생략)
+/// + 셀 정합 단언. [라이브 실측 정정 2026-12-12] 결함 3(격자 스냅 피치 오판정·
+/// 32색 양자화 띠짐)으로 격자 스냅·양자화를 생략하고, 2차 실측 결함(모델이 그린
+/// 세이지 그라데이션 배경을 엄격 초록 키가 못 걸러 유령 프루닝이 무력화)으로
+/// 매트를 홍수 방식(matte::remove_background_flood — 근원=테두리)으로 바꾼다.
+/// 원본 최고 품질 보존이 마일스톤 '원본 크게'의 존재 이유다. 격자 스냅·양자화
+/// 3종은 내보내기 축소 단계(카드 '내보내기 축소 규격')가 축소 뒤 적용한다.
 pub(crate) fn process_cut_hd(
     name: &str,
     png_base64: &str,
     cell_size: usize,
     detail_bias: bool,
 ) -> Result<(usize, usize, Vec<u8>), String> {
-    matte_snap_check(name, png_base64, cell_size, detail_bias, false)
+    matte_snap_check(name, png_base64, cell_size, detail_bias, true)
 }
 
-/// 공통 절차 — 매트 → 스냅(quantize=false면 양자화 3종 생략) → 정합 단언.
+/// 공통 절차 — 매트 → 스냅 → 정합 단언. `hd=false`는 픽셀 트랙(엄격 크로마키 +
+/// 아이콘별 팔레트·아웃라인), `hd=true`는 HD 트랙(홍수 매트 + 무양자화 원본 보존).
 fn matte_snap_check(
     name: &str,
     png_base64: &str,
     cell_size: usize,
     detail_bias: bool,
-    quantize: bool,
+    hd: bool,
 ) -> Result<(usize, usize, Vec<u8>), String> {
-    let hd = base64::engine::general_purpose::STANDARD
+    let hd_png = base64::engine::general_purpose::STANDARD
         .decode(png_base64.as_bytes())
         .map_err(|e| format!("생성 PNG base64 디코딩 실패: {e}"))?;
-    // ① 배경 제거 (크로마키 3패스 — green 스크린 전제, T1 템플릿 배경 접미사)
-    let matte = crate::matte::remove_background_report(&hd)?;
+    // ① 배경 제거 — 픽셀 트랙은 크로마키 3패스(green 스크린 전제), HD 트랙은
+    //    가장자리 홍수(2차 라이브 실측 정정 — 세이지 그린 그라데이션 대응).
+    let matte = if hd {
+        crate::matte::remove_background_flood_report(&hd_png)?
+    } else {
+        crate::matte::remove_background_report(&hd_png)?
+    };
+    // 배경 비율 안전장치(조용한 누락 금지) — 홍수가 배경을 거의 못 걷었으면
+    // 기록을 남긴다: 배경이 남으면 유령이 배경과 이어져 프루닝이 무력해진다.
+    // 흐름은 막지 않는다(경고 기록 전용 — stats.key_unsafe_warning이 물증).
+    if hd && matte.stats.key_unsafe_warning {
+        eprintln!(
+            "[hd-matte] '{name}' 배경 제거 비율이 비정상적으로 낮다 (keyed {}px) — 매트 실패 의심, 유령 프루닝이 무력할 수 있다",
+            matte.stats.keyed_px
+        );
+    }
     let alpha = base64::engine::general_purpose::STANDARD
         .decode(matte.png_base64.as_bytes())
         .map_err(|e| format!("매트 PNG 디코딩 실패: {e}"))?;
     // ② 픽셀 스냅 — 픽셀 트랙(16|32)은 아이콘별 독립 팔레트+1px 아웃라인,
-    //    HD 트랙(1024)은 양자화 없이 원본 해상도 보존.
-    let snap = if quantize {
-        crate::pixel::pixel_snap_report(&alpha, 48, detail_bias, Some(cell_size as u32), true)?
-    } else {
+    //    HD 트랙(1024)은 격자 스냅·양자화 없이 원본 해상도 보존.
+    let snap = if hd {
         crate::pixel::pixel_snap_hd_report(&alpha, 48, detail_bias, Some(cell_size as u32))?
+    } else {
+        crate::pixel::pixel_snap_report(&alpha, 48, detail_bias, Some(cell_size as u32), true)?
     };
     let snapped = base64::engine::general_purpose::STANDARD
         .decode(snap.png_base64.as_bytes())
