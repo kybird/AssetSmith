@@ -194,12 +194,15 @@ export function clipLabel(id: ClipId): string {
 /// 규격 프리셋 "셀 크기(32)"(docs/plans/2026-12-12_character-studio-design.md:112).
 export const WALK_SHEET: SheetSpec = { rows: 4, cols: 4, cell: 32 };
 
-/// 방향 시트 — 4행(방향별 상태) × 1열, 셀 32px. 설계 문서에는 '방향 1행×4열'로
+/// 방향 시트 — 4행(방향별 상태) × 1열, 셀 1024px. 설계 문서에는 '방향 1행×4열'로
 /// 적혀 있으나 백엔드 실제 배치는 세로 4행×1열이다 — 백엔드가 정답.
-/// 출처: src-tauri/src/t4.rs:605-606 "4방향 × 1셀, 행 우선 배치 → 세로 4행
-/// (32px 셀 → 32×128)" + assert_eq!((sw, sh), (32, 128))(t4_sheet_is_four_state_grid,
-/// 32px 셀은 t4.rs:589 run_t4 인자); 셀 프리셋 16|32(t4.rs:211-213) 중 32.
-export const DIRECTIONS_SHEET: SheetSpec = { rows: 4, cols: 1, cell: 32 };
+/// 출처: src-tauri/src/t4.rs `t4_hd_sheet_is_1024x4096` — assert_eq!((img.width(),
+/// img.height()), (1024, 4096))(4방향 × 1셀, 행 우선 배치 → 세로 4행). 셀 1024는
+/// 기본 한 장과 같은 생성 해상도다 — 카드 '방향 4장 고해상도'(2026-12-12): 캐릭터가
+/// 32px 실제 픽셀로 굳는 구조를 끝내고 1024² 정사각 방향별 생성을 승인 단위로
+/// 삼는다. 1024는 32·64·128·256을 정수 나누어떨어지므로 축소 계약(다음 카드
+/// '내보내기 축소 규격')에도 정합.
+export const DIRECTIONS_SHEET: SheetSpec = { rows: 4, cols: 1, cell: 1024 };
 
 /// 기본(base) 한 장 — 시트가 아니므로 규격 없음.
 export const BASE_SHEET: SheetSpec | null = null;

@@ -1,22 +1,28 @@
 //! T4 4방향 정지 — 마스터 스틸에서 4컷(front/left/right/back) 정지 시트.
 //!
-//! 계약 (카드 Notes + 발령 2026-12-11):
+//! 계약 (카드 Notes + 발령 2026-12-11, 카드 '방향 4장 고해상도' 2026-12-12 개정):
 //! - **2단계 앵커 아키텍처**: 스테이지1 방향 앵커(front)는 **base(마스터 스틸)
 //!   참조**, 스테이지2 액션(left/right/back)은 **앵커 참조** — base 재부착 금지
 //!   (sprite-gen prepare.py build_generation_plan 이식). 드라이버가 CutReference로
 //!   각 단계가 무엇을 참조했는지 강제하고 기록한다 — 거짓 없이.
 //! - 신원 고정은 **레퍼런스 이미지 우선** — 시드 보다 안정(sprite-gen 실측).
-//!   시드+latent 조합(하나로 제한 금지): 템플릿이 시드를 받고 512² latent는
-//!   EmptyFlux2LatentImage로 고정된다.
+//!   시드+latent 조합(하나로 제한 금지): 시드는 지정·무작위, latent는 템플릿이
+//!   1024² 정사각으로 고정한다(참조를 ImageScale 1024²로 정사각화 → VAEEncode).
 //! - 방향 디텍터는 **경고성 게이트(기록 전용 기본)** — 틀릴 수 있으므로 판정을
 //!   기록만 하고 실패로 만들지 않는다.
 //! - **shared 팔레트 첫 등장** — 4컷은 같은 캐릭터다: 팔레트를 프레임셋 전체
 //!   공유 (T2 아이콘의 독립 팔레트와 반대 전환). pixel.rs의
 //!   build_shared_palette/apply_palette/binarize_alpha/enforce_outline_adjacent
 //!   (전부 pub)를 컷 후 패스로 조합한다.
-//! - 엔진 제약(research §2.4): klein **base 4B만** — distilled는 4walk LoRA의
-//!   픽셀 품질·일관성을 파괴한다(LoRA README 명시). 512² 생성 → 프리셋 스냅
-//!   (32px 트랙) → shared 팔레트 → 4방향 시트.
+//! - 엔진(2026-12-12 개정): 방향 본대는 hassaku XL Illustrious(SDXL 계열)
+//!   **1024² 정사각 방향별 생성** — 캐릭터가 32px 실제 픽셀로 굳는 klein 512²
+//!   트랙을 기본 한 장급 해상도로 교체(카드 지시). 승인 단위는 여전히 '시트 한
+//!   장'(4행 조립, 1024×4096). 축소 규격·PPU는 다음 카드('내보내기 축소 규격') 몫.
+//!   klein base+4walk 512² 경로는 t5 걷기 폴백과 T4Direction 템플릿에 존치 —
+//!   M5 한계 기록의 비교 대상으로 남는다(제거 금지).
+//!   실증 참고: docs/reference/research/2026-12-12-rigpose-trial.md §9 — 같은
+//!   hassaku 체크포인트가 832×1216에서 6/6 일관성(hassaku+DiffControlNetLoader),
+//!   §3.1·§3.3 프롬프트·음수 구성 재사용.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -51,13 +57,16 @@ impl Direction {
     pub fn from_str(s: &str) -> Option<Self> {
         DIRECTIONS_ALL.iter().copied().find(|d| d.as_str() == s)
     }
-    /// 방향 프롬프트 접미사 — 4walk LoRA 학습 어휘(down/left/right/up 정지 자세).
+    /// 방향 프롬프트 접미사 — Illustrious(booru 태그) 어휘. 구 4walk 어휘의
+    /// "facing up"(뒷면을 상향 시점으로 지시)은 탑다운 학습 어휘라 hassaku에서는
+    /// '고개 들기'로 오독된다 — 뒷면은 from behind 계열로 교체(2026-12-12 개정).
+    /// 걷기의 4walk 어휘는 t5.rs walking_suffix에만 남는다(폴백 존치).
     pub fn prompt_suffix(self) -> &'static str {
         match self {
             Direction::Front => "standing still, facing the viewer, front view",
-            Direction::Left => "standing still, facing left, side view",
-            Direction::Right => "standing still, facing right, side view",
-            Direction::Back => "standing still, facing up, back view away from the viewer",
+            Direction::Left => "standing still, facing left, side view, from side",
+            Direction::Right => "standing still, facing right, side view, from side",
+            Direction::Back => "standing still, facing away from the viewer, back view, from behind",
         }
     }
 }
@@ -187,7 +196,7 @@ fn gate_verdict(claimed: Direction, detected: &str) -> &'static str {
 }
 
 /// 2단계 앵커 드라이버. `generate_cut`은 주입한다(ComfyUI 없이 테스트; 실경로는
-/// t4_direction 템플릿 + upload_reference/bytes — klein base + 4walk LoRA).
+/// t4_direction_sdxl 템플릿 + upload_reference/bytes — hassaku SDXL 1024²).
 /// `on_progress(stage, direction, phase)`.
 pub async fn run_t4<P, G, Fut>(
     master_reference: &str,
@@ -208,9 +217,12 @@ where
     if directions.is_empty() {
         return Err("빈 방향 목록 — 최소 front가 필요하다 (loud reject)".into());
     }
-    if cell_size != 16 && cell_size != 32 {
+    // 16|32 = 픽셀 트랙(아이콘·폴백), 1024 = HD 방향 셀(기본 한 장 해상도 —
+    // 카드 '방향 4장 고해상도' 2026-12-12). 정사각 계약: 832×1216류 비정사각은
+    // playback.ts frameRect·SheetSpec 가정을 깬다 — 1024²로 생성한다.
+    if cell_size != 16 && cell_size != 32 && cell_size != 1024 {
         return Err(format!(
-            "cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다 (클램프 금지)"
+            "cell_size {cell_size}는 프리셋 밖이다 — 16|32|1024 중 하나다 (클램프 금지)"
         ));
     }
     // 스테이지1 — 방향 앵커(front): **base(마스터 스틸) 참조**.
@@ -642,6 +654,65 @@ mod tests {
         );
     }
 
+    /// HD 방향 시트 — 셀 1024(기본 한 장 해상도)로 4행 조립 → 1024×4096.
+    /// 정사각 계약: 셀을 비정사각(832×1216)으로 하면 playback.ts frameRect의
+    /// 정사각 가정이 깨진다 — 1024² 고정이 계약이다(카드 '방향 4장 고해상도').
+    /// 조립은 fit_cell이 소스(bbox 크롭된 컷)를 1024² 칸에 정수배·패딩으로 안착.
+    #[tokio::test]
+    async fn t4_hd_sheet_is_1024x4096() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            1024,
+            "t4-hd",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| async move { Ok(ok_cut(cut_png([90, 90, 220], 0), 5)) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.success_count, 4);
+        assert_eq!(report.cell_size, 1024);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        // 4방향 × 1셀, 1024² 셀 → 1024×4096 (양축 2^n — unity_meta G7 계약).
+        assert_eq!(
+            (img.width(), img.height()),
+            (1024, 4096),
+            "HD 방향 시트 4행: {}x{}",
+            img.width(),
+            img.height()
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_str(report.manifest_json.as_ref().unwrap()).unwrap();
+        let layout = &manifest["frame_layout"];
+        for d in ["front", "left", "right", "back"] {
+            assert!(layout.get(d).is_some(), "manifest frame_layout에 방향 키 {d}가 없다");
+        }
+        // 칸별 가시 픽셀 — 1024² 칸 4개가 실제로 구워졌는지(빈 칸 금지).
+        let sheet = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        for (row, d) in [(0usize, "front"), (1, "left"), (2, "right"), (3, "back")] {
+            let mut visible = 0usize;
+            for y in 0..1024usize {
+                for x in 0..1024usize {
+                    if sheet.get_pixel(x as u32, (row * 1024 + y) as u32)[3] >= 128 {
+                        visible += 1;
+                    }
+                }
+            }
+            assert!(visible > 0, "방향 {d}의 HD 칸이 비어 있다 (visible={visible})");
+        }
+        assert_eq!(
+            report.deliverable.as_ref().unwrap().layout.cells.len(),
+            4,
+            "유니크 칸 4개 — HD 시트도 상태별 독립 칸"
+        );
+    }
+
     /// 방향 게이트 — **기록 전용**: 판독이 어긋나도 흐름은 실패하지 않고
     /// 판정이 report.gates에 남는다.
     #[tokio::test]
@@ -772,10 +843,13 @@ mod tests {
         assert!(result.unwrap_err().contains("프리셋 밖"));
     }
 
-    /// 실생성 경로 (ignored — ComfyUI 8188 + klein base + 4walk LoRA 필요).
+    /// 실생성 경로 (ignored — ComfyUI 8188 + hassaku XL Illustrious 필요).
     /// 실행: cargo test live_t4_four_directions -- --ignored --nocapture
+    /// 방향 본대 모델(hassaku 1024², 카드 '방향 4장 고해상도') — 라이브 실측은
+    /// 오케스트레이터가 앱에서 한다(발령 지시). denoise 0.85·ImageScale 정사각화
+    /// 품질 판정도 이 실행의 관측 항목이다.
     #[tokio::test]
-    #[ignore = "requires ComfyUI on 8188 with klein base 4B + 4walk LoRA"]
+    #[ignore = "requires ComfyUI on 8188 with hassakuXLIllustrious_v30"]
     async fn live_t4_four_directions() {
         // 마스터 스틸 픽스처 — green 배경 캐릭터 실루엣(실사용은 큐레이션 승인
         // 스틸 경로: curation curated/ 또는 T3 승인본).
@@ -791,7 +865,7 @@ mod tests {
             &master_name,
             "a red potion bottle knight",
             &DIRECTIONS_ALL,
-            32,
+            1024,
             "t4-live",
             "keyboard",
             true,
@@ -820,16 +894,15 @@ mod tests {
                     };
                     let mut params = serde_json::Map::new();
                     params.insert("prompt".into(), serde_json::json!(item.prompt));
-                    params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
-                    params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
-                    params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
-                    params.insert("lora_strength".into(), serde_json::json!(1.0));
-                    params.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
-                    params.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                    params.insert("negative".into(), serde_json::json!(crate::DEFAULT_DIRECTION_NEGATIVE));
+                    params.insert(
+                        "ckpt_name".into(),
+                        serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT_ILLUSTRIOUS),
+                    );
                     params.insert("reference_image".into(), serde_json::json!(reference_name));
                     params.insert("seed".into(), serde_json::json!(crate::comfy::random_seed()));
                     let generated = manager
-                        .generate(crate::template::TemplateKind::T4Direction, params, app, None)
+                        .generate(crate::template::TemplateKind::T4DirectionSdxl, params, app, None)
                         .await
                         .map_err(|e| ItemFail::Generate {
                             attempts: e.attempts,

@@ -182,7 +182,7 @@ type StudioApi = {
   stageText: string | null;
   verdict: Verdict | null;
   lastResult: Candidate | null;
-  generate: (args: { negative: string; seedText: string; cellSize: number }) => void;
+  generate: (args: { negative: string; seedText: string }) => void;
   approve: () => void;
   discard: () => void;
   // 내보내기 — 출력 폴더(비우면 앱 데이터 작업 폴더)·동작 속도(동작 칸 기록값)
@@ -333,7 +333,13 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
     let live = true;
     setLoadState("loading");
-    invoke<{ data_url: string }>("image_preview", { path: approvedPath, maxEdge: 2048 })
+    // 승인본은 뷰포트 재생·Unity 내보내기의 **자르기 소스**라 시트 전체가
+    // 1:1로 로드돼야 한다 — 축소되면 frameRect 좌표가 어긋난다. maxEdge 하한은
+    // 시트 긴 변(방향 1024×4096 → 4096; preview.rs 상한과 같은 수)으로 민다.
+    invoke<{ data_url: string }>("image_preview", {
+      path: approvedPath,
+      maxEdge: Math.max(2048, (clip?.sheet?.cols ?? 1) * (clip?.sheet?.cell ?? 1), (clip?.sheet?.rows ?? 1) * (clip?.sheet?.cell ?? 1)),
+    })
       .then((w) => {
         if (!live) return;
         setApprovedImage(w.data_url);
@@ -415,7 +421,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
   }
 
-  async function generate(args: { negative: string; seedText: string; cellSize: number }) {
+  async function generate(args: { negative: string; seedText: string }) {
     if (!character) {
       log("만들기", "먼저 트리에서 캐릭터를 고르거나 추가한다");
       return;
@@ -459,12 +465,15 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
           detail: `파일 ${r.filename} · seed ${r.seed}`,
         });
       } else if (clipId === "directions") {
+        // 셀 1024 고정 — 기본 한 장과 같은 해상도로 각 방향을 생성한다(카드
+        // '방향 4장 고해상도'). 셀 프리셋 선택지(16·32)는 klein 512² 시대의
+        // 유물이라 제거 — 축소 규격은 다음 카드('내보내기 축소 규격') 몫이다.
         const r = await invoke<T4ReportWire>("t4_generate_sheet", {
           masterStillPath: referencePath.trim(),
           characterPrompt: character.prompt.trim(),
           negative: null,
           seed: null,
-          cellSize: args.cellSize,
+          cellSize: DIRECTIONS_SHEET.cell,
           assetId: null,
           directions: null,
           detailBias: null,

@@ -22,6 +22,13 @@ pub const T3_JSON: &str = include_str!("../templates/t3_master_still.json");
 pub const T3_REF_JSON: &str = include_str!("../templates/t3_master_still_ref.json");
 pub const T4_JSON: &str = include_str!("../templates/t4_direction.json");
 pub const T4_1024_JSON: &str = include_str!("../templates/t4_direction_1024.json");
+/// T4 SDXL 변형 — hassaku(Illustrious, SDXL 계열) 체크포인트로 1024² 정사각을
+/// 방향별로 굽는다(카드 '방향 4장 고해상도', 2026-12-12). img2img 참조는
+/// t3_master_still_ref 체인(LoadImage→ImageScale 1024²→VAEEncode→KSampler)과
+/// 같고, 샘플러 값은 rigpose 실증 문서 §2(28 steps·cfg 6.0·dpmpp_2m/karras)를
+/// 따른다. denoise 0.85 고정 — 참조가 시드로 살아남으려면 1.0이면 안 된다
+/// (denoise 1.0 img2img는 참조 내용을 완전히 삼킨다 — latent 크기만 남는다).
+pub const T4_SDXL_JSON: &str = include_str!("../templates/t4_direction_sdxl.json");
 pub const T6_JSON: &str = include_str!("../templates/t6_tile.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +43,15 @@ pub enum TemplateKind {
     /// T4 — 방향 정지 1컷 (klein base 4B + 4walk LoRA, 512², 레퍼런스 edit).
     /// 4컷은 t4.rs 2단계 앵커 드라이버가 이 템플릿을 방향별로 4번 구동한다 —
     /// 스테이지1은 마스터 스틸 참조, 스테이지2는 앵커 참조(base 재부착 금지).
+    /// [폴백 존치] t5 걷기 경로가 이 klein 템플릿을 그대로 쓴다(lib.rs
+    /// t5_generate_walksheet) — 방향 정지 본대는 T4DirectionSdxl로 교체됐다
+    /// (카드 '방향 4장 고해상도', 2026-12-12).
     T4Direction,
+    /// T4 SDXL — 방향 정지 1컷 (hassaku Illustrious, 1024² 정사각, img2img 참조).
+    /// 방향 정지 본대 템플릿 — t4_generate_sheet가 구동한다. 2단계 앵커 구조는
+    /// 드라이버(t4.rs CutReference)가 소유하고 이 템플릿은 참조를 img2img로
+    /// 받는다. UI 갤러리에는 노출하지 않는다(T4Direction1024와 같은 규칙).
+    T4DirectionSdxl,
     /// T6 — 시밀러 타일 단건 (SDXL+pixel-art-xl, 접미사 없음 — 타일 프롬프트는
     /// 파라미터가 온전히 소유한다: centered 접미사는 타일에 독이다).
     T6Tile,
@@ -46,13 +61,14 @@ pub enum TemplateKind {
 }
 
 impl TemplateKind {
-    pub const ALL: [TemplateKind; 6] = [
+    pub const ALL: [TemplateKind; 7] = [
         TemplateKind::T1Icon,
         TemplateKind::T3MasterStill,
         TemplateKind::T3MasterStillRef,
         TemplateKind::T4Direction,
         TemplateKind::T6Tile,
         TemplateKind::T4Direction1024,
+        TemplateKind::T4DirectionSdxl,
     ];
 
     /// UI 갤러리에 노출할 템플릿만 — 변주는 레퍼런스 입력 유무로 자동 선택된다.
@@ -73,6 +89,7 @@ impl TemplateKind {
             TemplateKind::T4Direction => "t4_direction",
             TemplateKind::T6Tile => "t6_tile",
             TemplateKind::T4Direction1024 => "t4_direction_1024",
+            TemplateKind::T4DirectionSdxl => "t4_direction_sdxl",
         }
     }
 
@@ -84,6 +101,7 @@ impl TemplateKind {
             TemplateKind::T4Direction => "T4 · 방향 정지 1컷 (klein base)",
             TemplateKind::T6Tile => "T6 · 시밀러 타일 (SDXL)",
             TemplateKind::T4Direction1024 => "T4 · 방향 정지 1컷 (klein base, 1024²)",
+            TemplateKind::T4DirectionSdxl => "T4 · 방향 정지 1컷 (기본 모델, 1024²)",
         }
     }
 
@@ -95,6 +113,7 @@ impl TemplateKind {
             TemplateKind::T4Direction => T4_JSON,
             TemplateKind::T6Tile => T6_JSON,
             TemplateKind::T4Direction1024 => T4_1024_JSON,
+            TemplateKind::T4DirectionSdxl => T4_SDXL_JSON,
         }
     }
 
@@ -467,6 +486,42 @@ mod tests {
             "T3 ref swaps LoRA+dims for reference+denoise (img2img size = reference size)"
         );
         assert!(t1.iter().any(|p| !t3.contains(p)), "surfaces diverged as designed");
+        let t4_sdxl = required_params(T4_SDXL_JSON).unwrap();
+        assert_eq!(
+            t4_sdxl,
+            vec!["ckpt_name", "negative", "prompt", "reference_image", "seed"],
+            "T4 SDXL exposes the img2img reference surface (no LoRA — checkpoint carries style)"
+        );
+    }
+
+    /// T4 SDXL 방향 템플릿 — img2img 체인이 1024² 정사각 latent로 렌더된다.
+    /// 참조(ImageScale로 강제 정사각) → VAEEncode → KSampler denoise 0.85.
+    #[test]
+    fn t4_sdxl_renders_square_img2img_chain() {
+        let mut m = Map::new();
+        m.insert("prompt".into(), json!("a knight, standing still, front view"));
+        m.insert("negative".into(), json!("blurry, low quality"));
+        m.insert("seed".into(), json!(7u64));
+        m.insert("ckpt_name".into(), json!("hassakuXLIllustrious_v30.safetensors"));
+        m.insert("reference_image".into(), json!("assetsmith-ref-master.png"));
+        let wf = TemplateKind::T4DirectionSdxl.render(&m).expect("t4 sdxl must render");
+        assert_eq!(wf["4"]["class_type"], json!("CheckpointLoaderSimple"));
+        assert_eq!(wf["11"]["inputs"]["image"], json!("assetsmith-ref-master.png"));
+        assert_eq!(wf["80"]["class_type"], json!("ImageScale"));
+        assert_eq!(wf["80"]["inputs"]["width"], json!(1024u32), "참조는 1024²로 강제 — 시트 정사각 계약");
+        assert_eq!(wf["80"]["inputs"]["height"], json!(1024u32));
+        assert_eq!(wf["78"]["inputs"]["pixels"], json!(["80", 0]), "KSampler eats the scaled reference latent");
+        assert_eq!(wf["3"]["inputs"]["latent_image"], json!(["78", 0]));
+        assert_eq!(wf["3"]["inputs"]["denoise"], json!(0.85), "참조가 살아남는 denoise — 1.0은 참조를 삼킨다");
+        assert_eq!(wf["3"]["inputs"]["sampler_name"], json!("dpmpp_2m"));
+        assert_eq!(wf["3"]["inputs"]["scheduler"], json!("karras"));
+        assert_eq!(wf["3"]["inputs"]["cfg"], json!(6.0), "rigpose 실증 문서 §2 샘플러 값");
+        assert!(
+            wf["6"]["inputs"]["text"].as_str().unwrap().contains("pure green background"),
+            "매트 계약 — 초록 스크린 접미사가 템플릿에 남는다"
+        );
+        assert_eq!(wf["9"]["inputs"]["filename_prefix"], json!("assetsmith/t4-direction"));
+        assert!(!wf.to_string().contains("{{"), "no placeholder may remain");
     }
 
     #[test]
@@ -560,6 +615,12 @@ mod tests {
                     p.insert("lora_strength".into(), json!(1.0));
                     p.insert("clip_name".into(), json!("qwen_3_4b.safetensors"));
                     p.insert("vae_name".into(), json!("flux2-vae.safetensors"));
+                    p
+                }
+                TemplateKind::T4DirectionSdxl => {
+                    let mut p = t3_ref_params(&prompt);
+                    p.insert("reference_image".into(), json!(ref_name));
+                    p.insert("ckpt_name".into(), json!("hassakuXLIllustrious_v30.safetensors"));
                     p
                 }
             };

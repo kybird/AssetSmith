@@ -28,6 +28,14 @@ use template::TemplateKind;
 
 const DEFAULT_NEGATIVE: &str = "blurry, low quality";
 
+/// T4 방향 정지 기본 음수 — hassaku(Illustrious)용. rigpose 실증 문서
+/// (docs/reference/research/2026-12-12-rigpose-trial.md) §3.2 음수 v1 + §3.3 v2
+/// 구성을 방향 시트용으로 재구성했다: 최다 결함이었던 '양손 합장' 계열과
+/// A-포즈 전용 문구(T-pose·무기 금지 — 캐릭터 프롬프트가 소품을 원할 수 있어
+/// 충돌 회피), 성별 편향어(multiple boys/2boys → duo)는 뺐다. 형식 보호
+/// (frame·border·multiple characters·busy background)는 템플릿 접미사가 소유.
+const DEFAULT_DIRECTION_NEGATIVE: &str = "worst quality, low quality, jpeg artifacts, signature, cropped, out of frame, multiple views, extra limbs, extra arms, duo, chibi, close-up, portrait, upper body only, sitting, kneeling, leaning, hunched, crouching";
+
 #[tauri::command]
 fn templates_list() -> Result<Vec<template::TemplateInfo>, String> {
     template::templates_list()
@@ -1262,8 +1270,13 @@ async fn t4_generate_sheet(
         return Err(format!("마스터 스틸을 못 읽는다: {master_path}"));
     }
     let cell_size = cell_size.unwrap_or(32);
-    if cell_size != 16 && cell_size != 32 {
-        return Err(format!("cell_size {cell_size}는 프리셋 밖이다 — 16|32 중 하나다"));
+    // 1024 = HD 방향 셀 — 기본 한 장과 같은 해상도로 각 방향을 생성하고 승인
+    // 단위로 삼는다(카드 '방향 4장 고해상도', 2026-12-12). 1024는 32·64·128·256
+    // 을 정수 나누어떨어지므로 다음 카드 '내보내기 축소 규격'과도 정합이다.
+    if cell_size != 16 && cell_size != 32 && cell_size != 1024 {
+        return Err(format!(
+            "cell_size {cell_size}는 프리셋 밖이다 — 16|32|1024 중 하나다"
+        ));
     }
     let dirs: Vec<t4::Direction> = match directions {
         None => t4::DIRECTIONS_ALL.to_vec(),
@@ -1284,7 +1297,7 @@ async fn t4_generate_sheet(
         }
     };
     let manager = state.inner();
-    let negative = negative.unwrap_or_else(|| DEFAULT_NEGATIVE.to_string());
+    let negative = negative.unwrap_or_else(|| DEFAULT_DIRECTION_NEGATIVE.to_string());
     let detail_bias = detail_bias.unwrap_or(true);
     let asset = asset_id.unwrap_or_else(|| "t4-sheet".to_string());
     let report = t4::run_t4(
@@ -1337,21 +1350,23 @@ async fn t4_generate_sheet(
                 let mut params = serde_json::Map::new();
                 params.insert("prompt".into(), serde_json::json!(item.prompt));
                 params.insert("negative".into(), serde_json::json!(negative));
-                // klein base 4B만 — distilled는 4walk LoRA 품질을 파괴한다 (README 명시).
-                params.insert("ckpt_name".into(), serde_json::json!(comfy::DEFAULT_KLEIN_BASE));
-                params.insert("lora_name".into(), serde_json::json!(comfy::DEFAULT_LORA_4WALK));
-                params.insert("lora_strength".into(), serde_json::json!(1.0));
-                params.insert("clip_name".into(), serde_json::json!(comfy::DEFAULT_CLIP_QWEN));
-                params.insert("vae_name".into(), serde_json::json!(comfy::DEFAULT_VAE_FLUX2));
+                // 방향 본대 모델 — hassaku(Illustrious, SDXL 계열) 1024² 정사각
+                // (카드 '방향 4장 고해상도', 2026-12-12). klein+4walk 경로는
+                // t5 폴백과 T4Direction 템플릿에 존치된다.
+                params.insert(
+                    "ckpt_name".into(),
+                    serde_json::json!(comfy::DEFAULT_CHECKPOINT_ILLUSTRIOUS),
+                );
                 params.insert("reference_image".into(), serde_json::json!(reference_name));
-                // 시드+latent 조합 — latent는 템플릿이 512²로 고정, 시드는
+                // 시드+latent 조합 — latent는 템플릿이 1024² 정사각으로 고정
+                // (참조를 ImageScale 1024²로 정사각화해 VAEEncode), 시드는
                 // 지정 또는 무작위 (하나로 제한 금지 — 둘 다 고정 계약).
                 params.insert(
                     "seed".into(),
                     serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
                 );
                 let generated = manager
-                    .generate(TemplateKind::T4Direction, params, app, None)
+                    .generate(TemplateKind::T4DirectionSdxl, params, app, None)
                     .await
                     .map_err(|e| t4::ItemFail::Generate {
                         attempts: e.attempts,

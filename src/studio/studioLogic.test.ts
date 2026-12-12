@@ -171,12 +171,12 @@ describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", (
     expect(sheetSize(WALK_SHEET)).toEqual({ width: 128, height: 128 });
   });
 
-  it("방향 {rows:4, cols:1, cell:32} → 4칸(세로 4행), 상태별 1프레임", () => {
+  it("방향 {rows:4, cols:1, cell:1024} → 4칸(세로 4행), 상태별 1프레임", () => {
     const p = exportPlan(DIRECTIONS_SHEET);
     expect(p.cells.length).toBe(4);
     expect(p.instances).toEqual([[0], [1], [2], [3]]);
-    expect(p.cells[3]).toEqual({ sx: 0, sy: 96, state: "back", frame: 0 });
-    expect(sheetSize(DIRECTIONS_SHEET)).toEqual({ width: 32, height: 128 });
+    expect(p.cells[3]).toEqual({ sx: 0, sy: 3072, state: "back", frame: 0 });
+    expect(sheetSize(DIRECTIONS_SHEET)).toEqual({ width: 1024, height: 4096 });
   });
 
   it("null 규격(기본 한 장)은 내보내지 않는다", () => {

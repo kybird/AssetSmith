@@ -9,12 +9,14 @@
 //   src-tauri/src/t5.rs:1043 `assert_eq!((img.width(), img.height()), (128, 128), "4방향×4프레임 32px");`
 //   행 순서 = walking_suffix 프롬프트 순서(src-tauri/src/t5.rs:61-64, Front·Left·Right·Back —
 //   4walk LoRA 학습 어휘 순서 down/left/right/up 에 행을 맞춘다, t5.rs:58-59).
-// - 방향(T4): 4방향 × 1셀, 셀 32, 시트 32×128(세로 4행)
-//   src-tauri/src/t4.rs:584 `t4_sheet_is_four_state_grid` — t4.rs:610
-//   `assert_eq!((sw, sh), (32, 128), "방향별 상태 4행: {sw}x{sh}")`, 행 순서 t4.rs:623
-//   (0 front, 1 left, 2 right, 3 back; DIRECTIONS_ALL t4.rs:39-40 과 같은 순서).
-//   설계 문서 §5 의 "방향 1행×4열" 은 코드와 반대다(코드는 4행×1열) — 결합 카드는
-//   코드 쪽 수치를 SheetSpec 으로 넘겨야 한다.
+// - 방향(T4): 4방향 × 1셀, 셀 1024, 시트 1024×4096(세로 4행)
+//   src-tauri/src/t4.rs `t4_hd_sheet_is_1024x4096` —
+//   `assert_eq!((img.width(), img.height()), (1024, 4096), ...)`, 행 순서는
+//   t4_sheet_is_four_state_grid 와 같다 (0 front, 1 left, 2 right, 3 back;
+//   DIRECTIONS_ALL 순서). 셀 1024 = 기본 한 장 해상도(카드 '방향 4장 고해상도',
+//   2026-12-12) — 32px 픽셀 트랙(폴백)은 `t4_sheet_is_four_state_grid`(32×128)에
+//   남는다. 설계 문서 §5 의 "방향 1행×4열" 은 코드와 반대다(코드는 4행×1열) —
+//   결합 카드는 코드 쪽 수치를 SheetSpec 으로 넘겨야 한다.
 
 /** 시트 규격. null = 단일 이미지 1프레임(잘라낼 격자가 없다). */
 export type SheetSpec = { rows: number; cols: number; cell: number } | null;

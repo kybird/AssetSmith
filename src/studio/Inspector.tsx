@@ -39,7 +39,6 @@ export function Inspector() {
   const [seedText, setSeedText] = useState("");
   const [widthText, setWidthText] = useState(String(baseDims.width));
   const [heightText, setHeightText] = useState(String(baseDims.height));
-  const [cellSize, setCellSize] = useState(32);
   useEffect(() => setSeedText(""), [s.clipId, character?.id]);
 
   // 다시 그리기 폼의 지역 값 — 부분 프롬프트는 캐릭터가 바뀌면 비운다.
@@ -191,17 +190,9 @@ export function Inspector() {
             )}
             {!gate.ok && <p className="message">생성을 실행하려면 기본 한 장이 필요하다 — {gate.reason}</p>}
             {s.clipId === "directions" ? (
-              <label className="field small">
-                <span>셀 프리셋</span>
-                <select
-                  value={cellSize}
-                  onChange={(e) => setCellSize(Number(e.currentTarget.value))}
-                  disabled={!s.reachable || s.genBusy}
-                >
-                  <option value={16}>16</option>
-                  <option value={32}>32</option>
-                </select>
-              </label>
+              <p className="muted">
+                셀 1024 · 4행(방향) 시트를 만든다 — 각 방향을 기본 한 장과 같은 해상도(1024²)로 따로 그린다.
+              </p>
             ) : (
               <p className="muted">셀 32 · 4행(방향) × 4열(프레임) 시트를 만든다.</p>
             )}
@@ -210,7 +201,7 @@ export function Inspector() {
 
         <button
           type="button"
-          onClick={() => s.generate({ negative, seedText, cellSize })}
+          onClick={() => s.generate({ negative, seedText })}
           disabled={!s.reachable || s.genBusy || !promptOk || approved || (s.clipId !== "base" && !gate.ok) || (s.clipId === "base" && !dimsOk)}
         >
           {s.genBusy ? "생성 중…" : "생성"}

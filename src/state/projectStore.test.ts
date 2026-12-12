@@ -30,7 +30,7 @@ import {
 } from "./projectStore";
 
 const WALK_SHEET_FROM_T5 = { rows: 4, cols: 4, cell: 32 };
-const DIRECTIONS_SHEET_FROM_T4 = { rows: 4, cols: 1, cell: 32 };
+const DIRECTIONS_SHEET_FROM_T4 = { rows: 4, cols: 1, cell: 1024 };
 
 function characterWith(
   clipId: "base" | "directions" | "walk",
@@ -89,7 +89,7 @@ describe("시트 규격 상수 — 백엔드 수치(t4.rs·t5.rs)와 일치", ()
     expect(WALK_SHEET).toEqual(WALK_SHEET_FROM_T5);
   });
 
-  it("방향 세로 4행×1열·셀 32 (t4.rs 32×128 시트)", () => {
+  it("방향 세로 4행×1열·셀 1024 (t4.rs 1024×4096 HD 시트)", () => {
     expect(DIRECTIONS_SHEET).toEqual(DIRECTIONS_SHEET_FROM_T4);
   });
 

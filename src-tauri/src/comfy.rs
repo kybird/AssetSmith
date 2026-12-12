@@ -27,6 +27,13 @@ pub const DEFAULT_KLEIN_BASE: &str = "flux-2-klein-base-4b.safetensors";
 pub const DEFAULT_LORA_4WALK: &str = "pixel_4walk_small_flux2_klein_base_4b_v1.safetensors";
 pub const DEFAULT_CLIP_QWEN: &str = "qwen_3_4b.safetensors";
 pub const DEFAULT_VAE_FLUX2: &str = "flux2-vae.safetensors";
+/// T4 방향 정지 본대 체크포인트 — hassaku XL Illustrious v3.0(SDXL 계열,
+/// misri/hassakuXLIllustrious_v30, HF 비게이트 6,938,040,448B). 카드 '방향 4장
+/// 고해상도'(2026-12-12) 지시: 방향 시트를 기본 한 장급 1024²로 굽는 모델.
+/// 실증: docs/reference/research/2026-12-12-rigpose-trial.md §9 — 같은 체크포인트가
+/// 832×1216에서 6/6 일관성(hassaku+DiffControlNetLoader). T1/T3·타일 경로의
+/// DEFAULT_CHECKPOINT(sd_xl_base)는 무변경 — 이 상수는 t4 방향 전용이다.
+pub const DEFAULT_CHECKPOINT_ILLUSTRIOUS: &str = "hassakuXLIllustrious_v30.safetensors";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GpuInfo {

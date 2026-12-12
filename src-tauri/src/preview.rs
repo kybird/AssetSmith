@@ -8,7 +8,7 @@
 //! - **형식 화이트리스트는 확장자가 아니라 내용으로 판정한다** — with_guessed_format
 //!   이 감지한 실제 형식이 png·jpg·webp일 때만 연다. .png로 위장한 텍스트·gif는
 //!   사람 말 오류로 거절된다.
-//! - 긴 변을 `max_edge`(기본 512, 상한 2048) 이하로 축소한 PNG data_url +
+//! - 긴 변을 `max_edge`(기본 512, 상한 4096) 이하로 축소한 PNG data_url +
 //!   width·height를 돌려준다. **축소 전용** — 원본이 더 작으면 절대 확대하지 않는다.
 //! - 디코드 메모리 상한(image `Limits`) — 압축 폭탄(수백 MB로 부풀던 이미지)이
 //!   UI를 느리게 하지 못하게 한다.
@@ -38,7 +38,10 @@ use std::path::Path;
 /// 긴 변 기본값 — 설계 §6 "긴 변 기본 512px".
 pub(crate) const DEFAULT_MAX_EDGE: u32 = 512;
 /// 긴 변 상한 — 이 이상 요청은 클램프하지 않고 loud reject (기존 셀 크기 계약과 동일).
-pub(crate) const MAX_EDGE_CAP: u32 = 2048;
+/// 4096 = HD 방향 시트(1024×4096, 카드 '방향 4장 고해상도' 2026-12-12)의 긴 변.
+/// 승인본 미리보기는 뷰포트 재생·Unity 내보내기의 **자르기 소스**라 시트 원본
+/// 해상도 그대로 로드돼야 한다 — 축소되면 frameRect 좌표가 어긋난다.
+pub(crate) const MAX_EDGE_CAP: u32 = 4096;
 /// save_result가 받는 종류 화이트리스트 — kind로 경로를 조립하므로 목록 밖은
 /// 전부 거절한다 (`..`·절대경로·임의 하위폴더가 경로 조립에 못 들어간다).
 pub(crate) const RESULT_KINDS: [&str; 7] = [
@@ -465,8 +468,8 @@ mod tests {
         assert!(image_preview_data("   ", None).unwrap_err().contains("비어 있다"));
         let e0 = image_preview_data("/x.png", Some(0)).unwrap_err();
         assert!(e0.contains("범위 밖"), "{e0}");
-        let e2049 = image_preview_data("/x.png", Some(2049)).unwrap_err();
-        assert!(e2049.contains("범위 밖"), "{e2049}");
+        let e4097 = image_preview_data("/x.png", Some(4097)).unwrap_err();
+        assert!(e4097.contains("범위 밖"), "{e4097}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
