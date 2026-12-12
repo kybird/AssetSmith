@@ -2075,3 +2075,225 @@ mod live_toysurvival_walk_tests {
         eprintln!("[toysurvival] === 완료 — {} ===", out_dir.display());
     }
 }
+
+/// 실전 투입 2단계 — 'pixel art warrior' 텍스트 전용, 칸 점유율 3변형 실험.
+/// 사용자 피드백(2026-12-12): 참조 기반(경로 A·B) 기각 — 캐릭터가 너무 작게
+/// 나온 것이 문제. 프레임당 캐릭터 높이 200px+ 목표.
+#[cfg(test)]
+mod live_warrior_variants_tests {
+    use super::Direction;
+    use crate::batch::{Generated, ItemFail};
+    use crate::t4::CutReference;
+    use base64::Engine as _;
+
+    const WARRIOR_PROMPT: &str = "pixel art warrior";
+
+    /// 중립 가이드 마스터 — 회색 무지 캔버스(캐릭터 정체성 유입 없음).
+    /// guide는 레이아웃 메타데이터(격자)만 전달한다.
+    fn neutral_master(w: u32, h: u32) -> (usize, usize, Vec<u8>) {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([128, 128, 132, 255]));
+        (w as usize, h as usize, img.into_raw())
+    }
+
+    fn render_closure(
+        manager: std::rc::Rc<crate::comfy::ComfyManager>,
+        handle: tauri::AppHandle<tauri::test::MockRuntime>,
+        kind: crate::template::TemplateKind,
+        seed: u64,
+    ) -> impl FnMut(
+        String,
+        CutReference,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Generated, ItemFail>>>>
+    {
+        move |prompt, reference| {
+            let manager = manager.clone();
+            let handle = handle.clone();
+            Box::pin(async move {
+                let reference_name = match reference {
+                    CutReference::Anchor(b64) => {
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(&b64)
+                            .map_err(|e| ItemFail::Process {
+                                message: format!("가이드 base64 디코딩 실패: {e}"),
+                            })?;
+                        manager
+                            .upload_reference_bytes(&bytes, "png")
+                            .await
+                            .map_err(|e| ItemFail::Generate {
+                                attempts: 1,
+                                message: e.message().to_string(),
+                                seeds: vec![],
+                            })?
+                    }
+                    CutReference::Master(n) => n,
+                };
+                let mut params = serde_json::Map::new();
+                params.insert("prompt".into(), serde_json::json!(prompt));
+                params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+                params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+                params.insert("lora_strength".into(), serde_json::json!(1.0));
+                params.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+                params.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                params.insert("reference_image".into(), serde_json::json!(reference_name));
+                params.insert("seed".into(), serde_json::json!(seed));
+                let generated = manager
+                    .generate(kind, params, handle, None)
+                    .await
+                    .map_err(|e| ItemFail::Generate {
+                        attempts: e.attempts,
+                        message: e.message,
+                        seeds: e.seeds,
+                    })?;
+                let png = generated
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| ItemFail::Process {
+                        message: "생성 결과가 data URL이 아니다".into(),
+                    })?;
+                Ok(Generated {
+                    png_base64: png,
+                    seed: generated.seed,
+                    attempts: 1,
+                    params: generated.params,
+                })
+            })
+        }
+    }
+
+    /// run_t5의 시트 프롬프트 조립 — 텍스트 전용 변형(정체성 문구 제거).
+    fn sheet_prompt(cols: usize, rows: usize, frames: usize, walking_rows: &[String]) -> String {
+        format!(
+            "A pixel art spritesheet of a single game character. The spritesheet is a {cols} by {rows} grid of {rows} rows of {frames} frames — {} Do not draw guide grid lines or cell borders. {} pure green screen background, flat solid background, {WARRIOR_PROMPT}",
+            walking_rows
+                .iter()
+                .enumerate()
+                .map(|(i, d)| format!("row {} is {}", i + 1, d))
+                .collect::<Vec<_>>()
+                .join(", "),
+            crate::t5::GUIDE_FORBID_CLAUSE,
+        )
+    }
+
+    /// 3변형 × 시드 4개 — 같은 시드를 변형 간 공유해 변수 분리.
+    /// 안1: 512² 4×4(4방향) — 기준선. 안2: 1024² 4×4(4방향) — 해상도 변수.
+    /// 안3: 512² 2×2(front 단일 방향) — 격자 밀도 변수.
+    /// 산출: %TEMP%/asm-warrior-variants/{v1,v2,v3}-raw-<seed>.png(원본 해상도 그대로)
+    /// + manifest.json(세대 시간). 점유율·gait 프록시는 별도 Python 단계.
+    #[tokio::test]
+    #[ignore = "requires ComfyUI — 12세대(안2는 1024²이라 더 걸릴 수 있음)"]
+    async fn live_warrior_variants_occupancy() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+        let out_dir = std::env::temp_dir().join("asm-warrior-variants");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let seeds: Vec<u64> = (301..=304).collect();
+        use crate::template::TemplateKind;
+
+        // (variant 이름, 템플릿, 캔버스, cols, rows, walking rows)
+        let variants: Vec<(&str, TemplateKind, u32, usize, usize, Vec<String>)> = vec![
+            (
+                "v1",
+                TemplateKind::T4Direction,
+                512,
+                4,
+                4,
+                test_direction_rows(&[
+                    Direction::Front,
+                    Direction::Left,
+                    Direction::Right,
+                    Direction::Back,
+                ]),
+            ),
+            (
+                "v2",
+                TemplateKind::T4Direction1024,
+                1024,
+                4,
+                4,
+                test_direction_rows(&[
+                    Direction::Front,
+                    Direction::Left,
+                    Direction::Right,
+                    Direction::Back,
+                ]),
+            ),
+            (
+                "v3",
+                TemplateKind::T4Direction,
+                512,
+                2,
+                2,
+                test_direction_rows(&[Direction::Front]),
+            ),
+        ];
+
+        let mut manifest: Vec<serde_json::Value> = Vec::new();
+        for (name, kind, canvas, cols, rows, walking) in &variants {
+            let (mw, mh, master) = neutral_master(*canvas, *canvas);
+            let guide = super::compose_layout_guide(&master, mw, mh, *cols, *rows);
+            let guide_b64 = {
+                let img = image::RgbaImage::from_fn(mw as u32, mh as u32, |x, y| {
+                    let i = (y as usize * mw + x as usize) * 4;
+                    image::Rgba([guide[i], guide[i + 1], guide[i + 2], guide[i + 3]])
+                });
+                let mut buf = Vec::new();
+                image::DynamicImage::ImageRgba8(img)
+                    .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                    .unwrap();
+                base64::engine::general_purpose::STANDARD.encode(&buf)
+            };
+            let prompt = sheet_prompt(*cols, *rows, 4, walking);
+            eprintln!("[warrior] === {name} {canvas}² {cols}×{rows} 시작 ===");
+            for seed in &seeds {
+                let started = std::time::Instant::now();
+                let mut render = render_closure(manager.clone(), handle.clone(), *kind, *seed);
+                let generated = match render(prompt.clone(), CutReference::Anchor(guide_b64.clone())).await {
+                    Ok(g) => g,
+                    Err(e) => {
+                        eprintln!("[warrior] {name} seed {seed} 실패: {e:?}");
+                        manifest.push(serde_json::json!({
+                            "variant": name, "canvas": canvas, "cols": cols, "rows": rows,
+                            "seed": seed, "error": format!("{e:?}"),
+                        }));
+                        continue;
+                    }
+                };
+                let secs = started.elapsed().as_secs_f64();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&generated.png_base64)
+                    .expect("raw base64");
+                let path = out_dir.join(format!("{name}-raw-{seed}.png"));
+                std::fs::write(&path, &bytes).expect("raw 기록");
+                let img = image::load_from_memory(&bytes).expect("raw 디코딩");
+                eprintln!(
+                    "[warrior] {name} seed {seed} — {}x{} {secs:.1}s → {}",
+                    img.width(),
+                    img.height(),
+                    path.display()
+                );
+                manifest.push(serde_json::json!({
+                    "variant": name, "canvas": canvas, "cols": cols, "rows": rows,
+                    "seed": seed, "secs": secs,
+                    "width": img.width(), "height": img.height(),
+                }));
+            }
+        }
+        std::fs::write(
+            out_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        eprintln!("[warrior] === 완료 — {} ===", out_dir.display());
+    }
+
+    fn test_direction_rows(dirs: &[Direction]) -> Vec<String> {
+        dirs.iter()
+            .map(|d| super::walking_suffix(*d).to_string())
+            .collect()
+    }
+}

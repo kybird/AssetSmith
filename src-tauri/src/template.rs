@@ -21,6 +21,7 @@ pub const T1_JSON: &str = include_str!("../templates/t1_icon.json");
 pub const T3_JSON: &str = include_str!("../templates/t3_master_still.json");
 pub const T3_REF_JSON: &str = include_str!("../templates/t3_master_still_ref.json");
 pub const T4_JSON: &str = include_str!("../templates/t4_direction.json");
+pub const T4_1024_JSON: &str = include_str!("../templates/t4_direction_1024.json");
 pub const T6_JSON: &str = include_str!("../templates/t6_tile.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,15 +40,19 @@ pub enum TemplateKind {
     /// T6 — 시밀러 타일 단건 (SDXL+pixel-art-xl, 접미사 없음 — 타일 프롬프트는
     /// 파라미터가 온전히 소유한다: centered 접미사는 타일에 독이다).
     T6Tile,
+    /// T4 1024² 변형 — 같은 klein base+4walk 워크플로를 1024² 랜텐트로 굽는다.
+    /// 실전 투입 카드의 칸 점유율 실험(안2)용 — UI 갤러리에는 노출하지 않는다.
+    T4Direction1024,
 }
 
 impl TemplateKind {
-    pub const ALL: [TemplateKind; 5] = [
+    pub const ALL: [TemplateKind; 6] = [
         TemplateKind::T1Icon,
         TemplateKind::T3MasterStill,
         TemplateKind::T3MasterStillRef,
         TemplateKind::T4Direction,
         TemplateKind::T6Tile,
+        TemplateKind::T4Direction1024,
     ];
 
     /// UI 갤러리에 노출할 템플릿만 — 변주는 레퍼런스 입력 유무로 자동 선택된다.
@@ -67,6 +72,7 @@ impl TemplateKind {
             TemplateKind::T3MasterStillRef => "t3_master_still_ref",
             TemplateKind::T4Direction => "t4_direction",
             TemplateKind::T6Tile => "t6_tile",
+            TemplateKind::T4Direction1024 => "t4_direction_1024",
         }
     }
 
@@ -77,6 +83,7 @@ impl TemplateKind {
             TemplateKind::T3MasterStillRef => "T3 · 캐릭터 마스터 스틸 (레퍼런스)",
             TemplateKind::T4Direction => "T4 · 방향 정지 1컷 (klein base)",
             TemplateKind::T6Tile => "T6 · 시밀러 타일 (SDXL)",
+            TemplateKind::T4Direction1024 => "T4 · 방향 정지 1컷 (klein base, 1024²)",
         }
     }
 
@@ -87,6 +94,7 @@ impl TemplateKind {
             TemplateKind::T3MasterStillRef => T3_REF_JSON,
             TemplateKind::T4Direction => T4_JSON,
             TemplateKind::T6Tile => T6_JSON,
+            TemplateKind::T4Direction1024 => T4_1024_JSON,
         }
     }
 
@@ -542,6 +550,16 @@ mod tests {
                 TemplateKind::T6Tile => {
                     let mut p = t1_params(&prompt, 1024, 1024);
                     p.insert("negative".into(), json!("borders, frame, centered subject"));
+                    p
+                }
+                TemplateKind::T4Direction1024 => {
+                    let mut p = t3_ref_params(&prompt);
+                    p.insert("reference_image".into(), json!(ref_name));
+                    p.insert("ckpt_name".into(), json!("flux-2-klein-base-4b.safetensors"));
+                    p.insert("lora_name".into(), json!("pixel_4walk_small_flux2_klein_base_4b_v1.safetensors"));
+                    p.insert("lora_strength".into(), json!(1.0));
+                    p.insert("clip_name".into(), json!("qwen_3_4b.safetensors"));
+                    p.insert("vae_name".into(), json!("flux2-vae.safetensors"));
                     p
                 }
             };
