@@ -1,0 +1,228 @@
+// 스튜디오 결합 로직 — 순수 함수 전용 (결합 카드).
+//
+// 트리 상태 표시·승인 전이(다음 동작 자동 채움)·Unity 내보내기 자르기 계획·
+// 규격 요약을 여기서 계산한다. DOM 을 만지지 않는다(vitest node 환경에서
+// 전부 단언한다) — 실제 invoke·canvas 는 CharacterStudio.tsx (컨테이너)가 한다.
+//
+// 승인 전이는 지시서 계약: 승인 = applyApprove → nextClipFor 로 다음 동작과
+// 기준 한 장(referencePath)을 얻는다. 두 순수 함수의 합성을 approvalTransition
+// 로 묶어 vitest 로 단언한다(카드 AC#2).
+
+import {
+  applyApprove,
+  isApprovedFileMissing,
+  nextClipFor,
+  type Character,
+  type Clip,
+  type ClipId,
+  type LoopMode,
+} from "../state/projectStore";
+import {
+  initialPlayback,
+  setFps,
+  setLoop,
+  type Playback,
+  type SheetSpec,
+} from "./playback";
+
+// --- 트리 상태 표시 ---------------------------------------------------------
+
+/** 트리 동작 상태 — 없음·만듦(반쯤 찬 원)·승인 ✓·파일 없음 (설계 §4.1). */
+export type TreeStatus = "none" | "generated" | "approved" | "missing";
+
+/** 동작 칸의 트리 상태 — 승인인데 파일이 없으면 '파일 없음'이 이긴다.
+ *  fileExists 는 결합 컨테이너가 image_preview 성공·실패로 채운 캐시다. */
+export function treeClipStatus(
+  clip: Pick<Clip, "status" | "approvedPath">,
+  fileExists: (path: string) => boolean,
+): TreeStatus {
+  if (isApprovedFileMissing(clip, fileExists)) return "missing";
+  if (clip.status === "approved") return "approved";
+  if (clip.status === "generated") return "generated";
+  return "none";
+}
+
+/** 상태 사람 말 — 행 title 툴팁과 트리 표시에 쓴다. */
+export const TREE_STATUS_LABEL: Record<TreeStatus, string> = {
+  none: "없음",
+  generated: "만듦",
+  approved: "승인",
+  missing: "파일 없음",
+};
+
+/** 캐릭터 줄에 찍는 승인 수 — "승인 2/3". */
+export function approvedCount(character: Character): number {
+  let n = 0;
+  for (const id of Object.keys(character.clips) as ClipId[]) {
+    if (character.clips[id]?.status === "approved") n++;
+  }
+  return n;
+}
+
+/** 승인한 동작 수 분모 — 실제 만들 수 있는 동작(기본·방향·걷기)은 3. */
+export const READY_COUNT = 3;
+
+// --- 승인 전이 (AC#2) -------------------------------------------------------
+
+/** 승인 전이 — applyApprove(승인 기록) + nextClipFor(다음 동작·기준 한 장).
+ *  next 가 null 이면 준비된 동작을 모두 승인한 것이다. '준비 중' 동작·전이
+ *  가드에 걸리면 character 가 그대로 돌아온다(projectStore 계약). */
+export function approvalTransition(
+  character: Character,
+  clipId: ClipId,
+  approvedPath: string,
+  sheet: SheetSpec | null,
+  fps: number,
+  loop: LoopMode,
+): { character: Character; next: { clipId: ClipId; referencePath: string | null } | null } {
+  const updated = applyApprove(character, clipId, approvedPath, sheet, fps, loop);
+  return { character: updated, next: nextClipFor(updated) };
+}
+
+/** 승인 직후의 기준 한장 채움 문구 — 콘솔·안내가 쓴다. */
+export function referenceFillMessage(next: { clipId: ClipId; referencePath: string | null }): string {
+  if (next.referencePath) return `다음 동작(${next.clipId})의 기준 한 장을 채웠다`;
+  return `다음 동작(${next.clipId})을 골랐다 — 기준 한 장은 아직 없다`;
+}
+
+// --- 만들기 ↔ 방법 연결 ------------------------------------------------------
+
+/** 기본 한 장(①)의 기본 해상도 — 기존 캐릭터 화면 계약(832×1216)을 이어받는다.
+ *  출처: 지워진 src/screens/Character.tsx CHARACTER_STEPS[0].dims, 방법 카탈로그
+ *  character-still.defaultDims 와 같다. */
+export const BASE_DIMS = { width: 832, height: 1216 };
+
+/** 동작 → 방법 카탈로그 id — 기본·방향·걷기는 방법이 하나씩 대응한다. */
+export const CLIP_METHOD: Record<"base" | "directions" | "walk", string> = {
+  base: "character-still",
+  directions: "character-directions",
+  walk: "character-walk",
+};
+
+/** 방법 카탈로그 id → 동작 — 좌측 '방법' 탭 카드·인스펙터 방법 드롭다운이 이
+ *  선택을 공유한다(같은 상태, 두 보기). */
+export const METHOD_CLIP: Record<string, ClipId> = {
+  "character-still": "base",
+  "character-directions": "directions",
+  "character-walk": "walk",
+};
+
+/** 승인 저장 종류 — save_result kind 화이트리스트(src-tauri preview.rs:45-47).
+ *  동작 id와 이름만 다른 같은 셋이다. '준비 중' 동작은 저장까지 가지 않는다. */
+export function kindForClip(clipId: ClipId): "character_master" | "character_directions" | "character_walk" {
+  switch (clipId) {
+    case "base":
+      return "character_master";
+    case "directions":
+      return "character_directions";
+    default:
+      return "character_walk";
+  }
+}
+
+// --- 재생 초기 상태 ----------------------------------------------------------
+
+/** 동작 칸의 재생 시작 상태 — 승인본에 기록한 속도·반복을 되살린다(설계 §5
+ *  Clip.fps·loop). 없음이면 기본 8fps 반복. 행은 0(앞)부터. */
+export function initialPlaybackFor(clip: Pick<Clip, "fps" | "loop">): Playback {
+  return setLoop(setFps(initialPlayback(0), clip.fps), clip.loop);
+}
+
+// --- Unity 내보내기 계획 ------------------------------------------------------
+
+/** 방향 행의 상태 이름 — 시트 행 순서 앞·왼·오른·뒤(t5.rs:61-64·t4.rs:39-40)를
+ *  Unity 상태 이름으로 옮긴 것. meta 파일의 state 키가 된다. */
+export const DIRECTION_STATE_NAMES = ["front", "left", "right", "back"] as const;
+
+export type ExportCell = { sx: number; sy: number; state: string; frame: number };
+
+/** 시트 자르기 계획 — 행 우선(왼→오른, 위→아래)으로 칸 목록을 만들고 상태별
+ *  프레임 번호 묶음을 함께 돌려준다. null 규격(기본 한 장)은 내보내지 않는다.
+ *  걷기 {rows:4, cols:4} → 4상태×4프레임, 방향 {rows:4, cols:1} → 4상태×1프레임. */
+export function exportPlan(spec: SheetSpec): { cells: ExportCell[]; states: string[]; instances: number[][] } {
+  if (!spec) return { cells: [], states: [], instances: [] };
+  const cells: ExportCell[] = [];
+  const instances: number[][] = [];
+  const states: string[] = [];
+  for (let r = 0; r < spec.rows; r++) {
+    const state = DIRECTION_STATE_NAMES[r] ?? `row${r}`;
+    states.push(state);
+    const idxs: number[] = [];
+    for (let c = 0; c < spec.cols; c++) {
+      idxs.push(cells.length);
+      cells.push({ sx: c * spec.cell, sy: r * spec.cell, state, frame: c });
+    }
+    instances.push(idxs);
+  }
+  return { cells, states, instances };
+}
+
+/** 시트 전체 크기 — 걷기 128×128, 방향 32×128. null 규격은 null. */
+export function sheetSize(spec: SheetSpec): { width: number; height: number } | null {
+  if (!spec) return null;
+  return { width: spec.cols * spec.cell, height: spec.rows * spec.cell };
+}
+
+/** 규격 요약 — 사람 말 줄들. fps 는 실제 적용되는 값을 보인다(속이지 않는다):
+ *  내보내기 명령(unity_generate_deliverable)은 fps 를 받으므로 동작의 fps 가
+ *  그대로 meta·manifest에 기록된다. PPU 는 프리셋 타일 크기(32)와 같고 피벗은
+ *  시트 좌하단(unity_meta 계약). */
+export function exportSummary(spec: SheetSpec, fps: number): string[] {
+  if (!spec) return ["기본 한 장은 시트가 아니어서 Unity 클립으로 내보내지 않는다."];
+  const size = sheetSize(spec);
+  return [
+    `셀 ${spec.cell}×${spec.cell} · 프레임 ${spec.cols}개 × 상태 ${spec.rows}개 (전체 ${size?.width}×${size?.height})`,
+    `PPU ${spec.cell} · 피벗 좌하단`,
+    `재생 속도 fps ${fps} — 이 값이 meta·manifest에 기록된다`,
+  ];
+}
+
+// --- 내보내기 목록·콘솔 표시 ---------------------------------------------------
+
+/** 바이트 사람 말 — 내보낸 파일 목록(경로·크기·시각)의 크기 칸. */
+export function humanBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "?";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** base64 문자열 → 디코딩 바이트 수 — 표준 패딩 기준 계산(디스크 재読음 없음). */
+export function base64Bytes(b64: string): number {
+  const trimmed = b64.trimEnd();
+  if (trimmed.length === 0) return 0;
+  const pad = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - pad);
+}
+
+/** 콘솔 시각 칸 — "오후 6:12:03" 같은 사람 말 짧은 시각. */
+export function formatClock(at: number): string {
+  const d = new Date(at);
+  const p = (v: number) => String(v).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** 첫 줄만 — 실패 로그의 첫 줄 설명(자세히는 원문). */
+export function firstLine(text: string): string {
+  const t = String(text);
+  const i = t.indexOf("\n");
+  return (i >= 0 ? t.slice(0, i) : t).trim();
+}
+
+// --- 판정 사람 말 (용어 규칙 — 영문 상태는 [자세히] 안에만) --------------------
+
+/** 걷기 종합 판정 — pass→사용 가능, best-effort/experimental→참고용.
+ *  출처: 지워진 src/screens/Character.tsx humanOverall(§9 매핑). */
+export function verdictHuman(overall: string): string {
+  if (overall === "pass") return "사용 가능";
+  if (overall === "best-effort") return "참고용";
+  return "참고용 (새 방식)";
+}
+
+/** Unity 납품 판정(G7) — pass→사용 가능, best-effort/warn→참고용, mismatch→불일치. */
+export function g7VerdictHuman(verdict: string | null | undefined): string {
+  if (verdict === "pass") return "사용 가능";
+  if (verdict === "mismatch") return "불일치";
+  if (verdict === null || verdict === undefined || verdict === "") return "기록 없음";
+  return "참고용";
+}

@@ -1,3 +1,12 @@
+// 하단 패널 — 타임라인 · 콘솔 · 내보내기 (결합 카드 AC#4).
+// 타임라인은 재생 부품 Timeline — 뷰포트와 같은 재생 상태(컨테이너 소유)를
+// 공유한다. 콘솔은 사람 말 기록(시각 · 대상 · 결과 — 실패는 첫 줄 + [자세히]).
+// 내보내기는 내보낸 파일 목록(경로 · 크기 · 시각)과 폴더 열기.
+
+import { useState } from "react";
+import { useStudio, type ConsoleEntry, type ExportEntry } from "./CharacterStudio";
+import { Timeline } from "./Timeline";
+import { formatClock, humanBytes } from "./studioLogic";
 
 export type BottomTab = "timeline" | "console" | "export";
 
@@ -13,14 +22,64 @@ const TABS: { id: BottomTab; label: string }[] = [
   { id: "export", label: "내보내기" },
 ];
 
-const TAB_PLACEHOLDER: Record<BottomTab, string> = {
-  timeline: "재생 부품이 연결되면 프레임 타임라인이 여기에 표시된다.",
-  console: "생성·게이트 로그가 여기에 흐른다.",
-  export: "승인한 결과를 Unity 폴더로 내보내는 자리다 (다음 단계에서 채워진다).",
-};
+function DetailToggle({ detail }: { detail: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="console-detail-btn" onClick={() => setOpen((o) => !o)}>
+        {open ? "자세히 ▾" : "자세히 ▸"}
+      </button>
+      {open && <pre className="muted console-detail">{detail}</pre>}
+    </>
+  );
+}
 
-/// 하단 패널 — 타임라인·콘솔·내보내기 탭 틀만. 내용은 결합 카드에서 채운다.
+function ConsoleList({ entries }: { entries: ConsoleEntry[] }) {
+  if (entries.length === 0) {
+    return <p className="muted bottom-hint">아직 기록이 없다 — 만들기·승인·내보내기를 하면 여기에 흐른다.</p>;
+  }
+  return (
+    <div className="console-list">
+      {entries.map((e) => (
+        <div key={e.id} className="console-line">
+          <span className="console-time">{formatClock(e.at)}</span>
+          <span className="console-target">{e.target}</span>
+          <span className="console-result">{e.result}</span>
+          {e.detail && <DetailToggle detail={e.detail} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ExportList({ entries, onReveal }: { entries: ExportEntry[]; onReveal: (p: string) => void }) {
+  if (entries.length === 0) {
+    return (
+      <p className="muted bottom-hint">
+        아직 내보낸 파일이 없다 — 인스펙터 '내보내기' 섹션의 Unity로 내보내기를 쓴다.
+      </p>
+    );
+  }
+  return (
+    <div className="export-list">
+      {entries.map((e) => (
+        <div key={e.id} className="export-row">
+          <span className="export-path" title={e.path}>
+            {e.target} — {e.path}
+          </span>
+          <span className="muted">{humanBytes(e.bytes)}</span>
+          <span className="muted">{formatClock(e.at)}</span>
+          <button type="button" onClick={() => onReveal(e.path)}>
+            폴더 열기
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function BottomPanel({ height, tab, onTab }: Props) {
+  const s = useStudio();
   return (
     <div className="bottom-panel" style={{ height }}>
       <div className="panel-tabs">
@@ -32,11 +91,21 @@ export function BottomPanel({ height, tab, onTab }: Props) {
             onClick={() => onTab(t.id)}
           >
             {t.label}
+            {t.id === "console" && s.consoleList.length > 0 ? ` ${s.consoleList.length}` : ""}
           </button>
         ))}
       </div>
       <div className="bottom-body">
-        <p className="muted bottom-hint">{TAB_PLACEHOLDER[tab]}</p>
+        {tab === "timeline" && (
+          <div className="tl-wrap">
+            <Timeline image={s.image} sheet={s.spec} playback={s.playback} onPlayback={s.onPlayback} />
+            <p className="muted tl-note">
+              프레임을 누르거나 끌면 재생이 멈춘다 — 다시 재생을 누른다. 방향 시트는 행(앞·왼·오른·뒤)을 고를 수 있다.
+            </p>
+          </div>
+        )}
+        {tab === "console" && <ConsoleList entries={s.consoleList} />}
+        {tab === "export" && <ExportList entries={s.exportList} onReveal={s.reveal} />}
       </div>
     </div>
   );

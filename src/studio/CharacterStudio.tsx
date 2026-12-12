@@ -1,0 +1,749 @@
+// 캐릭터 스튜디오 결합 컨테이너 (결합 카드).
+//
+// 재생·보기 상태, 후보 띠, 콘솔 기록, 내보낸 파일 목록, 생성·승인·내보내기
+// 흐름을 이 컨테이너 하나가 갖는다(설계 §4 — "재생 상태는 하나"). Viewport·
+// Timeline·ViewportControls·Inspector·ProjectTree·BottomPanel 은 여기서
+// 내려온 값을 보여주는 제어 컴포넌트다. 문자열 상태·invoke 인자·명령 이름은
+// 지워진 src/screens/Character.tsx 에서 인자 그대로 옮겼다 — 두 벌로 두지
+// 않는다(옮긴 것은 그 파일에서 지웠다).
+//
+// 우측 인스펙터와 좌측 '방법' 탭은 같은 동작 선택을 공유한다(METHOD_CLIP).
+// 생성은 ComfyUI 가 꺼져 있으면 막고 한 줄로 안내한다(설계 §8).
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { Viewport } from "./Viewport";
+import { ViewportControls } from "./ViewportControls";
+import {
+  frameCount,
+  initialPlayback,
+  type Playback,
+  type SheetSpec,
+  type ViewOptions,
+} from "./playback";
+import {
+  CLIP_IDS,
+  DIRECTIONS_SHEET,
+  WALK_SHEET,
+  clipLabel,
+  useProjectStore,
+  type ClipId,
+} from "../state/projectStore";
+import {
+  approvalTransition,
+  base64Bytes,
+  exportPlan,
+  firstLine,
+  g7VerdictHuman,
+  initialPlaybackFor,
+  kindForClip,
+  referenceFillMessage,
+  verdictHuman,
+  type ExportCell,
+} from "./studioLogic";
+import { canRunSteps } from "../state/workStore";
+import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
+import { MethodsRow } from "../components/MethodCard";
+import { BASE_DIMS, CLIP_METHOD, METHOD_CLIP } from "./studioLogic";
+import type { ComfyProgress, GenResult } from "../wire";
+import type { ScreenId } from "../state/uiStore";
+
+// --- 와이어 타입 — 지워진 캐릭터 화면에서 인자 그대로 이식 -------------------
+
+type T4GateWire = { direction: string; detected: string; verdict: string };
+type T4CutResultWire = {
+  direction: string;
+  status: "success" | "failed";
+  reference?: string | null;
+  seed?: number | null;
+  attempts: number;
+  reason?: string | null;
+};
+type T4ReportWire = {
+  results: T4CutResultWire[];
+  gates: T4GateWire[];
+  shared_palette_size: number;
+  success_count: number;
+  cell_size: number;
+  sheet_png_base64?: string | null;
+};
+type T4Progress = { stage: number; direction: string; phase: string };
+type T5Wire = {
+  rows: {
+    direction: string;
+    verdict: string;
+    max_pair_diff: number;
+    motion_presence: number;
+    gait_warn: boolean;
+    still_warn: boolean;
+  }[];
+  registration: { direction: string; max_upper_drift_px: number }[];
+  walk_status: string;
+  overall: string;
+  shared_palette_size: number;
+  frames_registered: number;
+  cell_size: number;
+  generation_ms?: number | null;
+  sheet_png_base64?: string | null;
+};
+type UnityOutWire = {
+  sheet_png_base64: string;
+  sheet_meta_yaml: string;
+  manifest_json: string;
+  g7?: { verdict?: string } | null;
+};
+
+// --- 화면 상태 타입 -----------------------------------------------------------
+
+export type ConsoleEntry = {
+  id: number;
+  at: number;
+  target: string;
+  result: string;
+  detail?: string;
+};
+export type Candidate = { id: string; dataUrl: string; label: string; seed: number | null };
+export type ExportEntry = { id: number; path: string; bytes: number; at: number; target: string };
+type Verdict = { human: string; detail: string };
+
+// --- 컨테이너가 갖는 상태와 내려보내는 API -----------------------------------
+
+type StudioApi = {
+  reachable: boolean;
+  // 재생·보기 — 하나의 상태(Viewport·Timeline·Controls 가 공유한다)
+  playback: Playback;
+  onPlayback: (p: Playback) => void;
+  view: ViewOptions;
+  onView: (v: ViewOptions) => void;
+  // 뷰포트 시트 — 승인본(없으면 마지막 후보), 규격은 동작 칸의 것
+  image: string | null;
+  spec: SheetSpec;
+  statusLine: string;
+  // 후보 띠 — 이번 작업에서 나온 결과(클릭하면 크게 본다)
+  candidates: Candidate[];
+  selectedCandidateId: string | null;
+  selectCandidate: (id: string | null) => void;
+  // 프로젝트 데이터(projectStore 위임)
+  character: ReturnType<typeof useProjectStore.getState>["characters"][number] | null;
+  clipId: ClipId;
+  selectClip: (id: ClipId) => void;
+  selectCharacter: (id: string) => void;
+  updatePrompt: (text: string) => void;
+  addCharacter: (name: string) => void;
+  verified: Record<string, boolean>;
+  /** 트리 '파일 없음' 판정 — isApprovedFileMissing 에 연결하는 파일 존재 술어. */
+  verifiedExists: (path: string) => boolean;
+  // 만들기
+  methodId: string;
+  setMethodId: (id: string) => void;
+  referencePath: string;
+  setReferencePath: (v: string) => void;
+  genBusy: boolean;
+  approveBusy: boolean;
+  progress: ComfyProgress | null;
+  stageText: string | null;
+  verdict: Verdict | null;
+  lastResult: Candidate | null;
+  generate: (args: { negative: string; seedText: string; cellSize: number }) => void;
+  approve: () => void;
+  discard: () => void;
+  // 내보내기
+  exportBusy: boolean;
+  exportUnity: () => void;
+  exportList: ExportEntry[];
+  reveal: (path: string) => void;
+  // 콘솔
+  consoleList: ConsoleEntry[];
+  log: (target: string, result: string, detail?: string) => void;
+};
+
+const StudioCtx = createContext<StudioApi | null>(null);
+
+export function useStudio(): StudioApi {
+  const v = useContext(StudioCtx);
+  if (!v) throw new Error("StudioProvider 안에서만 쓸 수 있다");
+  return v;
+}
+
+// --- 컨테이너 -----------------------------------------------------------------
+
+export function StudioProvider({ reachable, children }: { reachable: boolean; children: ReactNode }) {
+  const characters = useProjectStore((s) => s.characters);
+  const selectedCharacterId = useProjectStore((s) => s.selectedCharacterId);
+  const selectedClipId = useProjectStore((s) => s.selectedClipId);
+  const character = useMemo(
+    () => characters.find((c) => c.id === selectedCharacterId) ?? null,
+    [characters, selectedCharacterId],
+  );
+  const clipId = selectedClipId;
+  const clip = character ? character.clips[clipId] ?? null : null;
+  const clipKey = character ? `${character.id}:${clipId}` : "";
+
+  // 재생·보기 상태 — 부모(이 컨테이너)만이 갖는다.
+  const [playback, setPlayback] = useState<Playback>(initialPlayback(0));
+  const [view, setView] = useState<ViewOptions>({ zoom: "fit", background: "checker", grid: null, onion: false });
+
+  // 후보 — 이번 세션에서 만든 결과(클릭하면 크게 본다).
+  const [candidatesMap, setCandidatesMap] = useState<Record<string, Candidate[]>>({});
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const candidates = candidatesMap[clipKey] ?? [];
+  const lastResult = candidates.length > 0 ? candidates[candidates.length - 1] : null;
+  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? null;
+
+  // 승인본 불러오기 — image_preview(path, 2048).
+  const [approvedImage, setApprovedImage] = useState<string | null>(null);
+  const [loadState, setLoadState] = useState<"empty" | "loading" | "ready" | "missing">("empty");
+  const [verified, setVerified] = useState<Record<string, boolean>>({});
+  const verifiedRef = useRef<Record<string, boolean>>({});
+  const markVerified = useCallback((p: string, ok: boolean) => {
+    if (verifiedRef.current[p] === ok) return;
+    verifiedRef.current = { ...verifiedRef.current, [p]: ok };
+    setVerified(verifiedRef.current);
+  }, []);
+  const fileExists = useCallback((p: string) => verifiedRef.current[p] === true, []);
+
+  // 기준 한 장 — 동작별 입력(기본은 레퍼런스, 방향·걷기는 기본 한 장 경로).
+  const [referenceMap, setReferenceMap] = useState<Record<string, string>>({});
+  const referencePath = referenceMap[clipKey] ?? "";
+
+  // 만들기 흐름 상태.
+  const [genBusy, setGenBusy] = useState(false);
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [progress, setProgress] = useState<ComfyProgress | null>(null);
+  const [stageText, setStageText] = useState<string | null>(null);
+  const [verdictMap, setVerdictMap] = useState<Record<string, Verdict>>({});
+  const verdict = verdictMap[clipKey] ?? null;
+  const [genSettings] = useGenerationSettings();
+
+  // 내보내기·콘솔.
+  const [exportList, setExportList] = useState<ExportEntry[]>([]);
+  const [consoleList, setConsoleList] = useState<ConsoleEntry[]>([]);
+  const idRef = useRef(0);
+  const log = useCallback((target: string, result: string, detail?: string) => {
+    setConsoleList((list) =>
+      [{ id: ++idRef.current, at: Date.now(), target, result, detail }, ...list].slice(0, 200),
+    );
+  }, []);
+
+  // 선택이 바뀌면 — 후보 선택 해제, 재생 초기화(동작 칸의 속도·반복), 기준 한 장 기본 채움.
+  useEffect(() => {
+    setSelectedCandidateId(null);
+    setProgress(null);
+    setStageText(null);
+    const ch = characters.find((c) => c.id === selectedCharacterId) ?? null;
+    if (!ch) {
+      setPlayback(initialPlayback(0));
+      return;
+    }
+    setPlayback(initialPlaybackFor(ch.clips[clipId]));
+    if (clipId === "directions" || clipId === "walk") {
+      const def = ch.clips.base.approvedPath ?? "";
+      const key = `${ch.id}:${clipId}`;
+      setReferenceMap((m) => ((m[key] ?? "").trim() === "" && def !== "" ? { ...m, [key]: def } : m));
+    }
+    // characters 의존은 뺀다 — 선택이 바뀔 때만 초기화한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCharacterId, clipId]);
+
+  // 승인본 그림 불러오기 — 실패는 '파일 없음'(isApprovedFileMissing 캐시에 연결).
+  const approvedPath = clip?.approvedPath ?? null;
+  useEffect(() => {
+    if (!approvedPath) {
+      setApprovedImage(null);
+      setLoadState("empty");
+      return;
+    }
+    let live = true;
+    setLoadState("loading");
+    invoke<{ data_url: string }>("image_preview", { path: approvedPath, maxEdge: 2048 })
+      .then((w) => {
+        if (!live) return;
+        setApprovedImage(w.data_url);
+        setLoadState("ready");
+        markVerified(approvedPath, true);
+      })
+      .catch((e) => {
+        if (!live) return;
+        setApprovedImage(null);
+        setLoadState("missing");
+        markVerified(approvedPath, false);
+        log(clipLabel(clipId), `승인본 파일을 읽을 수 없다 — 트리에 '파일 없음'으로 표시한다`, String(e));
+      });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvedPath]);
+
+  // 트리 '파일 없음' 표시용 승인본 존재 확인 — 승인 경로를 순서대로 읽어 본다.
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      for (const ch of characters) {
+        for (const id of CLIP_IDS) {
+          const p = ch.clips[id]?.approvedPath;
+          if (!p || verifiedRef.current[p] !== undefined) continue;
+          try {
+            await invoke("image_preview", { path: p, maxEdge: 16 });
+            if (live) markVerified(p, true);
+          } catch {
+            if (live) markVerified(p, false);
+          }
+        }
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [characters, markVerified]);
+
+  // 생성 진행 이벤트 — 기존 화면과 같은 이벤트를 그대로 듣는다.
+  useEffect(() => {
+    let un: UnlistenFn | undefined;
+    listen<ComfyProgress>("comfy-progress", (e) => setProgress(e.payload)).then((u) => (un = u));
+    return () => un?.();
+  }, []);
+  useEffect(() => {
+    let un: UnlistenFn | undefined;
+    listen<T4Progress>("t4-progress", (e) =>
+      setStageText(
+        `[스테이지 ${e.payload.stage}] ${e.payload.direction} — ${phaseLabel(e.payload.phase)}`,
+      ),
+    ).then((u) => (un = u));
+    return () => un?.();
+  }, []);
+
+  const sheetForClip = (id: ClipId): SheetSpec | null =>
+    id === "directions" ? DIRECTIONS_SHEET : id === "walk" ? WALK_SHEET : null;
+
+  async function finishGenerate(dataUrl: string, seed: number | null, v: Verdict) {
+    if (!character) return;
+    const label = clipLabel(clipId);
+    const ch = characters.find((c) => c.id === character.id) ?? character;
+    const cand: Candidate = { id: `cand-${++idRef.current}`, dataUrl, label, seed };
+    setCandidatesMap((m) => ({ ...m, [clipKey]: [...(m[clipKey] ?? []), cand] }));
+    setSelectedCandidateId(cand.id);
+    setVerdictMap((vm) => ({ ...vm, [clipKey]: v }));
+    try {
+      const r = await invoke<{ path: string }>("save_result", {
+        dataUrl,
+        kind: kindForClip(clipId),
+        label,
+      });
+      useProjectStore.getState().markGenerated(ch.id, clipId, r.path, sheetForClip(clipId));
+      log(label, `생성 성공 — 저장: ${r.path}`);
+    } catch (e) {
+      log(label, `생성 성공 — 후보 저장은 실패: ${firstLine(String(e))}`, String(e));
+    }
+  }
+
+  async function generate(args: { negative: string; seedText: string; cellSize: number }) {
+    if (!character) {
+      log("만들기", "먼저 트리에서 캐릭터를 고르거나 추가한다");
+      return;
+    }
+    const label = clipLabel(clipId);
+    if (!reachable) {
+      log(label, "생성을 막았다 — ComfyUI 가 꺼져 있다", "설정 화면에서 기동한 뒤 다시 누른다.");
+      return;
+    }
+    if (clipId === "directions" || clipId === "walk") {
+      const gate = canRunSteps(referencePath);
+      if (!gate.ok) {
+        log(label, gate.reason);
+        return;
+      }
+    }
+    setGenBusy(true);
+    setProgress(null);
+    setStageText(null);
+    log(label, "생성 시작 — 잠시 걸린다 (첫 회는 모델 로드로 수십 초)");
+    try {
+      if (clipId === "base") {
+        const dims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
+        const params: Record<string, unknown> = {
+          prompt: character.prompt,
+          negative: args.negative,
+          width: dims.width,
+          height: dims.height,
+        };
+        if (args.seedText.trim() !== "") params.seed = Number(args.seedText);
+        if (referencePath.trim() !== "") params.reference_image = referencePath.trim();
+        const r = await invoke<GenResult>("comfy_generate", { template: "t3_master_still", params });
+        await finishGenerate(r.image_data_url, r.seed, {
+          human: `생성 성공 — seed ${r.seed}`,
+          detail: `파일 ${r.filename} · seed ${r.seed}`,
+        });
+      } else if (clipId === "directions") {
+        const r = await invoke<T4ReportWire>("t4_generate_sheet", {
+          masterStillPath: referencePath.trim(),
+          characterPrompt: character.prompt.trim(),
+          negative: null,
+          seed: null,
+          cellSize: args.cellSize,
+          assetId: null,
+          directions: null,
+          detailBias: null,
+          outputDir: null,
+        });
+        if (!r.sheet_png_base64) throw new Error(`시트가 비었다 — 성공 ${r.success_count}/4`);
+        await finishGenerate(`data:image/png;base64,${r.sheet_png_base64}`, null, {
+          human:
+            r.success_count === 4
+              ? "사용 가능 — 4방향 정지 4컷이 모두 성공했다"
+              : `일부 실패 — 성공 ${r.success_count}/4`,
+          detail: JSON.stringify(
+            { results: r.results, gates: r.gates, shared_palette_size: r.shared_palette_size },
+            null,
+            2,
+          ),
+        });
+      } else {
+        const r = await invoke<T5Wire>("t5_generate_walksheet", {
+          masterStillPath: referencePath.trim(),
+          characterPrompt: character.prompt.trim(),
+          negative: null,
+          seed: null,
+          cellSize: 32,
+          assetId: null,
+          detailBias: null,
+          outputDir: null,
+        });
+        if (!r.sheet_png_base64) throw new Error("시트가 비었다");
+        await finishGenerate(`data:image/png;base64,${r.sheet_png_base64}`, null, {
+          human: verdictHuman(r.overall) + " — 걷기시트 · 자동 검사는 참고용 등급까지",
+          detail: JSON.stringify(
+            { rows: r.rows, registration: r.registration, walk_status: r.walk_status, overall: r.overall },
+            null,
+            2,
+          ),
+        });
+      }
+    } catch (err) {
+      const e = err as Partial<{ status: string; attempts: number; message: string }> | string;
+      if (typeof e === "object" && e !== null && "message" in e) {
+        const lab = e.status === "held" ? "보류" : "실패";
+        const msg = `${lab} — ${e.attempts}회 시도: ${e.message}`;
+        log(label, `생성 ${msg}`, String(err));
+      } else {
+        log(label, `생성 실패: ${firstLine(String(err))}`, String(err));
+      }
+    } finally {
+      setGenBusy(false);
+    }
+  }
+
+  async function approve() {
+    const dataUrl = (selectedCandidate ?? lastResult)?.dataUrl;
+    if (!character || !dataUrl) {
+      log(clipLabel(clipId), "승인할 결과가 없다 — 먼저 만든다");
+      return;
+    }
+    const label = clipLabel(clipId);
+    const spec = sheetForClip(clipId);
+    setApproveBusy(true);
+    try {
+      const r = await invoke<{ path: string }>("save_result", { dataUrl, kind: kindForClip(clipId), label });
+      const ch = characters.find((c) => c.id === character.id) ?? character;
+      const t = approvalTransition(ch, clipId, r.path, spec, playback.fps, playback.loop);
+      useProjectStore.getState().approveClip(character.id, clipId, r.path, spec, playback.fps, playback.loop);
+      log(label, `승인 — 저장: ${r.path} (원본은 버전으로 남는다)`);
+      if (t.next) {
+        const st = useProjectStore.getState();
+        st.selectCharacter(character.id);
+        st.selectClip(t.next.clipId);
+        setReferenceMap((m) => ({
+          ...m,
+          [`${character.id}:${t.next!.clipId}`]: t.next!.referencePath ?? "",
+        }));
+        log(clipLabel(t.next.clipId), referenceFillMessage(t.next));
+      } else {
+        log(label, "만들 수 있는 세 동작을 모두 승인했다");
+      }
+    } catch (e) {
+      log(label, `승인 실패: ${firstLine(String(e))}`, String(e));
+    } finally {
+      setApproveBusy(false);
+    }
+  }
+
+  function discard() {
+    if (!character) return;
+    const label = clipLabel(clipId);
+    useProjectStore.getState().discardClip(character.id, clipId);
+    setCandidatesMap((m) => ({ ...m, [clipKey]: [] }));
+    setSelectedCandidateId(null);
+    setVerdictMap((vm) => {
+      const n = { ...vm };
+      delete n[clipKey];
+      return n;
+    });
+    log(label, "버렸다 — 기록을 비웠다 (저장된 파일은 버전으로 남는다)");
+  }
+
+  // 승인본 시트를 칸별 PNG(base64)로 자른다 — 내보내기 명령의 frames 입력.
+  async function cropCellsToBase64(src: string, spec: NonNullable<SheetSpec>, cells: ExportCell[]): Promise<string[]> {
+    const img = await new Promise<HTMLImageElement>((res, rej) => {
+      const el = new Image();
+      el.onload = () => res(el);
+      el.onerror = () => rej(new Error("승인본 그림을 잘라 올릴 수 없다"));
+      el.src = src;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = spec.cell;
+    canvas.height = spec.cell;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("캔버스를 쓸 수 없다");
+    ctx.imageSmoothingEnabled = false;
+    return cells.map((c) => {
+      ctx.clearRect(0, 0, spec.cell, spec.cell);
+      ctx.drawImage(img, c.sx, c.sy, spec.cell, spec.cell, 0, 0, spec.cell, spec.cell);
+      return canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+    });
+  }
+
+  async function exportUnity() {
+    if (!character || !clip) return;
+    const label = clipLabel(clipId);
+    const spec = clip.sheet as SheetSpec | null;
+    if (!spec) {
+      log(label, "기본 한 장은 시트가 아니어서 내보내지 않는다 — 방향·걷기 동작을 고른다");
+      return;
+    }
+    if (!clip.approvedPath) {
+      log(label, "승인본이 없다 — 먼저 만들고 승인한다");
+      return;
+    }
+    const src = approvedImage;
+    if (!src) {
+      log(label, "승인본 그림을 아직 읽지 못했다 — 잠시 뒤 다시 누른다");
+      return;
+    }
+    setExportBusy(true);
+    log(label, "Unity 내보내기 시작 — 칸 자르기 · 시트 조립");
+    try {
+      const plan = exportPlan(spec);
+      const frames = await cropCellsToBase64(src, spec, plan.cells);
+      const out = await invoke<UnityOutWire>("unity_generate_deliverable", {
+        frames,
+        states: plan.states,
+        instances: plan.instances,
+        cellWidth: spec.cell,
+        cellHeight: spec.cell,
+        fps: clip.fps,
+        tileSize: spec.cell,
+        assetId: character.id,
+        gameInput: "keyboard",
+        frameVariant: "pixel",
+        curationApplied: false,
+      });
+      const r = await invoke<{ path: string }>("save_result", {
+        dataUrl: `data:image/png;base64,${out.sheet_png_base64}`,
+        kind: kindForClip(clipId),
+        label: "Unity 시트",
+      });
+      setExportList((list) =>
+        [
+          {
+            id: ++idRef.current,
+            path: r.path,
+            bytes: base64Bytes(out.sheet_png_base64),
+            at: Date.now(),
+            target: `${character.name} · ${label}`,
+          },
+          ...list,
+        ].slice(0, 100),
+      );
+      log(
+        label,
+        `Unity 내보내기 — 판정 ${g7VerdictHuman(out.g7?.verdict)} · 시트 저장: ${r.path}`,
+        out.manifest_json,
+      );
+    } catch (e) {
+      log(label, `Unity 내보내기 실패: ${firstLine(String(e))}`, String(e));
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  async function reveal(path: string) {
+    try {
+      await revealItemInDir(path);
+    } catch (e) {
+      log("내보내기", `폴더를 열지 못했다: ${firstLine(String(e))}`, String(e));
+    }
+  }
+
+  const selectClip = useCallback((id: ClipId) => {
+    useProjectStore.getState().selectClip(id);
+  }, []);
+  const selectCharacter = useCallback((id: string) => {
+    useProjectStore.getState().selectCharacter(id);
+  }, []);
+  const updatePrompt = useCallback((text: string) => {
+    const id = useProjectStore.getState().selectedCharacterId;
+    if (id) useProjectStore.getState().setCharacterPrompt(id, text);
+  }, []);
+  const addCharacter = useCallback(
+    (name: string) => {
+      const id = useProjectStore.getState().addCharacter(name, "");
+      log("트리", `캐릭터 '${name}'를 추가했다 — 프롬프트는 인스펙터에서 쓴다`);
+      void id;
+    },
+    [log],
+  );
+  const setMethodId = useCallback((id: string) => {
+    const clip = METHOD_CLIP[id];
+    if (clip) useProjectStore.getState().selectClip(clip);
+  }, []);
+
+  const image =
+    selectedCandidate?.dataUrl ??
+    (clip?.approvedPath ? approvedImage : null) ??
+    lastResult?.dataUrl ??
+    null;
+  const spec = ((clip?.sheet as SheetSpec | null) ?? null);
+  const statusLine = selectedCandidate
+    ? "후보를 크게 보고 있다 — 승인은 오른쪽 인스펙터에서 한다."
+    : loadState === "loading"
+      ? "승인본을 불러오는 중…"
+      : loadState === "missing"
+        ? "승인본 파일을 읽을 수 없다 — 트리에 '파일 없음'으로 표시했다."
+        : "";
+
+  const api: StudioApi = {
+    reachable,
+    playback,
+    onPlayback: setPlayback,
+    view,
+    onView: setView,
+    image,
+    spec,
+    statusLine,
+    candidates,
+    selectedCandidateId,
+    selectCandidate: setSelectedCandidateId,
+    character,
+    clipId,
+    selectClip,
+    selectCharacter,
+    updatePrompt,
+    addCharacter,
+    verified,
+    verifiedExists: fileExists,
+    methodId: CLIP_METHOD[clipId as keyof typeof CLIP_METHOD] ?? "character-still",
+    setMethodId,
+    referencePath,
+    setReferencePath: (v) => setReferenceMap((m) => ({ ...m, [clipKey]: v })),
+    genBusy,
+    approveBusy,
+    progress,
+    stageText,
+    verdict,
+    lastResult,
+    generate: (args) => void generate(args),
+    approve: () => void approve(),
+    discard,
+    exportBusy,
+    exportUnity: () => void exportUnity(),
+    exportList,
+    reveal,
+    consoleList,
+    log,
+  };
+
+  return <StudioCtx.Provider value={api}>{children}</StudioCtx.Provider>;
+}
+
+// --- 중앙 — 뷰포트 + 컨트롤 + 후보 띠 ----------------------------------------
+
+export function CharacterCenter() {
+  const s = useStudio();
+  const count = frameCount(s.spec);
+  return (
+    <div className="viewport-stack">
+      <Viewport
+        image={s.image}
+        sheet={s.spec}
+        playback={s.playback}
+        onPlayback={s.onPlayback}
+        view={s.view}
+        onView={s.onView}
+      />
+      <ViewportControls
+        playback={s.playback}
+        onPlayback={s.onPlayback}
+        view={s.view}
+        onView={s.onView}
+        count={count}
+      />
+      {s.statusLine !== "" && <p className="muted vp-status">{s.statusLine}</p>}
+      <div className="candidate-strip-wrap">
+        <div className="candidate-head">
+          <span className="tree-note">후보 {s.candidates.length}</span>
+          <span className="muted">
+            {s.candidates.length > 0
+              ? "눌러 크게 본다 · 승인은 오른쪽 인스펙터에서"
+              : "이번에 만든 결과가 여기에 모인다"}
+          </span>
+        </div>
+        {s.candidates.length > 0 && (
+          <div className="candidate-strip">
+            {s.candidates.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
+                onClick={() => s.selectCandidate(c.id === s.selectedCandidateId ? null : c.id)}
+                title={c.label}
+              >
+                <img src={c.dataUrl} alt={c.label} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// --- 좌측 '방법' 탭 — 인스펙터 방법 선택과 연결 --------------------------------
+
+export function StudioMethodsTab({ screen }: { screen: ScreenId }) {
+  const s = useStudio();
+  if (screen !== "character") {
+    return <p className="muted">이 화면의 방법 카드는 다음 단계에서 인스펙터와 연결된다.</p>;
+  }
+  return (
+    <>
+      <MethodsRow screen="character" selected={s.methodId} onSelect={s.setMethodId} />
+      <p className="muted tree-hint">카드를 누르면 인스펙터 '만들기'가 그 방법으로 바뀐다.</p>
+    </>
+  );
+}
+
+// --- 내부 도우미 --------------------------------------------------------------
+
+function phaseLabel(p: string): string {
+  return p === "generating"
+    ? "생성"
+    : p === "processing"
+      ? "후처리"
+      : p === "palette"
+        ? "팔레트 통일"
+        : p === "assembling"
+          ? "조립"
+          : "완료";
+}

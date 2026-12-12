@@ -1,28 +1,28 @@
 // 스튜디오 뼈대 — 툴바 + 좌·중·우·하단 4영역. 배치·전환·리사이즈만 담당한다.
+// 캐릭터 화면의 결합(트리·뷰포트·인스펙터·하단)은 StudioProvider 가 상태를
+// 갖고 각 패널 컴포넌트가 그린다 — 이 파일은 배치와 전환만 한다 (결합 카드).
 
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 import "./studio/studio.css";
 import { Toolbar } from "./studio/Toolbar";
-import { ProjectTree } from "./studio/ProjectTree";
+import { LeftPanel } from "./studio/LeftPanel";
 import { BottomPanel, type BottomTab } from "./studio/BottomPanel";
 import { PanelResizer } from "./studio/PanelResizer";
 import { useStudioLayout } from "./studio/layout";
-import { useUIStore, type ScreenId } from "./state/uiStore";
+import { StudioProvider, CharacterCenter } from "./studio/CharacterStudio";
+import { Inspector } from "./studio/Inspector";
+import { useUIStore } from "./state/uiStore";
 import type { ComfyStatus, GpuInfo, QueueItemWire, RuntimeInfo } from "./wire";
-import { MethodsRow } from "./components/MethodCard";
 import { QueueDrawer } from "./components/QueueDrawer";
 import IconsScreen from "./screens/Icons";
-import CharacterScreen from "./screens/Character";
 import TilesScreen from "./screens/Tiles";
 import TexturesScreen from "./screens/Textures";
 import VfxScreen from "./screens/Vfx";
 import Review from "./screens/Review";
 import LibraryScreen from "./screens/Library";
 import SettingsScreen from "./screens/Settings";
-
-const MAKE_SCREENS: ScreenId[] = ["icons", "character", "tiles", "textures", "vfx"];
 
 export default function App() {
   const { screen, setScreen } = useUIStore();
@@ -33,7 +33,6 @@ export default function App() {
   const [queue, setQueue] = useState<QueueItemWire[] | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [bottomTab, setBottomTab] = useState<BottomTab>("timeline");
-  const [leftTab, setLeftTab] = useState<"project" | "method">("project");
 
   // ComfyUI 연결 상태 — 3초 간격 재확인 (툴바 배지).
   const refresh = useCallback(async () => {
@@ -65,84 +64,69 @@ export default function App() {
   const reachable = status?.reachable ?? false;
   const queued = queue?.filter((q) => q.status === "queued").length ?? 0;
   const running = queue?.filter((q) => q.status === "running").length ?? 0;
-  const isMakeScreen = MAKE_SCREENS.includes(screen);
 
   return (
     <div className="studio-shell">
       <QueueDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
-      <Toolbar
-        screen={screen}
-        onScreen={setScreen}
-        reachable={reachable}
-        status={status}
-        queued={queued}
-        running={running}
-        onOpenQueue={() => setDrawerOpen(true)}
-        onExportTab={() => setBottomTab("export")}
-      />
-      <div className="studio-main">
-        <aside className="studio-left" style={{ width: layout.left }}>
-          <div className="panel-tabs">
-            <button
-              type="button"
-              className={`panel-tab${leftTab === "project" ? " panel-tab-active" : ""}`}
-              onClick={() => setLeftTab("project")}
-            >
-              프로젝트
-            </button>
-            <button
-              type="button"
-              className={`panel-tab${leftTab === "method" ? " panel-tab-active" : ""}`}
-              onClick={() => setLeftTab("method")}
-            >
-              방법
-            </button>
-          </div>
-          {leftTab === "project" ? (
-            <ProjectTree onScreen={setScreen} />
-          ) : isMakeScreen ? (
-            <>
-              <MethodsRow screen={screen as "icons"} selected={null} onSelect={() => setScreen(screen)} />
-              <p className="muted">방법 선택은 다음 단계에서 인스펙터와 연결됩니다.</p>
-            </>
-          ) : (
-            <p className="muted">이 화면에는 방법 카드가 없다.</p>
-          )}
-        </aside>
-        <PanelResizer axis="x" onDelta={(d) => setLayout({ left: layout.left + d })} />
-        <main className="studio-center">
-          {!reachable && status !== null && (
-            <div className="banner">
-              생성 화면을 쓰려면 먼저 ComfyUI를 기동해야 한다.
-              <button type="button" onClick={() => setScreen("settings")}>
-                설정으로
-              </button>
-            </div>
-          )}
-          {screen === "icons" && <IconsScreen reachable={reachable} />}
-          {screen === "character" && <CharacterScreen reachable={reachable} />}
-          {screen === "tiles" && <TilesScreen reachable={reachable} />}
-          {screen === "textures" && <TexturesScreen reachable={reachable} />}
-          {screen === "vfx" && <VfxScreen />}
-          {screen === "review" && <Review />}
-          {screen === "library" && <LibraryScreen reachable={reachable} />}
-          {screen === "settings" && (
-            <SettingsScreen
-              reachable={reachable}
-              status={status}
-              gpus={gpus}
-              runtime={runtime}
-              refresh={refresh}
-            />
-          )}
-        </main>
-        <PanelResizer axis="x" onDelta={(d) => setLayout({ right: layout.right - d })} />
-        <aside className="studio-right" style={{ width: layout.right }}>
-          <p className="inspector-placeholder">인스펙터 — 다음 단계에서 채워집니다</p>
-        </aside>
-      </div>
-      <PanelResizer axis="y" onDelta={(d) => setLayout({ bottom: layout.bottom - d })} />
-      <BottomPanel height={layout.bottom} tab={bottomTab} onTab={setBottomTab} />
+      <StudioProvider reachable={reachable}>
+        <Toolbar
+          screen={screen}
+          onScreen={setScreen}
+          reachable={reachable}
+          status={status}
+          queued={queued}
+          running={running}
+          onOpenQueue={() => setDrawerOpen(true)}
+          onExportTab={() => setBottomTab("export")}
+        />
+        <div className="studio-main">
+          <aside className="studio-left" style={{ width: layout.left }}>
+            <LeftPanel screen={screen} onScreen={setScreen} />
+          </aside>
+          <PanelResizer axis="x" onDelta={(d) => setLayout({ left: layout.left + d })} />
+          <main className="studio-center">
+            {!reachable && status !== null && (
+              <div className="banner">
+                생성 화면을 쓰려면 먼저 ComfyUI를 기동해야 한다.
+                <button type="button" onClick={() => setScreen("settings")}>
+                  설정으로
+                </button>
+              </div>
+            )}
+            {screen === "character" ? (
+              <CharacterCenter />
+            ) : (
+              <>
+                {screen === "icons" && <IconsScreen reachable={reachable} />}
+                {screen === "tiles" && <TilesScreen reachable={reachable} />}
+                {screen === "textures" && <TexturesScreen reachable={reachable} />}
+                {screen === "vfx" && <VfxScreen />}
+                {screen === "review" && <Review />}
+                {screen === "library" && <LibraryScreen reachable={reachable} />}
+                {screen === "settings" && (
+                  <SettingsScreen
+                    reachable={reachable}
+                    status={status}
+                    gpus={gpus}
+                    runtime={runtime}
+                    refresh={refresh}
+                  />
+                )}
+              </>
+            )}
+          </main>
+          <PanelResizer axis="x" onDelta={(d) => setLayout({ right: layout.right - d })} />
+          <aside className="studio-right" style={{ width: layout.right }}>
+            {screen === "character" ? (
+              <Inspector />
+            ) : (
+              <p className="inspector-placeholder">인스펙터 — 다음 단계에서 채워집니다</p>
+            )}
+          </aside>
+        </div>
+        <PanelResizer axis="y" onDelta={(d) => setLayout({ bottom: layout.bottom - d })} />
+        <BottomPanel height={layout.bottom} tab={bottomTab} onTab={setBottomTab} />
+      </StudioProvider>
     </div>
   );
 }

@@ -12,7 +12,6 @@ import {
   type Approval,
   type Approvals,
 } from "./workStore";
-import { CHARACTER_STEPS } from "../screens/Character";
 import { dimsFor } from "../components/GenerationSettings";
 import { METHODS } from "../catalog/methods";
 
@@ -84,13 +83,9 @@ describe("입력 부족 안내 — 기본 한 장 없이 ②·③ 실행 금지"
   });
 });
 
-describe("캐릭터 ① UI 존재 + 기본 해상도 832×1216", () => {
-  it("단계 구조에 ① 기본 한 장이 있고 기본 해상도가 832×1216이다", () => {
-    expect(CHARACTER_STEPS.length).toBe(3);
-    expect(CHARACTER_STEPS[0].step).toContain("① 기본 한 장");
-    expect(CHARACTER_STEPS[0].dims).toEqual({ width: 832, height: 1216 });
-  });
-
+describe("캐릭터 ① 기본 해상도 832×1216", () => {
+  // 참고: 단계 구조 상수(CHARACTER_STEPS)는 캐릭터 스튜디오 결합에서
+  // src/studio/studioLogic.ts(BASE_DIMS)로 옮겼다 — 화면 파일은 지워졌다.
   it("기본 해상도는 카탈로그 defaultDims와도 일치한다 (전역 1024² 통합 금지)", () => {
     const still = METHODS.find((m) => m.id === "character-still");
     expect(still?.defaultDims).toEqual({ width: 832, height: 1216 });
