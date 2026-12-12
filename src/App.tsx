@@ -102,11 +102,7 @@ export default function App() {
             <ProjectTree onScreen={setScreen} />
           ) : isMakeScreen ? (
             <>
-              <MethodsRow
-                screen={screen as "icons"}
-                selected={null}
-                onSelect={() => setScreen(screen)}
-              />
+              <MethodsRow screen={screen as "icons"} selected={null} onSelect={() => setScreen(screen)} />
               <p className="muted">방법 선택은 다음 단계에서 인스펙터와 연결됩니다.</p>
             </>
           ) : (
