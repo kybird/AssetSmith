@@ -28,7 +28,9 @@ base64 = "0.22"
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+# 미리보기(preview.rs)가 jpg·webp 파일도 열어야 한다 — png 기본에 디코더 2개 추가
+# (권한·설정 변경 아님 — 디코더 피처만, 카드 미리보기 2026-12-12).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 serde_yaml = "0.9"
 rusqlite = { version = "0.32", features = ["bundled"] }
 png = "0.18"

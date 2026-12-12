@@ -1,0 +1,521 @@
+//! 미리보기 — image_preview·save_result (설계 §6·§11, 카드 2026-12-12).
+//!
+//! 경로 문자열만 보이던 곳에 실제 그림이 보이게 하는 두 명령의 본체. 명령 래퍼는
+//! lib.rs가 담당하고 이 모듈은 순수 로직(디렉터리 주입 — 테스트가 전역 상태 없이
+//! 돈다, t5의 `_in` 계열과 동일 관습)을 담당한다.
+//!
+//! ## image_preview 계약
+//! - **형식 화이트리스트는 확장자가 아니라 내용으로 판정한다** — with_guessed_format
+//!   이 감지한 실제 형식이 png·jpg·webp일 때만 연다. .png로 위장한 텍스트·gif는
+//!   사람 말 오류로 거절된다.
+//! - 긴 변을 `max_edge`(기본 512, 상한 2048) 이하로 축소한 PNG data_url +
+//!   width·height를 돌려준다. **축소 전용** — 원본이 더 작으면 절대 확대하지 않는다.
+//! - 디코드 메모리 상한(image `Limits`) — 압축 폭탄(수백 MB로 부풀던 이미지)이
+//!   UI를 느리게 하지 못하게 한다.
+//! - **읽기 전용** — 디스크에 아무것도 쓰지 않으므로 InputGuard(입력 지문·출력
+//!   겹침 검사, recovery.rs)가 적용될 자리가 없다.
+//!
+//! ## save_result 계약
+//! - `data:image/png;base64,` 접두 검증·제거 → base64 디코드 → PNG 시그니처 확인 →
+//!   `<app_data_dir>/작업/<kind>/<label>-<시각>.png` 저장 → `{path}` 반환.
+//! - **같은 이름 절대 미덮어쓰기** — `create_new(true)` 원자 기록으로 존재 검사와
+//!   기록 사이의 경쟁에서도 덮어쓰기가 구조적으로 못 일어난다. 겹치면 밀리초
+//!   시각 뒤에 연번(`-1`, `-2`, … 상한 999)을 붙인다.
+//! - kind 화이트리스트(경로 탈출 방지 — kind가 경로 컴포넌트가 되므로 목록 밖은
+//!   loud reject), label 살균(파일명 안전 문자만 — 나머지 `_` 치환, 길이 상한).
+//! - 입력이 파일이 아니라 메모리 data URL이고 출력 루트가 앱 데이터 폴더로
+//!   강제되므로 사용자 입력 파일과 겹칠(정션 착지 포함) 경로가 없다 — InputGuard
+//!   계약(recovery.rs)은 이 명령에 해당 없다. 다른 로컬 입력을 읽는 변형이 오면
+//!   그때 InputGuard를 붙인다(t4/t5/adopt가 하는 방식).
+//!
+//! [경계] 생성 파이프라인·게이트·기존 명령 시그니처 불변. capabilities·
+//! tauri.conf 권한 추가 없음 — 파일 자산 프로토콜·fs 플러그인을 쓰지 않는다
+//! (설계 §6 "보는 것이 쓰이는 것이다").
+
+use base64::Engine;
+use std::path::Path;
+
+/// 긴 변 기본값 — 설계 §6 "긴 변 기본 512px".
+pub(crate) const DEFAULT_MAX_EDGE: u32 = 512;
+/// 긴 변 상한 — 이 이상 요청은 클램프하지 않고 loud reject (기존 셀 크기 계약과 동일).
+pub(crate) const MAX_EDGE_CAP: u32 = 2048;
+/// save_result가 받는 종류 화이트리스트 — kind로 경로를 조립하므로 목록 밖은
+/// 전부 거절한다 (`..`·절대경로·임의 하위폴더가 경로 조립에 못 들어간다).
+pub(crate) const RESULT_KINDS: [&str; 7] = [
+    "character_master",
+    "character_directions",
+    "character_walk",
+    "icon",
+    "tileset",
+    "texture",
+    "vfx",
+];
+/// label 길이 상한(문자 수) — 파일명·화면 폭 폭주 방지.
+pub(crate) const LABEL_MAX_CHARS: usize = 64;
+/// 디코드 메모리 상한 — 디코더가 할당할 수 있는 총 바이트. 128MB면 ~12500² RGBA
+/// 수준까지 허용한다(생성 원본 1024~2048px 대비 충분히 넉넉, 폭탄은 걸린다).
+const DECODE_MAX_ALLOC: u64 = 128 * 1024 * 1024;
+/// 디코드 한 변 상한 — 비정상 종횡비(1px × 10억px류) 방어.
+const DECODE_MAX_DIM: u32 = 16384;
+/// 연번 상한 — 같은 밀리초에 1000번 저장은 비정상 사용이다 (무한 루프 방어).
+const SEQ_MAX: u32 = 999;
+
+/// image_preview 본체 — lib.rs 명령 래퍼가 소비한다.
+pub fn image_preview_data(path: &str, max_edge: Option<u32>) -> Result<serde_json::Value, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("미리볼 파일 경로가 비어 있다 — 파일을 먼저 고르시오".into());
+    }
+    let max_edge = max_edge.unwrap_or(DEFAULT_MAX_EDGE);
+    if max_edge == 0 || max_edge > MAX_EDGE_CAP {
+        return Err(format!(
+            "max_edge {max_edge}는 범위 밖이다 — 1~{MAX_EDGE_CAP} (loud reject, 클램프 금지)"
+        ));
+    }
+    let p = Path::new(path);
+    if !p.is_file() {
+        return Err(format!("파일이 없다: {path} — 경로를 확인하시오"));
+    }
+    let mut opened = image::ImageReader::open(p)
+        .map_err(|e| format!("이 파일을 열 수 없다: {path} — {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("이 파일을 열 수 없다: {path} — {e}"))?;
+    // 형식 화이트리스트 — 내용으로 판정 (확장자 위장은 여기서 걸린다).
+    let detected = opened.format();
+    match detected {
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => {}
+        other => {
+            let seen = other
+                .map(|f| format!("{f:?}"))
+                .unwrap_or_else(|| "알 수 없음".to_string());
+            return Err(format!(
+                "이 파일을 열 수 없다: {path} — png·jpg·webp만 미리보기를 지원한다 (감지된 형식: {seen})"
+            ));
+        }
+    }
+    // 디코드 메모리 상한 — Limits는 non_exhaustive라 구조식 생성이 못 되고
+    // default 뒤 필드 변경으로 건다. `limits()`는 유닛 반환 — 문장 호출.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(DECODE_MAX_DIM);
+    limits.max_image_height = Some(DECODE_MAX_DIM);
+    limits.max_alloc = Some(DECODE_MAX_ALLOC);
+    opened.limits(limits); // 유닛 반환 — 문장 호출 (&mut self)
+    let img = opened.decode().map_err(|e| {
+        format!("이 파일을 열 수 없다: {path} — 이미지가 아니거나 손상됐다 ({e})")
+    })?;
+    // 축소 전용 — 긴 변만 max_edge 이하로. 더 작은 원본은 그대로(확대 금지).
+    let out = if img.width().max(img.height()) > max_edge {
+        img.resize(max_edge, max_edge, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let (w, h) = (out.width(), out.height());
+    let mut png: Vec<u8> = Vec::new();
+    out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| format!("미리보기 PNG 인코딩 실패: {e}"))?;
+    Ok(serde_json::json!({
+        "data_url": format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        ),
+        "width": w,
+        "height": h,
+    }))
+}
+
+/// label 살균 — 파일명 안전 문자만 남긴다. 허용: ASCII 영숫자·한글 완성형
+/// (U+AC00–U+D7A3)·`-`·`_`·`.`. 나머지(경로 분리자·제어문자·따옴표 포함)는 전부
+/// `_` 치환 — label로는 절대 경로 탈출이 못 한다. 길이 상한 64자(초과 절단),
+/// 끝의 점·공백은 제거(Windows가 무시·문제를 일으키는 트레일링). 살균 뒤 빈
+/// label은 "result" 폴백.
+pub(crate) fn sanitize_label(label: &str) -> String {
+    let mut out: String = label
+        .trim()
+        .chars()
+        .take(LABEL_MAX_CHARS)
+        .map(|c| {
+            let safe = c.is_ascii_alphanumeric()
+                || matches!(c, '-' | '_' | '.')
+                || ('\u{AC00}'..='\u{D7A3}').contains(&c);
+            if safe { c } else { '_' }
+        })
+        .collect();
+    while out.ends_with('.') || out.ends_with(' ') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out = "result".to_string();
+    }
+    out
+}
+
+/// save_result 본체 — 루트를 주입받는다(테스트 격리·app_data_dir 통일 계약).
+/// lib.rs 명령 래퍼가 `kenney_indexer::app_data_dir()`을 넣는다.
+pub fn save_result_into(
+    root: &Path,
+    data_url: &str,
+    kind: &str,
+    label: &str,
+) -> Result<serde_json::Value, String> {
+    let kind = kind.trim();
+    if !RESULT_KINDS.contains(&kind) {
+        return Err(format!(
+            "모르는 결과 종류 '{kind}' — {} 중 하나다 (loud reject)",
+            RESULT_KINDS.join("|")
+        ));
+    }
+    const PNG_PREFIX: &str = "data:image/png;base64,";
+    let body = data_url
+        .trim()
+        .strip_prefix(PNG_PREFIX)
+        .ok_or_else(|| {
+            format!(
+                "결과는 {PNG_PREFIX} 형태의 data URL이어야 한다 — 접두가 다른 입력은 저장하지 않는다 (loud reject)"
+            )
+        })?;
+    if body.is_empty() {
+        return Err("data URL 본문이 비어 있다 — 저장할 PNG가 없다".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body.as_bytes())
+        .map_err(|e| format!("PNG base64 디코딩 실패: {e}"))?;
+    // PNG 시그니처 확인 — 접두는 png인데 본문이 다른 형식인 위장 입력 차단.
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Err(
+            "본문이 PNG가 아니다 — data:image/png 접두와 실제 내용이 일치해야 한다 (loud reject)"
+                .into(),
+        );
+    }
+    let label = sanitize_label(label);
+    let dir = root.join("작업").join(kind);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("작업 폴더 생성 실패 {}: {e}", dir.display()))?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    // 원자 기록 — create_new(true)는 이미 있으면 AlreadyExists로 실패하므로
+    // 존재 검사→기록 사이 경쟁에서도 덮어쓰기가 구조적으로 못 일어난다.
+    let mut seq = 0u32;
+    loop {
+        let candidate = if seq == 0 {
+            dir.join(format!("{label}-{millis}.png"))
+        } else {
+            dir.join(format!("{label}-{millis}-{seq}.png"))
+        };
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                seq += 1;
+                if seq > SEQ_MAX {
+                    return Err(format!(
+                        "저장 연번 상한({SEQ_MAX}) 초과 — 같은 이름이 {SEQ_MAX}개는 비정상이다: {label}"
+                    ));
+                }
+                continue;
+            }
+            Err(e) => return Err(format!("PNG 저장 실패 {}: {e}", candidate.display())),
+        };
+        use std::io::Write;
+        file.write_all(&bytes)
+            .map_err(|e| format!("PNG 저장 실패 {}: {e}", candidate.display()))?;
+        return Ok(serde_json::json!({
+            "path": candidate.display().to_string(),
+        }));
+    }
+}
+
+// ── 테스트 ───────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+    use std::path::PathBuf;
+
+    /// 임시 디렉터리 헬퍼 — 테스트만 임시 디렉터리에서 실행(안전 규칙, adopt.rs 동일).
+    fn tempdir(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "preview-test-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    /// 작은 PNG 작성 — lib.rs write_sample_png와 동일 방식(단색 RGBA).
+    fn write_png(path: &Path, w: u32, h: u32, rgba: [u8; 4]) {
+        let mut img = image::RgbaImage::new(w, h);
+        for p in img.pixels_mut() {
+            *p = image::Rgba(rgba);
+        }
+        img.save(path).unwrap();
+    }
+
+    /// 메모리에서 작은 PNG data_url 만들기 — save_result 입력 픽스처.
+    fn png_data_url(w: u32, h: u32) -> String {
+        let mut img = image::RgbaImage::new(w, h);
+        for (i, p) in img.pixels_mut().enumerate() {
+            *p = image::Rgba([(i % 256) as u8, 128, 64, 255]);
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&buf)
+        )
+    }
+
+    // ── image_preview ────────────────────────────────────────────────
+
+    /// AC#1 — 축소: 긴 변이 max_edge 이하로 줄고 종횡비가 보존된다.
+    #[test]
+    fn preview_downscales_long_edge_under_max() {
+        let dir = tempdir("down");
+        let f = dir.join("big.png");
+        write_png(&f, 1024, 512, [200, 40, 40, 255]);
+        let r = image_preview_data(f.to_str().unwrap(), Some(256)).unwrap();
+        assert_eq!(r["width"], 256, "{r}");
+        assert_eq!(r["height"], 128, "{r}");
+        let url = r["data_url"].as_str().unwrap();
+        assert!(url.starts_with("data:image/png;base64,"), "{url}");
+        // 본문이 실제 PNG인지 — 접두 제거 뒤 시그니처 확인.
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(url.split(',').nth(1).unwrap())
+            .unwrap();
+        assert!(body.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 축소 전용 — 원본이 max_edge보다 작으면 확대하지 않는다.
+    #[test]
+    fn preview_never_enlarges_small_image() {
+        let dir = tempdir("nogrow");
+        let f = dir.join("small.png");
+        write_png(&f, 64, 32, [40, 40, 200, 255]);
+        let r = image_preview_data(f.to_str().unwrap(), Some(512)).unwrap();
+        assert_eq!(r["width"], 64, "{r}");
+        assert_eq!(r["height"], 32, "{r}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 기본값 — max_edge 생략 시 512로 축소한다 (카드: 기본 512).
+    #[test]
+    fn preview_default_max_edge_is_512() {
+        let dir = tempdir("defedge");
+        let f = dir.join("mid.png");
+        write_png(&f, 1024, 1024, [10, 200, 10, 255]);
+        let r = image_preview_data(f.to_str().unwrap(), None).unwrap();
+        assert_eq!(r["width"], 512, "{r}");
+        assert_eq!(r["height"], 512, "{r}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// jpg도 연다 — 화이트리스트 형식 3종 중 jpeg (확장자가 아니라 내용 판정).
+    #[test]
+    fn preview_accepts_jpeg_content() {
+        let dir = tempdir("jpeg");
+        let f = dir.join("photo.png"); // 확장자 위장 — 내용이 jpeg면 연다
+        // JPEG는 알파가 없다 — RGB 픽스처.
+        let mut img = image::RgbImage::new(400, 200);
+        for p in img.pixels_mut() {
+            *p = image::Rgb([255, 210, 0]);
+        }
+        img.save_with_format(&f, image::ImageFormat::Jpeg).unwrap();
+        let r = image_preview_data(f.to_str().unwrap(), Some(100)).unwrap();
+        assert_eq!(r["width"], 100, "{r}");
+        assert_eq!(r["height"], 50, "{r}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// webp도 연다 — 화이트리스트 형식 3종 중 webp.
+    #[test]
+    fn preview_accepts_webp_content() {
+        let dir = tempdir("webp");
+        let f = dir.join("still.webp");
+        let mut img = image::RgbaImage::new(300, 300);
+        for p in img.pixels_mut() {
+            *p = image::Rgba([0, 255, 255, 255]);
+        }
+        img.save_with_format(&f, image::ImageFormat::WebP).unwrap();
+        let r = image_preview_data(f.to_str().unwrap(), Some(150)).unwrap();
+        assert_eq!(r["width"], 150, "{r}");
+        assert_eq!(r["height"], 150, "{r}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// AC#2 — 없는 파일은 사람 말 오류.
+    #[test]
+    fn preview_missing_file_is_human_error() {
+        let dir = tempdir("missing");
+        let f = dir.join("없는-파일.png");
+        let err = image_preview_data(f.to_str().unwrap(), None).unwrap_err();
+        assert!(err.contains("파일이 없다"), "{err}");
+        assert!(err.contains("없는-파일.png"), "{err}");
+        // 빈 경로·범위 밖 max_edge도 loud.
+        assert!(image_preview_data("   ", None).unwrap_err().contains("비어 있다"));
+        let e0 = image_preview_data("/x.png", Some(0)).unwrap_err();
+        assert!(e0.contains("범위 밖"), "{e0}");
+        let e2049 = image_preview_data("/x.png", Some(2049)).unwrap_err();
+        assert!(e2049.contains("범위 밖"), "{e2049}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// AC#2 — 텍스트 파일(.png 위장)은 사람 말 오류.
+    #[test]
+    fn preview_text_file_is_human_error() {
+        let dir = tempdir("text");
+        let f = dir.join("fake.png");
+        std::fs::write(&f, "이것은 이미지가 아니라 텍스트다\n".repeat(10)).unwrap();
+        let err = image_preview_data(f.to_str().unwrap(), None).unwrap_err();
+        assert!(err.contains("이 파일을 열 수 없다"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 화이트리스트 밖 형식 — 정상 이미지여도 gif는 거절한다 (png·jpg·webp만).
+    #[test]
+    fn preview_rejects_non_whitelisted_format() {
+        let dir = tempdir("gif");
+        let f = dir.join("classic.gif");
+        // 정통 1×1 GIF (GIF89a, 2색 GCT, GCE, LZW 데이터) — image가 Gif로 디코드한다.
+        std::fs::write(&f, [
+            b'G', b'I', b'F', b'8', b'9', b'a', 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x21, 0xF9, 0x04, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02,
+            0x44, 0x01, 0x00, 0x3B,
+        ])
+        .unwrap();
+        let err = image_preview_data(f.to_str().unwrap(), None).unwrap_err();
+        assert!(
+            err.contains("png·jpg·webp만"),
+            "gif는 화이트리스트 밖이어야 한다: {err}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── save_result ──────────────────────────────────────────────────
+
+    /// AC#3 — 저장: 작업/<kind>/ 아래 PNG로 저장되고 경로를 돌려준다.
+    #[test]
+    fn save_result_writes_png_under_kind_dir() {
+        let root = tempdir("save");
+        let url = png_data_url(48, 16);
+        let r = save_result_into(&root, &url, "icon", "red potion").unwrap();
+        let path = r["path"].as_str().unwrap();
+        let p = Path::new(path);
+        assert!(p.is_file(), "{path}");
+        assert_eq!(p.parent().unwrap(), root.join("작업").join("icon"), "{path}");
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("red_potion-"), "공백은 _ 치환: {name}");
+        assert!(name.ends_with(".png"), "{name}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// AC#3 — 같은 이름 절대 미덮어쓰기: 두 번 저장하면 두 파일이 모두 살아있다.
+    #[test]
+    fn save_result_never_overwrites() {
+        let root = tempdir("nukill");
+        let url1 = png_data_url(8, 8);
+        let url2 = png_data_url(16, 16);
+        let r1 = save_result_into(&root, &url1, "tileset", "grass").unwrap();
+        let r2 = save_result_into(&root, &url2, "tileset", "grass").unwrap();
+        let p1 = r1["path"].as_str().unwrap();
+        let p2 = r2["path"].as_str().unwrap();
+        assert_ne!(p1, p2, "같은 label이면 연번으로 구분 — {p1} vs {p2}");
+        // 첫 파일은 첫 내용 그대로 — 덮어써지지 않았다.
+        let first_body = base64::engine::general_purpose::STANDARD
+            .decode(url1.split(',').nth(1).unwrap())
+            .unwrap();
+        assert_eq!(std::fs::read(p1).unwrap(), first_body, "첫 파일 무손상");
+        assert!(Path::new(p2).is_file());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// kind 화이트리스트 밖은 loud reject — 목록 밖·경로 조립 시도 모두.
+    #[test]
+    fn save_result_rejects_unknown_kind() {
+        let root = tempdir("kind");
+        let url = png_data_url(4, 4);
+        let e = save_result_into(&root, &url, "enemy", "goblin").unwrap_err();
+        assert!(e.contains("loud reject"), "{e}");
+        // kind로 경로 탈출 시도 — ".."·슬래시가 섞인 kind는 목록에 없으므로 거절.
+        let e2 = save_result_into(&root, &url, "icon/../evil", "x").unwrap_err();
+        assert!(e2.contains("loud reject"), "{e2}");
+        // 접두 검증 — png 접두가 아닌 data URL은 거절.
+        let e3 = save_result_into(&root, "data:image/jpeg;base64,AAAA", "icon", "x").unwrap_err();
+        assert!(e3.contains("data:image/png;base64,"), "{e3}");
+        // PNG 시그니처 위장 — 접두는 png인데 본문은 PNG가 아님.
+        let fake = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"not-a-png")
+        );
+        let e4 = save_result_into(&root, &fake, "icon", "x").unwrap_err();
+        assert!(e4.contains("PNG가 아니다"), "{e4}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// label 살균 — 분리자·따옴표·한글 유지·빈 폴백. 저장물은 kind 폴더를 못 벗어난다.
+    #[test]
+    fn save_result_sanitizes_label_and_blocks_traversal() {
+        let root = tempdir("label");
+        let url = png_data_url(4, 4);
+        // 경로 탈출 시도 label — ".."·슬래시는 전부 치환되어 kind 폴더 안에 착지한다.
+        let r = save_result_into(&root, &url, "vfx", "../../evil").unwrap();
+        let p = Path::new(r["path"].as_str().unwrap());
+        assert_eq!(
+            p.parent().unwrap(),
+            root.join("작업").join("vfx"),
+            "탈출 label도 kind 폴더 안에: {r}"
+        );
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') || ('\u{AC00}'..='\u{D7A3}').contains(&c)),
+            "파일명 안전 문자만: {name}"
+        );
+        // 점은 허용 문자(버전 라벨 "v1.2" 보호) — 슬래시만 _ 치환된다.
+        // 부모 단언이 이미 통과했으므로 ".."이 섞여도 단일 파일명일 뿐, 탈출 없다.
+        assert!(name.starts_with(".._.._evil-"), "분리자는 _ 치환: {name}");
+        // 한글 label은 보존된다.
+        let r2 = save_result_into(&root, &url, "icon", "물약").unwrap();
+        let name2 = Path::new(r2["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(name2.starts_with("물약-"), "한글 유지: {name2}");
+        // 전부 점이면 끝 점 제거 뒤 빈 것과 같아 "result" 폴백 — 빈 파일명 방지.
+        let r3 = save_result_into(&root, &url, "texture", "..").unwrap();
+        let name3 = Path::new(r3["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(name3.starts_with("result-"), "빈 폴백: {name3}");
+        // 위험 문자만의 label은 _ 치환으로 살아남는다(빈 폴백이 아님).
+        let r3b = save_result_into(&root, &url, "texture", "///").unwrap();
+        let name3b = Path::new(r3b["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(name3b.starts_with("___-"), "위험 문자는 _ 치환: {name3b}");
+        // 길이 상한 — 100자 label은 64자로 절단.
+        let long = "a".repeat(100);
+        let r4 = save_result_into(&root, &url, "character_master", &long).unwrap();
+        let name4 = Path::new(r4["path"].as_str().unwrap())
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(name4.len() <= format!("a").repeat(64).len() + "-9999999999999".len(), "{name4}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

@@ -6,6 +6,7 @@ mod kenney_indexer;
 #[cfg(test)]
 mod regression;
 mod queue;
+mod preview;
 mod recovery;
 mod style_anchor;
 mod t4;
@@ -1144,6 +1145,24 @@ fn kenney_stats() -> Result<kenney_indexer::IndexStats, String> {
     kenney_indexer::index_stats(&conn, "kenney.nl")
 }
 
+// ── 미리보기 (M-화면재구성 — 경로만 보이던 곳에 실제 그림, 설계 §6·§11) ──
+
+/// 파일 경로 → 축소 PNG data_url + 가로세로. png·jpg·webp(내용 판정)만 열고
+/// 긴 변은 max_edge(기본 512, 상한 2048) 이하로 줄인다 — 큰 파일도 화면이
+/// 느려지지 않게. 읽기 전용 — 디스크에 아무것도 쓰지 않는다.
+#[tauri::command]
+fn image_preview(path: String, max_edge: Option<u32>) -> Result<serde_json::Value, String> {
+    preview::image_preview_data(&path, max_edge)
+}
+
+/// 결과 저장 — data:image/png;base64 data URL → 앱 데이터 폴더 아래
+/// 작업/<kind>/<label>-<시각>.png → {path}. 같은 이름 절대 미덮어쓰기(연번),
+/// kind 화이트리스트·label 살균은 preview.rs가 담당한다.
+#[tauri::command]
+fn save_result(data_url: String, kind: String, label: String) -> Result<serde_json::Value, String> {
+    preview::save_result_into(&kenney_indexer::app_data_dir(), &data_url, &kind, &label)
+}
+
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
@@ -1584,6 +1603,8 @@ pub fn run() {
             kenney_contact_sheet,
             kenney_adopt,
             kenney_stats,
+            image_preview,
+            save_result,
             queue_gpu_plan,
             queue_list,
             queue_enqueue,
