@@ -1,10 +1,11 @@
 ---
 title: 아이콘·타일·텍스처·VFX 화면
-status: todo
+status: superseded
 ordinal: 60000
 created: 2026-12-12
 depends_on: ["캐릭터 화면 — 3단계와 승인 흐름"]
 milestone: 화면 재구성 — 만들 것별 메뉴
+superseded_by: ["다른 종류 패널화 — 아이콘·타일·텍스처·VFX·소재"]
 ---
 
 ## Goal
