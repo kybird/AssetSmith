@@ -15,6 +15,7 @@ import Review from "./screens/Review";
 import LibraryScreen from "./screens/Library";
 import SettingsScreen from "./screens/Settings";
 import { QueueDrawer } from "./components/QueueDrawer";
+import "./App.css";
 
 const MENU_MAKE: { id: ScreenId; label: string }[] = [
   { id: "icons", label: "아이콘" },
