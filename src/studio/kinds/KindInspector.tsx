@@ -272,7 +272,8 @@ function IconsBatchSection() {
       const r = await invoke<BatchReportWire>("batch_generate_icons", {
         items,
         cellSize,
-        assetId: null,
+        // 배치 시트·런 기록의 이름 — 첫 항목 이름(없으면 "아이콘 배치"). 백엔드가 살균한다.
+        assetId: items[0]?.name || "아이콘 배치",
         negative: null,
         detailBias: null,
         outputDir: outputDir.trim() || null,
