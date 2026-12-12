@@ -287,6 +287,7 @@ pub struct QueueDrainReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     /// AC#1 — GPU 0/1/n 세 경로 전부 (카드 Notes ①).
     #[test]
@@ -446,6 +447,152 @@ mod tests {
         let plan = plan_instances(0);
         let err = run_queue(&store, &plan, |_, _| async { Ok(()) }).await.unwrap_err();
         assert!(err.contains("GPU 0대"), "{err}");
+    }
+
+    // ── queue_drain 실생성 연결 (소건 2026-12-12 — 목킹 worker 증명) ────
+
+    /// kind 라우팅 — icon은 T1Icon 계획(prompt 필수·프리셋 width), noop는 생성 없음,
+    /// 미지정 kind는 loud reject. 명령 클로저의 순수 절반(queue_item_plan) 고정.
+    #[test]
+    fn queue_item_plan_routes_kinds() {
+        use crate::template::TemplateKind;
+        let mk = |kind: &str, payload: serde_json::Value| QueueItem {
+            id: 1,
+            name: "test-item".into(),
+            status: "queued".into(),
+            priority: 100,
+            kind: kind.into(),
+            payload,
+            error: None,
+            assigned_port: None,
+        };
+        // icon — 정상 payload.
+        let plan = crate::queue_item_plan(&mk(
+            "icon",
+            serde_json::json!({"prompt": "a red potion bottle", "seed_base": 7}),
+        ))
+        .unwrap();
+        let (kind, params) = plan.expect("icon은 생성 계획이 있다");
+        assert!(matches!(kind, TemplateKind::T1Icon));
+        let prompt = params.get("prompt").and_then(|p| p.as_str()).unwrap();
+        assert!(prompt.contains("a red potion bottle"), "{prompt}");
+        let seed = params.get("seed").and_then(|s| s.as_u64()).unwrap();
+        assert!(seed >= 7, "seed_base 반영 — {seed}");
+        assert_eq!(params.get("width"), Some(&serde_json::json!(512)), "기본 512");
+
+        // icon — prompt 누락 → loud.
+        let err = crate::queue_item_plan(&mk("icon", serde_json::json!({"seed_base": 1})))
+            .unwrap_err();
+        assert!(err.contains("payload.prompt"), "{err}");
+
+        // icon — width 프리셋 밖 → loud.
+        let err = crate::queue_item_plan(&mk(
+            "icon",
+            serde_json::json!({"prompt": "x", "width": 256}),
+        ))
+        .unwrap_err();
+        assert!(err.contains("프리셋 밖"), "{err}");
+
+        // noop — 생성 계획 없음(Ok(None)).
+        assert!(crate::queue_item_plan(&mk("noop", serde_json::Value::Null))
+            .unwrap()
+            .is_none());
+
+        // 미지정 kind — loud reject.
+        let err = crate::queue_item_plan(&mk("mystery", serde_json::Value::Null)).unwrap_err();
+        assert!(err.contains("loud reject"), "{err}");
+    }
+
+    /// 목킹 worker 연결 — 실제 큐 드레인 경로(run_queue)가 명령의 라우팅 절반
+    /// (queue_item_plan)을 항목마다 부르고, noop는 생성을 스킵하는지 증명.
+    /// 생성 단계만 스텁으로 대체한 목킹 — ComfyUI 불필요.
+    #[tokio::test]
+    async fn drain_calls_real_routing_per_item() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let store = QueueStore::in_memory().unwrap();
+        store
+            .enqueue("real-icon", "icon", 100, &serde_json::json!({"prompt": "a key"}))
+            .unwrap();
+        store.enqueue("skip-noop", "noop", 100, &Value::Null).unwrap();
+        store
+            .enqueue("bad-kind", "mystery", 100, &Value::Null)
+            .unwrap();
+        let plan = plan_instances(1);
+        let generated = Rc::new(Cell::new(0usize));
+        let report = run_queue(&store, &plan, |item, _port| {
+            let generated = generated.clone();
+            async move {
+                // 명령 클로저와 동일한 절반 — 계획이 나오면 생성(스텁).
+                match crate::queue_item_plan(&item)? {
+                    None => Ok(()),
+                    Some((kind, params)) => {
+                        assert!(matches!(kind, crate::template::TemplateKind::T1Icon));
+                        assert!(params.contains_key("prompt"));
+                        generated.set(generated.get() + 1);
+                        Ok(())
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(report.done, 2, "icon+noop는 done");
+        assert_eq!(report.failed, 1, "미지정 kind는 failed");
+        assert_eq!(generated.get(), 1, "icon 1건만 실생성 단계로");
+        let all = store.all().unwrap();
+        let bad = all.iter().find(|i| i.name == "bad-kind").unwrap();
+        assert_eq!(bad.status, "failed");
+        assert!(
+            bad.error.as_deref().unwrap_or("").contains("loud reject"),
+            "실패 사유 보존 — {:?}",
+            bad.error
+        );
+    }
+
+    /// 실생성 경로 (ignored — ComfyUI 8188 + SDXL). 항목 3개: icon 2 + noop 1.
+    /// 실행: cargo test live_queue_drain_three_items --release -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires ComfyUI — queue_drain 실생성 연결 실측(항목 3개)"]
+    async fn live_queue_drain_three_items() {
+        let dir = std::env::temp_dir().join("asm-queue-drain-live");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("drain3.db");
+        let _ = std::fs::remove_file(&db_path);
+        let store = QueueStore::open(&db_path).unwrap();
+        store
+            .enqueue("drain-red", "icon", 100, &serde_json::json!({"prompt": "a red potion bottle, game item icon", "seed_base": 11}))
+            .unwrap();
+        store
+            .enqueue("drain-key", "icon", 100, &serde_json::json!({"prompt": "a small brass key, game item icon", "seed_base": 22}))
+            .unwrap();
+        store.enqueue("drain-noop", "noop", 100, &Value::Null).unwrap();
+
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+        let plan = plan_instances(1);
+        let started = std::time::Instant::now();
+        let report = run_queue(&store, &plan, |item, _port| {
+            let manager = manager.clone();
+            let handle = handle.clone();
+            async move { crate::queue_generate_item(&manager, handle, &item).await }
+        })
+        .await
+        .unwrap();
+        let total_s = started.elapsed().as_secs();
+        eprintln!(
+            "[drain3] done={} failed={} — {total_s}s",
+            report.done, report.failed
+        );
+        assert_eq!(report.done, 3, "icon 2건 실생성 + noop 1건 — {report:?}");
+        assert_eq!(report.failed, 0);
+        let all = store.all().unwrap();
+        assert!(
+            all.iter().all(|i| i.status == "done"),
+            "전 항목 done — {:?}",
+            all.iter().map(|i| (i.name.as_str(), i.status.as_str())).collect::<Vec<_>>()
+        );
     }
 }
 

@@ -876,12 +876,91 @@ fn queue_reprioritize(
     state.reprioritize(id, priority)
 }
 
-/// 큐 드레인 — 대기 항목을 배분 계획대로 소비. worker는 큐 소비자(T2
-/// run_batch 생성기 주입 구조 일반화) — 현재는 타일·VFX 등 결정론 작업만
-/// 지원하며 ComfyUI 생성 항목은 배치 카드가 이 러너에 worker를 연결한다.
+/// 큐 항목 → 생성 계획 — kind 라우팅 + payload→템플릿 파라미터 (순수 — 테스트 가능).
+/// `None` = 생성 없는 작업(noop). `Err` = 라우팅 불가(loud reject — 조용한 스킵 금지).
+/// 계약: kind "icon"은 payload.prompt 필수, width는 512|1024 프리셋.
+pub(crate) fn queue_item_plan(
+    item: &queue::QueueItem,
+) -> Result<Option<(TemplateKind, serde_json::Map<String, serde_json::Value>)>, String> {
+    match item.kind.as_str() {
+        "noop" => Ok(None),
+        "icon" => {
+            let prompt = item
+                .payload
+                .get("prompt")
+                .and_then(|p| p.as_str())
+                .map(|s| s.trim().to_string());
+            let prompt = match prompt {
+                Some(p) if !p.is_empty() => p,
+                _ => {
+                    return Err(format!(
+                        "icon 항목 '{}'에 payload.prompt가 없다 — 생성 불가 (loud reject)",
+                        item.name
+                    ))
+                }
+            };
+            let (w, h) = match item.payload.get("width").and_then(|v| v.as_u64()) {
+                None | Some(512) => (512u32, 512u32),
+                Some(1024) => (1024u32, 1024u32),
+                Some(other) => {
+                    return Err(format!("width {other}는 프리셋 밖이다 — 512|1024 (loud reject)"))
+                }
+            };
+            let mut params = serde_json::Map::new();
+            params.insert(
+                "prompt".into(),
+                serde_json::json!(format!("{prompt}, pixelartstyle, centered single subject")),
+            );
+            params.insert("negative".into(), serde_json::json!(DEFAULT_NEGATIVE));
+            params.insert("width".into(), serde_json::json!(w));
+            params.insert("height".into(), serde_json::json!(h));
+            // 항목마다 독립 시드 갱신 — 노드 캐시 함정 (Case 11).
+            let seed_base = item
+                .payload
+                .get("seed_base")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            params.insert(
+                "seed".into(),
+                serde_json::json!(seed_base + comfy::random_seed() % 1000),
+            );
+            params.insert("ckpt_name".into(), serde_json::json!(comfy::DEFAULT_CHECKPOINT));
+            params.insert("lora_name".into(), serde_json::json!(comfy::DEFAULT_LORA));
+            params.insert("lora_strength_model".into(), serde_json::json!(0.8));
+            params.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+            Ok(Some((TemplateKind::T1Icon, params)))
+        }
+        other => Err(format!(
+            "kind '{other}'에 연결된 worker가 없다 — icon|noop만 지원 (loud reject)"
+        )),
+    }
+}
+
+/// 큐 항목 1건의 실생성 worker — queue_drain 명령과 라이브 테스트가 공유한다
+/// (live_batch_30 하네스와 동일 경로: ComfyManager::generate).
+pub(crate) async fn queue_generate_item<R: tauri::Runtime>(
+    manager: &ComfyManager,
+    app: tauri::AppHandle<R>,
+    item: &queue::QueueItem,
+) -> Result<(), String> {
+    match queue_item_plan(item)? {
+        None => Ok(()),
+        Some((kind, params)) => manager
+            .generate(kind, params, app, None)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{}회 시도(시드 {:?}): {}", e.attempts, e.seeds, e.message)),
+    }
+}
+
+/// 큐 드레인 — 대기 항목을 배분 계획대로 소비. worker는 실생성 연결(소건
+/// 2026-12-12): kind "icon" → T1Icon 실생성(ComfyManager::generate —
+/// live_batch_30 하네스와 동일 경로), "noop" → 생성 없는 작업, 미지정 → loud.
 #[tauri::command]
 async fn queue_drain(
     state: tauri::State<'_, queue::QueueStore>,
+    comfy: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
     gpu_count: Option<usize>,
 ) -> Result<queue::QueueDrainReport, String> {
     let gpus = match gpu_count {
@@ -890,14 +969,11 @@ async fn queue_drain(
     };
     let plan = queue::plan_instances(gpus);
     let store = state.inner();
-    queue::run_queue(store, &plan, |item, _port| async move {
-        // 현재 지원 작업 — 결정론 CPU 작업 (ComfyUI 생성 worker 연결은 배치 카드).
-        match item.kind.as_str() {
-            "noop" => Ok(()),
-            other => Err(format!(
-                "kind '{other}'에 연결된 worker가 아직 없다 — 배치 카드에서 연결된다"
-            )),
-        }
+    let manager = comfy.inner();
+    queue::run_queue(store, &plan, |item, _port| {
+        let manager = manager;
+        let app = app.clone();
+        async move { queue_generate_item(manager, app, &item).await }
     })
     .await
 }
