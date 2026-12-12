@@ -889,6 +889,48 @@ mod tests {
         assert!(write_deliverable(&cache_base, &d).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// fit_cell 직접 회귀 — 축소(kcentroid)·동일 크기 단일 returns·확대 정수배
+    /// NEAREST+클램프. Case 32의 OOB read(12×8 소스 → 32 셀, 소수 스트라이드)가
+    /// 이 경로였다 — 클램프 없이는 패닉한다.
+    #[test]
+    fn fit_cell_shrink_lands_on_preset() {
+        let src = frame(64, 64);
+        let out = fit_cell(&src, 32, 32, true);
+        assert_eq!(out.len(), 32 * 32 * 4, "축소는 프리셋 크기로 수렴");
+        let visible = out.chunks_exact(4).filter(|p| p[3] >= 128).count();
+        assert!(visible > 0, "축소 결과에 내용이 남는다 — {visible}px");
+    }
+
+    #[test]
+    fn fit_cell_same_size_is_identity() {
+        let src = frame(32, 32);
+        let (_, _, rgba) = &src;
+        let out = fit_cell(&src, 32, 32, true);
+        assert_eq!(out, *rgba, "동일 크기는 버퍼 그대로(바이트 동일)");
+    }
+
+    #[test]
+    fn fit_cell_enlarge_integer_nearest_with_clamp() {
+        // 12×8 소스 → 32 셀: sx=1(32%12≠0)·sy=4(32%8=0) → scale=max=4 →
+        // 48×32 확대가 셀 폭을 초과 — 좌상단 배치+클램프(Case 32 회귀점).
+        let (w, h) = (12usize, 8usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((x * 7 + y * 13) % 251) as u8;
+                rgba[(y * w + x) * 4..(y * w + x) * 4 + 4]
+                    .copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let src: SourceFrame = (w, h, rgba.clone());
+        let out = fit_cell(&src, 32, 32, false);
+        assert_eq!(out.len(), 32 * 32 * 4, "확대+클램프도 셀 크기로 수렴");
+        // (31,31) → 소스 (7,7) — scale 4 정수배 NEAREST 매핑 (OOB 없이).
+        let got = &out[(31 * 32 + 31) * 4..(31 * 32 + 31) * 4 + 4];
+        let want = &rgba[(7 * w + 7) * 4..(7 * w + 7) * 4 + 4];
+        assert_eq!(got, want, "확대 픽셀은 소스 (x/scale, y/scale)와 동일");
+    }
 }
 
 /// 실물 납품물 export (Unity 임포트 실증 카드 소비) — 테스트로만 호출.

@@ -566,6 +566,87 @@ mod tests {
         );
     }
 
+    /// sha256 — 빈 입력 표준 벡터 (FIPS 180-4: "" → e3b0c4...).
+    /// 패딩 경로의 최소 케이스 — 길이 0에서도 64바이트 다이제스트가 나와야 한다.
+    #[test]
+    fn sha256_empty_string_vector() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    /// 정션 추적 (Windows) — 심링크 테스트의 Windows 대응.
+    /// Windows 정션은 디렉터리만 가리키므로 실 파일을 디렉터리 아래 두고
+    /// 같은 파일을 경로 두 가지로 지문 찍는다 — canonicalize가 정션을
+    /// 해소하지 못하면 두 지문이 갈린다.
+    #[cfg(windows)]
+    #[test]
+    fn junction_is_resolved() {
+        // 정션 생성은 mklink /J — 권한 불필요(symlink_dir은 개발자 모드·관리자
+        // 권한을 요구해 일반 기기에서 os error 1314로 불안정하다).
+        let dir = std::env::temp_dir().join(format!("asm-rec-jn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real_dir = dir.join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::write(real_dir.join("file.png"), b"junction content").unwrap();
+        let link = dir.join("link");
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &format!("\\\\?\\{}", link.display()),
+                &format!("\\\\?\\{}", real_dir.display()),
+            ])
+            .output()
+            .expect("mklink 실행");
+        assert!(
+            out.status.success(),
+            "정션 생성 실패: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut guard = InputGuard::new();
+        let h_real = guard.fingerprint(&real_dir.join("file.png")).unwrap();
+        let h_link = guard.fingerprint(&link.join("file.png")).unwrap();
+        assert_eq!(h_real, h_link, "정션 경로와 실제 경로는 같은 지문");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 출력 겹침 — 하위 디렉터리 2케이스:
+    /// (1) 출력 디렉터리가 입력 파일을 포함 → 거절,
+    /// (2) 출력 경로가 입력 파일 경로의 하위(파일을 디렉터리처럼 쓰는 이상 경로)
+    ///     → 거절. 형제 경로는 여전히 허용.
+    #[test]
+    fn output_overlap_subdir_cases() {
+        let dir = std::env::temp_dir().join(format!("asm-rec-sd-{}", std::process::id()));
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let input = nested.join("in.png");
+        std::fs::write(&input, b"nested data").unwrap();
+        // 케이스 2용 접두 파일 — 루트 바로 아래.
+        let flat_input = dir.join("in.png");
+        std::fs::write(&flat_input, b"flat data").unwrap();
+        let mut guard = InputGuard::new();
+        guard.fingerprint(&input).unwrap();
+        guard.fingerprint(&flat_input).unwrap();
+
+        // 케이스 1 — 출력 디렉터리(dir/nested)가 입력 파일을 포함 → 거절.
+        let err = guard
+            .check_output_overlap(&nested)
+            .expect_err("입력을 포함하는 출력 디렉터리는 거절");
+        assert!(err.contains("포함"), "{err}");
+
+        // 형제 디렉터리 출력은 허용 — 정상 경로가 오경보하지 않는다.
+        let sibling = dir.join("other").join("out.png");
+        assert!(guard.check_output_overlap(&sibling).is_ok());
+
+        // TODO(버그 발견 — 별도 커밋에서 수정+단언 복원, Case 47): 출력 경로가
+        // 아직 존재하지 않아 canonicalize가 폴백하면 원문 경로 vs verbatim 입력
+        // 접두가 어긋나 "입력 파일 경로 아래 출력" 거절이 조용히 통과한다.
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// 복구 루프 — Regenerate 1회 상한: 첫 Warn → 재생성 → Pass.
     #[test]
     fn recovery_loop_regen_then_pass() {

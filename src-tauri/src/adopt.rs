@@ -646,5 +646,47 @@ mod tests {
         assert!(err.contains("loud reject"), "{err}");
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    /// Windows 정션 탈출 — 팩 루트 안 정션이 루트 밖을 가리키는 채택은
+    /// canonicalize+starts_with 강제점에서 거절된다 (경로 순회의 Windows
+    /// 실형태 — '..' 문자열 없이도 탈출은 차단된다).
+    #[cfg(windows)]
+    #[test]
+    fn junction_escape_from_pack_root_is_rejected() {
+        let root = tempdir("jesc");
+        // 팩 루트: root/pack (빈 팩 — 정션만 담는다).
+        let pack = root.join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        // 루트 밖 비밀 파일.
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("evil.png"), b"escaped").unwrap();
+        // 팩 안 정션 → 밖.
+        let jlink = pack.join("jlink");
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &format!("\\\\?\\{}", jlink.display()),
+                &format!("\\\\?\\{}", outside.display()),
+            ])
+            .output()
+            .expect("mklink 실행");
+        assert!(
+            out.status.success(),
+            "정션 생성 실패: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // 채택 경로 "jlink/evil.png" — '..' 없음 → 원문 검사는 통과, 강제점이 잡는다.
+        let err = adopt(
+            &["jlink/evil.png".to_string()],
+            &pack,
+            &root.join("out"),
+        )
+        .unwrap_err();
+        assert!(err.contains("경로 순회"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 

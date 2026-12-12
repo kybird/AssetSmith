@@ -3,6 +3,8 @@ mod comfy;
 mod loopcheck;
 mod adopt;
 mod kenney_indexer;
+#[cfg(test)]
+mod regression;
 mod queue;
 mod recovery;
 mod style_anchor;
