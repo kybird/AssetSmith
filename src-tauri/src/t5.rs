@@ -185,6 +185,7 @@ struct RegisteredRow {
 /// 출력도 사용 불가. 수율 = 사용 가능 장수 / 12.
 /// 판정: 수율 ≥ 50% → T5 유지, 미만 → T5 비활성 폴백 (오케스트레이터 지정값 —
 /// 다른 값이 합리적이라는 데이터가 나오면 제안·사유를 별도 기록).
+#[allow(dead_code)] // M5 실측 장비 — 리포트 소비 계층이 올 때까지 (recovery.rs 선례)
 pub const M5_YIELD_KEEP_PCT: usize = 50;
 
 // ── T5 폴백 장치 (M5 카드 ⑤) ────────────────────────────────────────────
@@ -273,6 +274,7 @@ pub fn ensure_t5_enabled() -> Result<T5Gate, String> {
 
 /// 녹색 잔존 픽셀 수 — α>0 이면서 초록만 튀는 픽셀 (g > r+30 && g > b+30).
 /// 크로마 매트 잔존·녹색 의상 오매트 모두 잡는 보수 지표. 기준 (e): 0이어야 한다.
+#[allow(dead_code)] // M5 실측 장비 — 셀 점유율 카드와 함께 QA 통합 때 소비
 pub fn green_residue_px(rgba: &[u8]) -> usize {
     rgba.chunks_exact(4)
         .filter(|p| p[3] > 0 && p[1] as i32 > p[0] as i32 + 30 && p[1] as i32 > p[2] as i32 + 30)
@@ -281,6 +283,7 @@ pub fn green_residue_px(rgba: &[u8]) -> usize {
 
 /// 3×5 비트맵 폰트 — M5 컨택트시트 라벨용 (외부 폰트 의존 없음).
 /// 각 글리프 5줄 × 3비트(좌=MSB). 지원: S G P D R 0-9 공백 '-'.
+#[allow(dead_code)] // M5 실측 장비 — 컨택트시트 빌더 전용
 fn glyph(ch: u8) -> [u8; 5] {
     match ch {
         b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
@@ -304,6 +307,7 @@ fn glyph(ch: u8) -> [u8; 5] {
 }
 
 /// 컨택트시트 라벨 텍스트를 RGBA 버퍼에 그린다 (3×5 글리프 × scale).
+#[allow(dead_code)] // M5 실측 장비 — 컨택트시트 빌더 전용
 fn draw_label(rgba: &mut [u8], w: usize, h: usize, x0: usize, y0: usize, text: &str, scale: usize, color: [u8; 3]) {
     let mut cx = x0;
     for ch in text.bytes() {
@@ -334,6 +338,7 @@ fn draw_label(rgba: &mut [u8], w: usize, h: usize, x0: usize, y0: usize, text: &
 
 /// M5 컨택트시트 타일 1장 — 시드·시트 RGBA·자동 지표.
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // M5 실측 장비 — 컨택트시트 빌더 전용
 pub struct LimitTile {
     pub seed: u64,
     pub w: usize,
@@ -351,6 +356,7 @@ pub struct LimitTile {
 /// 격자 4열 × N행, 타일 아래 라벨: S<시드> G<gait> P<presence> D<등록> R<잔존> +
 /// 행별 3색 바(초록=걷기 신호·빨강=presence <1% 정지·노랑=gait 경고).
 /// 자동 지표만 반영한다 — 육안 라벨은 이미지에 넣지 않는다(라벨 전 고정 계약).
+#[allow(dead_code)] // M5 실측 장비 — 라이브 테스트가 유일 소비(증거물 생성)
 pub fn build_limit_contact_sheet(tiles: &[LimitTile]) -> Result<Vec<u8>, String> {
     if tiles.is_empty() {
         return Err("타일이 없다 — 컨택트시트 불가 (loud reject)".into());
