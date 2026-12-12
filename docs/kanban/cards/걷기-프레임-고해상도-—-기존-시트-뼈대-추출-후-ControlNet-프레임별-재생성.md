@@ -13,6 +13,10 @@ milestone: 원본 크게 — 고해상도 생성과 결정론 축소
 
 ## Acceptance Criteria
 <!-- kanban:ac:begin -->
+- [ ] #1 기존 4walk 시트 프레임에서 뼈대 추출이 동작한다 — 관절 검출 실측 기록
+- [ ] #2 ControlNet 포즈 조건으로 프레임별 1024² 걷기 프레임이 생성된다 — 기본 승인본 참조·디자인 일관
+- [ ] #3 16프레임 시트가 셀 1024로 조립되고 studio에서 재생·승인된다 — 실앱
+- [ ] #4 npx tsc --noEmit·npx vitest run·cargo test --lib 관련 모듈 통과
 <!-- kanban:ac:end -->
 
 ## Plan
