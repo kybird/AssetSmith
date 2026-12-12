@@ -33,6 +33,9 @@ export type Method = {
   needs: string;
   sample: string | null;
   sampleSeed: number | null;
+  /** 이 방법의 기본 생성 해상도 — 설정 화면이 보여주고 사용자가 덮어쓴다.
+   *  null = 해상도 개념이 없는 방법(절차 VFX). 출처: 각 명령의 실제 파라미터. */
+  defaultDims: { width: number; height: number } | null;
 };
 
 export const METHODS: Method[] = [
@@ -52,6 +55,7 @@ export const METHODS: Method[] = [
       // 출처: Case 31 — 크로마 매트 한계(녹색 의상 회피 지시)
     ],
     needs: "SDXL + pixel art LoRA",
+    defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("icon-single"),
     sampleSeed: 4201,
   },
@@ -73,6 +77,7 @@ export const METHODS: Method[] = [
       // 출처: batch.rs check_cell_fit — 프리셋 밖은 loud 실패
     ],
     needs: "SDXL + pixel art LoRA",
+    defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("icon-batch"),
     sampleSeed: 4202,
   },
@@ -93,6 +98,7 @@ export const METHODS: Method[] = [
       // 출처: comfy_generate — reference_image 유무로 방식 자동 전환
     ],
     needs: "SDXL",
+    defaultDims: { width: 832, height: 1216 },
     sample: sampleUrl("character-still"),
     sampleSeed: 4203,
   },
@@ -114,6 +120,7 @@ export const METHODS: Method[] = [
       // 출처: Case 31 — 크로마 매트 한계
     ],
     needs: "klein 4B + 4walk LoRA",
+    defaultDims: { width: 512, height: 512 },
     sample: sampleUrl("character-directions"),
     sampleSeed: 4204,
   },
@@ -136,6 +143,7 @@ export const METHODS: Method[] = [
       // 출처: M5 12시드 실측(Case 50) — walk_status best-effort 상한
     ],
     needs: "klein 4B + 4walk LoRA",
+    defaultDims: { width: 512, height: 512 },
     sample: sampleUrl("character-walk"),
     sampleSeed: 4205,
   },
@@ -157,6 +165,7 @@ export const METHODS: Method[] = [
       // 알려진 한계(Case 33 seed B)"
     ],
     needs: "SDXL + pixel art LoRA",
+    defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("tiles-single"),
     sampleSeed: 4206,
   },
@@ -179,6 +188,7 @@ export const METHODS: Method[] = [
       // 출처: t7.rs loud reject + Case 33
     ],
     needs: "SDXL + pixel art LoRA",
+    defaultDims: { width: 512, height: 512 },
     sample: sampleUrl("texture-single"),
     sampleSeed: 4207,
   },
@@ -200,6 +210,7 @@ export const METHODS: Method[] = [
       // 출처: lib.rs t8 명령 "fire|smoke|water 중 하나다 (loud reject)"
     ],
     needs: "ComfyUI 불필요",
+    defaultDims: null,
     sample: sampleUrl("vfx-single"),
     sampleSeed: 4208,
   },

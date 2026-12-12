@@ -3,13 +3,23 @@ import { invoke } from "@tauri-apps/api/core";
 import { MethodsRow } from "../components/MethodCard";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ComfyProgress, GenError, GenResult, TemplateInfo } from "../wire";
-import { useGenerationSettings } from "../components/GenerationSettings";
+import {
+  dimsFor,
+  useGenerationSettings,
+} from "../components/GenerationSettings";
 import { BrowseField } from "../components/BrowseField";
 import { ProgressBar } from "../components/ProgressBar";
 
 
 function GenerateSection({ reachable }: { reachable: boolean }) {
   const [genSettings] = useGenerationSettings();
+  // 기본 한 장(캐릭터)의 기본 해상도 832×1216 복원 — 전역 1024² 통합 이전 상태.
+  // 리뷰어 발견(방법별 기본 해상도 상실) — dimsFor(카탈로그 defaultDims+덮어쓰기).
+  const dims =
+    dimsFor(genSettings, "character-still", { width: 832, height: 1216 }) ?? {
+      width: 1024,
+      height: 1024,
+    };
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [prompt, setPrompt] = useState(genSettings.prompt);
@@ -42,12 +52,12 @@ function GenerateSection({ reachable }: { reachable: boolean }) {
 
   async function onGenerate(e: React.FormEvent) {
     e.preventDefault();
-    const dims = { width: genSettings.width, height: genSettings.height };
+    const params_dims = dims;
     const params: Record<string, unknown> = {
       prompt,
       negative,
-      width: dims.width,
-      height: dims.height,
+      width: params_dims.width,
+      height: params_dims.height,
     };
     if (seed.trim() !== "") params.seed = Number(seed); // omitted = random
     if (reference.trim() !== "") params.reference_image = reference.trim(); // 참조 → 자동으로 참조 방식

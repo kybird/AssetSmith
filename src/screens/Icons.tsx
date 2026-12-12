@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MethodsRow } from "../components/MethodCard";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -6,7 +6,6 @@ import { QueueEnqueueForm } from "../components/QueueEnqueueForm";
 import { BrowseField } from "../components/BrowseField";
 import { useQueueAutoDrain } from "../hooks/useQueueAutoDrain";
 import type { QueueEnqueueArgs } from "../queueForm";
-import type { QueueItemWire } from "../wire";
 
 type BatchItemInput = { name: string; prompt: string };
 
@@ -172,39 +171,25 @@ function BatchSection({ reachable }: { reachable: boolean }) {
 // 방향 게이트는 기록 전용 — 판정이 어긋나도 실패로 만들지 않는다.
 
 
-type GpuPlanWire = { instances: number; ports: number[]; reason: string };
 
 function QueueSection({ reachable }: { reachable: boolean }) {
-  const [items, setItems] = useState<QueueItemWire[] | null>(null);
-  const [plan, setPlan] = useState<GpuPlanWire | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-
   const { enabled: autoDrain, setEnabled: setAutoDrain, drain } = useQueueAutoDrain();
-
-  const refresh = useCallback(async () => {
-    setItems(await invoke<QueueItemWire[]>("queue_list").catch(() => null));
-    setPlan(await invoke<GpuPlanWire>("queue_gpu_plan").catch(() => null));
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
 
   async function onEnqueue(args: QueueEnqueueArgs) {
     setBusy(true);
     try {
       await invoke("queue_enqueue", args);
-      await refresh();
-      // 자동 드레인(카드 4) — 제출 성공 뒤 기본 켜짐. 실패해도 등록은 유지.
       if (autoDrain) {
         try {
           const r = await drain();
-          setMessage(`등록+드레인 — done ${r.done} · failed ${r.failed}`);
-          await refresh();
+          setMessage(`등록+실행 — 완료 ${r.done} · 실패 ${r.failed}`);
         } catch (e) {
-          setMessage(`등록 완료 · 자동 드레인 실패: ${e}`);
+          setMessage(`등록 완료 · 자동 실행 실패: ${e}`);
         }
+      } else {
+        setMessage("등록 완료 — 실행은 상단 '큐' 패널의 직접 실행으로.");
       }
     } catch (e) {
       setMessage(`제출 실패: ${e}`);
@@ -213,93 +198,29 @@ function QueueSection({ reachable }: { reachable: boolean }) {
     }
   }
 
-  async function onPrioritize(id: number, priority: number) {
-    try {
-      const changed = await invoke<boolean>("queue_reprioritize", { id, priority });
-      if (!changed) {
-        setMessage("실행 중 항목은 우선순위를 변경할 수 없다 — 대기 항목만 대상");
-      }
-      await refresh();
-    } catch (e) {
-      setMessage(`우선순위 변경 실패: ${e}`);
-    }
-  }
-
-  async function onDrain() {
-    setBusy(true);
-    try {
-      const r = await invoke<{ done: number; failed: number }>("queue_drain", {
-        gpuCount: null,
-      });
-      setMessage(`큐 드레인 — done ${r.done} · failed ${r.failed}`);
-      await refresh();
-    } catch (e) {
-      setMessage(`드레인 실패: ${e}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <section className="card">
-      <div className="card-title">
-        생성 큐
-        {plan && (
-          <span className="chip chip-ok">
-            GPU {plan.instances} · {plan.reason} · {plan.ports.join(",")}
-          </span>
-        )}
-      </div>
+      <div className="card-title">큐에 추가</div>
       <QueueEnqueueForm disabled={!reachable || busy} onSubmit={onEnqueue} />
-      <div className="field-row">
-        <label className="field small">
-          <span>
-            <input
-              type="checkbox"
-              checked={autoDrain}
-              onChange={(e) => setAutoDrain(e.currentTarget.checked)}
-            />{" "}
-            제출 뒤 자동 드레인
-          </span>
-        </label>
-        <button type="button" onClick={onDrain} disabled={!reachable || busy}>
-          {busy ? "드레인 중…" : "큐 드레인"}
-        </button>
-      </div>
-      {items && items.length > 0 && (
-        <ul className="batch-results">
-          {items.map((it) => (
-            <li
-              key={it.id}
-              className={it.status === "done" ? "ok" : it.status === "failed" ? "err" : ""}
-            >
-              [{it.status}] {it.name} (우선순위 {it.priority}
-              {it.assigned_port ? ` · 포트 ${it.assigned_port}` : ""}
-              {it.error ? ` — ${it.error}` : ""})
-              {it.status === "queued" && (
-                <>
-                  {" "}
-                  <button onClick={() => void onPrioritize(it.id, 10)}>[긴급]</button>
-                  <button onClick={() => void onPrioritize(it.id, 500)}>[후순]</button>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      <label className="field small">
+        <span>
+          <input
+            type="checkbox"
+            checked={autoDrain}
+            onChange={(e) => setAutoDrain(e.currentTarget.checked)}
+          />{" "}
+          제출 뒤 자동 실행
+        </span>
+      </label>
       {message && <p className="message">{message}</p>}
-      {!reachable && <p className="muted">큐 제출·드레인은 앱 런타임에서 가능</p>}
+      <p className="muted">대기·실행 목록은 상단 '큐' 요약을 누르면 열리는 패널에서 본다.</p>
     </section>
   );
 }
 
-// Kenney 검색·컨택트시트 — FTS5 검색 → NEAREST 그리드 → 셀 클릭 선택 → 채택.
-
-
 export default function IconsScreen({ reachable }: { reachable: boolean }) {
   const [method, setMethod] = useState<string | null>(null);
-
-    return (
+  return (
     <>
       <MethodsRow screen="icons" selected={method} onSelect={setMethod} />
       <BatchSection reachable={reachable} />

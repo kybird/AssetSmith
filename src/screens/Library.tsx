@@ -41,6 +41,8 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)}MB`;
 }
 
+const THUMB_DISPLAY = 64; // 썸네일 한 칸 표시 크기(px) — 시트 cellSize와 동일 배율
+
 function KenneySection({ reachable }: { reachable: boolean }) {
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
@@ -49,6 +51,7 @@ function KenneySection({ reachable }: { reachable: boolean }) {
   const [adoptOutRoot, setAdoptOutRoot] = useState("");
   const [sheet, setSheet] = useState<ContactSheetWire | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [mainCell, setMainCell] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -57,6 +60,7 @@ function KenneySection({ reachable }: { reachable: boolean }) {
     setMessage(null);
     setSheet(null);
     setSelected(new Set());
+    setMainCell(null);
     try {
       const r = await invoke<ContactSheetWire>("kenney_contact_sheet", {
         query: query.trim() || null,
@@ -78,6 +82,7 @@ function KenneySection({ reachable }: { reachable: boolean }) {
   }
 
   function onCellClick(index: number) {
+    setMainCell(index);
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(index)) next.delete(index);
@@ -170,21 +175,81 @@ function KenneySection({ reachable }: { reachable: boolean }) {
       </div>
       {sheet && (
         <>
-          <div className="contact-grid" style={{ display: "grid", gridTemplateColumns: `repeat(${sheet.cols}, 1fr)`, gap: 4 }}>
+          <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+          {/* 썸네일 격자 — 시트 PNG를 표시 배율로 줄여 셀 좌표에 클릭 영역을 얹는다 */}
+          <div style={{ position: "relative", width: sheet.cols * THUMB_DISPLAY }}>
+            <img
+              src={`data:image/png;base64,${sheet.pngBase64}`}
+              alt="컨택트시트"
+              style={{
+                width: sheet.cols * THUMB_DISPLAY,
+                imageRendering: "pixelated",
+                display: "block",
+              }}
+            />
             {sheet.cells.map((c) => (
-              <div
+              <button
                 key={c.index}
+                type="button"
                 onClick={() => onCellClick(c.index)}
-                className={selected.has(c.index) ? "contact-cell selected" : "contact-cell"}
                 title={c.path}
-              >
-                {c.name}
-              </div>
+                style={{
+                  position: "absolute",
+                  left: (c.x * THUMB_DISPLAY) / sheet.cellSize,
+                  top: (c.y * THUMB_DISPLAY) / sheet.cellSize,
+                  width: THUMB_DISPLAY,
+                  height: THUMB_DISPLAY,
+                  border:
+                    selected.has(c.index) || mainCell === c.index
+                      ? "3px solid #ffd54a"
+                      : "1px solid rgba(0,0,0,0.4)",
+                  background: "transparent",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              />
             ))}
           </div>
-          <button type="button" onClick={onAdopt} disabled={selected.size === 0}>
-            채택 ({selected.size}건)
-          </button>
+          {/* 큰 미리보기 — CSS 배경 위치 자르기 · 이름 · 경로 · 채택 */}
+          <div style={{ minWidth: 280 }}>
+            {mainCell !== null &&
+              (() => {
+                const c = sheet.cells.find((cell) => cell.index === mainCell);
+                if (!c) return null;
+                const zoom = 4;
+                return (
+                  <>
+                    <div
+                      style={{
+                        width: sheet.cellSize * zoom,
+                        height: sheet.cellSize * zoom,
+                        backgroundImage: `url(data:image/png;base64,${sheet.pngBase64})`,
+                        backgroundPosition: `-${c.x * zoom}px -${c.y * zoom}px`,
+                        backgroundSize: `${sheet.cols * sheet.cellSize * zoom}px auto`,
+                        imageRendering: "pixelated",
+                        border: "1px solid #444",
+                      }}
+                    />
+                    <div style={{ fontWeight: 700, marginTop: 6 }}>{c.name}</div>
+                    <div className="muted" style={{ wordBreak: "break-all" }}>
+                      {c.path}
+                    </div>
+                  </>
+                );
+              })()}
+            {mainCell === null && (
+              <p className="muted">썸네일을 누르면 큰 미리보기가 열린다.</p>
+            )}
+            <button
+              type="button"
+              onClick={onAdopt}
+              disabled={selected.size === 0 || !packRoot.trim()}
+              style={{ marginTop: 10 }}
+            >
+              채택 ({selected.size}건)
+            </button>
+          </div>
+          </div>
           <BrowseField
             small
             label="채택 출력 루트"

@@ -14,6 +14,7 @@ import VfxScreen from "./screens/Vfx";
 import Review from "./screens/Review";
 import LibraryScreen from "./screens/Library";
 import SettingsScreen from "./screens/Settings";
+import { QueueDrawer } from "./components/QueueDrawer";
 
 const MENU_MAKE: { id: ScreenId; label: string }[] = [
   { id: "icons", label: "아이콘" },
@@ -34,6 +35,7 @@ export default function App() {
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [queue, setQueue] = useState<QueueItemWire[] | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // ComfyUI 연결 상태 — 3초 간격 재확인 (상단 배지).
   const refresh = useCallback(async () => {
@@ -77,6 +79,7 @@ export default function App() {
 
   return (
     <main className="container">
+      <QueueDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       {!reachable && status !== null && (
         <div className="banner">
           생성 화면을 쓰려면 먼저 ComfyUI를 기동해야 한다.
@@ -93,8 +96,8 @@ export default function App() {
         <button
           type="button"
           className="tab"
-          onClick={() => setScreen("icons")}
-          title="큐 화면으로"
+          onClick={() => setDrawerOpen(true)}
+          title="큐 패널 열기"
         >
           큐 ▸ 대기 {queued} · 실행 {running}
         </button>
