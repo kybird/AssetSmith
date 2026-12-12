@@ -46,11 +46,12 @@ import {
 } from "../state/projectStore";
 import {
   approvalTransition,
+  defaultExportCell,
   exportFailedNote,
   exportPlan,
   exportSavedNote,
   firstLine,
-  g7VerdictHuman,
+  gateVerdictText,
   initialPlaybackFor,
   kindForClip,
   maskIsFresh,
@@ -61,6 +62,7 @@ import {
   regenDenoise,
   regenPrompt,
   t4ProgressText,
+  validExportCellSizes,
   verdictHuman,
   type ExportCell,
   type RegenStrength,
@@ -112,12 +114,38 @@ type T5Wire = {
   generation_ms?: number | null;
   sheet_png_base64?: string | null;
 };
-type UnityOutWire = {
+// 내보내기 축소(export_scaled_deliverable) — 셀별 매트 보고 + 게이트 스위트.
+type ExportCellWire = {
+  matte: {
+    removed_pct: number;
+    over_removal_fallback: boolean;
+    low_removal_warning: boolean;
+    native_alpha: boolean;
+    key_selection: string | null;
+  };
+  pruned_blobs: number;
+  preview_png_base64: string;
+  fallback_kept_original: boolean;
+};
+type GateOutcomeWire = {
+  gate: string;
+  verdict: unknown;
+  action: string | null;
+  detail: string;
+};
+type ExportScaledWire = {
+  source_cell: number;
+  cell_size: number;
+  cells: ExportCellWire[];
+  warnings: string[];
+  palette_size: number;
   sheet_png_base64: string;
   sheet_meta_yaml: string;
   manifest_json: string;
-  g7?: { verdict?: string } | null;
+  gate_outcomes: GateOutcomeWire[];
 };
+/** 매트 미리보기 — 게이트 전 육안 확인 지점(보강 2). HD 해상도 상태를 보인다. */
+type MattePreview = { cells: ExportCellWire[]; warnings: string[] };
 
 // --- 화면 상태 타입 -----------------------------------------------------------
 
@@ -195,6 +223,13 @@ type StudioApi = {
   exportNote: { kind: "ok" | "error"; text: string } | null;
   exportList: ExportEntry[];
   reveal: (path: string) => void;
+  // 내보내기 축소(카드 '내보내기 축소 규격') — 셀 크기 선택(기본 32, 기존 계약)
+  exportCellSize: number;
+  setExportCellSize: (v: number) => void;
+  // 매트 미리보기 — 게이트 전 육안 확인 지점(보강 2): HD 상태로 보고 판정한다.
+  matteBusy: boolean;
+  mattePreview: MattePreview | null;
+  runMattePreview: () => void;
   // 콘솔
   consoleList: ConsoleEntry[];
   log: (target: string, result: string, detail?: string) => void;
@@ -293,6 +328,31 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       // localStorage 막힘(사생활 모드 등) — 세션 안에서만 유지된다.
     }
   }, []);
+  // 내보내기 셀 크기 — 기본 32(기존 계약: PPU 32). 선택은 앱을 꺼도 살아 있다
+  // (localStorage studio.exportCell). 고른 값이 지금 규격에서 정수로 나눠
+  // 떨어지지 않으면 내보내기·미리보기가 규격 기본값으로 부리한다(속이지 않고
+  // 콘솔에 기록).
+  const [exportCellSize, setExportCellSizeState] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("studio.exportCell"));
+      return Number.isFinite(v) && v > 0 ? v : 32;
+    } catch {
+      return 32;
+    }
+  });
+  const setExportCellSize = useCallback((v: number) => {
+    setExportCellSizeState(v);
+    try {
+      localStorage.setItem("studio.exportCell", String(v));
+    } catch {
+      // localStorage 막힘 — 세션 안에서만 유지된다.
+    }
+  }, []);
+  // 매트 미리보기 — 승인본 HD 셀의 배경 제거·유령 잘라내기 결과를 게이트 전에
+  // 눈으로 확인하는 지점(카드 보강 2: 파편·유령은 썸네일이 아니라 원본 해상도
+  // 열람으로 판정한다 — Case 72 교훈).
+  const [matteBusy, setMatteBusy] = useState(false);
+  const [mattePreview, setMattePreview] = useState<MattePreview | null>(null);
   // 동작 속도 (정정 3건) — 결과물에 기록되는 유일한 속도 출처(동작 칸)를 고친다.
   const setClipFps = useCallback((fps: number) => {
     const st = useProjectStore.getState();
@@ -729,6 +789,56 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     });
   }
 
+  // 내보내기 셀 크기 확정 — 고른 값이 지금 규격에서 정수로 나눠 떨어지지 않으면
+  // 규격 기본값으로 부리낸다(조용한 대체 금지 — 부리낸 사실은 콘솔에 기록).
+  function resolveCellSize(spec: SheetSpec, label: string): number {
+    const opts = validExportCellSizes(spec);
+    if (opts.includes(exportCellSize)) return exportCellSize;
+    const fallback = defaultExportCell(spec);
+    log(label, `셀 크기 ${exportCellSize}은 이 규격에서 정수 축소가 아니라 기본값 ${fallback}으로 내보낸다`);
+    return fallback;
+  }
+
+  async function cropApprovedCells(spec: NonNullable<SheetSpec>, cells: ExportCell[]): Promise<string[]> {
+    const src = approvedImage;
+    if (!src) throw new Error("승인본 그림을 아직 읽지 못했다 — 잠시 뒤 다시 누른다");
+    return cropCellsToBase64(src, spec, cells);
+  }
+
+  // 매트 미리보기 — 게이트 전 육안 확인 지점(카드 '내보내기 축소 규격' 보강 2).
+  // 내보내기와 같은 처리 함수(export_matte_preview → matte_and_prune_cell)라
+  // 보인 것과 구운 것이 같다. 판정은 사람이: 유령·파편이 보이면 여기서 멈춘다.
+  async function runMattePreview() {
+    if (!character || !clip) return;
+    const label = clipLabel(clipId);
+    const spec = clip.sheet as SheetSpec | null;
+    if (!spec || !clip.approvedPath) {
+      log(label, "매트 미리보기는 승인본 시트가 있을 때만 본다");
+      return;
+    }
+    setMatteBusy(true);
+    try {
+      const plan = exportPlan(spec);
+      const frames = await cropApprovedCells(spec, plan.cells);
+      const cells = await invoke<ExportCellWire[]>("export_matte_preview", { frames });
+      const warnings = cells.flatMap((c, i) => {
+        const bits: string[] = [];
+        if (c.matte.over_removal_fallback) bits.push(`셀 ${i}: 과다 제거 — 원본 유지(배경이 남는 게 정상)`);
+        else if (c.matte.low_removal_warning) bits.push(`셀 ${i}: 제거율 ${c.matte.removed_pct}% — 배경 잔존 의심`);
+        return bits;
+      });
+      setMattePreview({ cells, warnings });
+      const removed = cells.map((c) => `${c.matte.removed_pct}%`).join("·");
+      const ghosts = cells.reduce((n, c) => n + c.pruned_blobs, 0);
+      log(label, `매트 미리보기 — 제거 ${removed} · 유령 ${ghosts}기 잘림 · HD 해상도로 눈으로 확인하라`);
+    } catch (e) {
+      setExportNote({ kind: "error", text: exportFailedNote(e) });
+      log(label, `매트 미리보기 실패: ${firstLine(String(e))}`, String(e));
+    } finally {
+      setMatteBusy(false);
+    }
+  }
+
   async function exportUnity() {
     if (!character || !clip) return;
     const label = clipLabel(clipId);
@@ -741,31 +851,24 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       log(label, "승인본이 없다 — 먼저 만들고 승인한다");
       return;
     }
-    const src = approvedImage;
-    if (!src) {
-      const text = "승인본 그림을 아직 읽지 못했다 — 잠시 뒤 다시 누른다";
-      setExportNote({ kind: "error", text });
-      log(label, text);
-      return;
-    }
     setExportBusy(true);
     setExportNote(null);
-    log(label, "Unity 내보내기 시작 — 칸 자르기 · 시트 조립");
+    const cellSize = resolveCellSize(spec, label);
+    log(
+      label,
+      `Unity 내보내기 시작 — 칸 자르기(${spec.cell}) · 매트·프루닝 · 정수 축소 ${spec.cell}→${cellSize} · 축소 뒤 팔레트`,
+    );
     try {
       const plan = exportPlan(spec);
-      const frames = await cropCellsToBase64(src, spec, plan.cells);
-      const out = await invoke<UnityOutWire>("unity_generate_deliverable", {
+      const frames = await cropApprovedCells(spec, plan.cells);
+      const out = await invoke<ExportScaledWire>("export_scaled_deliverable", {
         frames,
         states: plan.states,
         instances: plan.instances,
-        cellWidth: spec.cell,
-        cellHeight: spec.cell,
+        cellSize,
         fps: clip.fps,
-        tileSize: spec.cell,
         assetId: character.id,
         gameInput: "keyboard",
-        frameVariant: "pixel",
-        curationApplied: false,
       });
       // 납품 3종 저장 (정정 5건) — 시트만 따로 save_result 하던 일은 없앤다.
       // sheet.png·sheet.png.meta(시트 자르기·PPU·피벗)·manifest.json이 한 묶음으로
@@ -794,11 +897,20 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         ].slice(0, 100),
       );
       const savedNote = exportSavedNote(saved.dir, saved.files.length, saved.bytes);
-      setExportNote({ kind: "ok", text: savedNote });
+      setExportNote({
+        kind: out.warnings.length > 0 ? "error" : "ok",
+        text: out.warnings.length > 0 ? `경고 ${out.warnings.length}건 — ${savedNote}` : savedNote,
+      });
+      const gates = out.gate_outcomes
+        .map((g) => `${g.gate.split(" ")[0]} ${gateVerdictText(g.verdict)}`)
+        .join("·");
       log(
         label,
-        `Unity 내보내기 — 판정 ${g7VerdictHuman(out.g7?.verdict)} · ${savedNote}`,
-        out.manifest_json,
+        `Unity 내보내기 — 셀 ${out.cell_size}(PPU ${out.cell_size}) · 팔레트 ${out.palette_size}색 · 게이트 ${gates} · ${savedNote}`,
+        [
+          out.warnings.length > 0 ? `경고:\n${out.warnings.join("\n")}` : "경고 없음",
+          out.manifest_json,
+        ].join("\n\n"),
       );
     } catch (e) {
       setExportNote({ kind: "error", text: exportFailedNote(e) });
@@ -816,10 +928,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
   }
 
-  // 캐릭터·동작을 바꾸면 앞 대상의 내보내기 결과 글은 치운다 — 다른 동작의 결과로
-  // 오해하지 않게.
+  // 캐릭터·동작을 바꾸면 앞 대상의 내보내기 결과 글·매트 미리보기는 치운다 —
+  // 다른 대상의 결과로 오해하지 않게(미리보기는 승인본 상태에 묶인 판정 재료다).
   useEffect(() => {
     setExportNote(null);
+    setMattePreview(null);
   }, [character?.id, clipId]);
 
   const selectClip = useCallback((id: ClipId) => {
@@ -910,6 +1023,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     exportNote,
     exportList,
     reveal,
+    exportCellSize,
+    setExportCellSize,
+    matteBusy,
+    mattePreview,
+    runMattePreview: () => void runMattePreview(),
     consoleList,
     log,
   };

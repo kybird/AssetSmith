@@ -1,5 +1,6 @@
 mod batch;
 mod comfy;
+mod export;
 mod loopcheck;
 mod adopt;
 mod kenney_indexer;
@@ -116,6 +117,44 @@ fn unity_generate_deliverable(
         "g7": g7,
         "layout": deliverable.layout,
     }))
+}
+
+/// 내보내기 축소 — 매트 미리보기(게이트 전 육안 확인 지점, 카드 '내보내기
+/// 축소 규격' 보강 2). 승인본 HD 셀들에 매트(튜닝 홍수)+유령 프루닝을 돌려
+/// HD 해상도 결과와 셀별 보고를 돌려준다. 판정·기록·저장 없음 — export와
+/// 같은 함수라 보인 것과 구운 것이 같다(결정론).
+#[tauri::command]
+fn export_matte_preview(frames: Vec<String>) -> Result<Vec<export::ExportCellOutcome>, String> {
+    export::matte_preview_cells(&frames)
+}
+
+/// 내보내기 축소 본체 — 승인본 HD 셀 → 매트(과다 제거 안전장치) → 유령
+/// 프루닝 → 정수 축소(cell_size: 32·64·128·256, 기본 32 = 기존 계약) → 축소
+/// 뒤 32색 팔레트+binarize+아웃라인 → 게이트(축소 뒤 최종 시트) → 납품 3종.
+/// 반환은 save_unity_deliverable이 그대로 소비하는 모양(sheet·meta·manifest).
+#[tauri::command]
+fn export_scaled_deliverable(
+    frames: Vec<String>,
+    states: Vec<String>,
+    instances: Vec<Vec<usize>>,
+    cell_size: usize,
+    fps: Option<u32>,
+    asset_id: String,
+    game_input: String,
+    detail_bias: Option<bool>,
+    strict: Option<bool>,
+) -> Result<export::ScaledExportReport, String> {
+    export::export_scaled_deliverable(
+        &frames,
+        &states,
+        &instances,
+        cell_size,
+        fps.unwrap_or(unity_meta::DEFAULT_FPS),
+        &asset_id,
+        &game_input,
+        detail_bias.unwrap_or(true),
+        strict.unwrap_or(false),
+    )
 }
 
 /// M2 post-processing pipeline, pass 2: HD 알파 PNG → 스냅된 픽셀 프레임(논리
@@ -1662,6 +1701,8 @@ pub fn run() {
             matte_remove_background,
             pixel_snap_frame,
             unity_generate_deliverable,
+            export_matte_preview,
+            export_scaled_deliverable,
             comfy_status,
             comfy_start,
             comfy_stop,

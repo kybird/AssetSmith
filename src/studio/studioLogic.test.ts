@@ -27,6 +27,10 @@ import {
   exportPlan,
   exportSavedNote,
   exportSummary,
+  EXPORT_CELL_SIZES,
+  validExportCellSizes,
+  defaultExportCell,
+  gateVerdictText,
   firstLine,
   formatClock,
   g7VerdictHuman,
@@ -202,6 +206,46 @@ describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", (
     expect(directions).toContain("방향 4장(앞·왼·오른·뒤)");
     expect(directions).not.toContain("프레임");
     expect(directions).not.toContain("상태");
+  });
+
+  it("축소를 고르면 요약은 축소 뒤 PPU를 보인다 — 승인 원본 셀과 내보내기 셀을 섞지 않는다", () => {
+    const lines = exportSummary(DIRECTIONS_SHEET, 8, 32).join(" ");
+    expect(lines).toContain("내보내기 축소 1024→32");
+    expect(lines).toContain("PPU 32");
+    expect(lines).not.toContain("PPU 1024");
+    const hd64 = exportSummary(DIRECTIONS_SHEET, 8, 64).join(" ");
+    expect(hd64).toContain("PPU 64");
+  });
+});
+
+describe("내보내기 셀 크기 — 정수 축소 전 구간만 (카드 '내보내기 축소 규격')", () => {
+  it("목록은 32·64·128·256 — 기본 32은 기존 계약", () => {
+    expect(EXPORT_CELL_SIZES).toEqual([32, 64, 128, 256]);
+    expect(defaultExportCell(DIRECTIONS_SHEET)).toBe(32);
+  });
+
+  it("1024 HD 원본은 전 구간 정수 — 32·64·128·256 전부 유효", () => {
+    expect(validExportCellSizes(DIRECTIONS_SHEET)).toEqual([32, 64, 128, 256]);
+  });
+
+  it("픽셀 트랙 시트(32)는 자기 크기만 — 축소 없이 기존 계약 그대로", () => {
+    expect(validExportCellSizes(WALK_SHEET)).toEqual([32]);
+    expect(defaultExportCell(WALK_SHEET)).toBe(32);
+  });
+
+  it("16 셀 규격은 16이 기본 — 32로 못 나누는 규격을 임의 리사이즈로 부리지 않는다", () => {
+    const tiny = { rows: 1, cols: 1, cell: 16 };
+    expect(validExportCellSizes(tiny)).toEqual([16]);
+    expect(defaultExportCell(tiny)).toBe(16);
+    expect(validExportCellSizes(null)).toEqual([]);
+    expect(defaultExportCell(null)).toBe(0);
+  });
+
+  it("게이트 판정 사람 말 — Named는 판별 불가(결함이 아니다)", () => {
+    expect(gateVerdictText("Pass")).toBe("통과");
+    expect(gateVerdictText("Warn")).toBe("참고");
+    expect(gateVerdictText("Fail")).toBe("미달");
+    expect(gateVerdictText({ Named: { reason: "x" } })).toBe("판별 불가");
   });
 });
 

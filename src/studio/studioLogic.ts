@@ -235,17 +235,49 @@ export function sheetSize(spec: SheetSpec): { width: number; height: number } | 
   return { width: spec.cols * spec.cell, height: spec.rows * spec.cell };
 }
 
+/** 내보내기 셀 크기 목록 — 1024 HD 원본의 정수 축소 전 구간(카드 '내보내기
+ *  축소 규격': 32·64·128·256 — 1024/셀이 32·16·8·4로 전 구간 정수). 기본 32은
+ *  기존 계약(PPU 32·durations 회귀 없음)과 동일하다. */
+export const EXPORT_CELL_SIZES = [32, 64, 128, 256] as const;
+
+/** 지금 규격에서 정수로 나눠 떨어지는 내보내기 셀 크기 — 임의 리사이즈는
+ *  존재하지 않는다(조사 결론 '정수 축소·팔레트'). 1024 HD 원본은 32·64·128·256
+ *  전 구간 정수 — 카드 목록 그대로다. 목록 어느 값으로도 나눠 떨어지지 않는
+ *  규격(16 등 픽셀 트랙)은 자기 크기 하나(축소 없음)로 빠진다 — 기존 계약 유지.
+ *  null 규격(기본 한 장)은 빈 목록(내보내지 않는다). */
+export function validExportCellSizes(spec: SheetSpec | null): number[] {
+  if (!spec || spec.cell <= 0) return [];
+  const opts = EXPORT_CELL_SIZES.filter((size) => size <= spec.cell && spec.cell % size === 0);
+  return opts.length > 0 ? [...opts] : [spec.cell];
+}
+
+/** 내보내기 셀 크기 기본값 — 32(기존 계약). 32가 안 되는 규격(16 등)은 자기
+ *  크기가 기본(축소 없음). */
+export function defaultExportCell(spec: SheetSpec | null): number {
+  const opts = validExportCellSizes(spec);
+  return opts.includes(32) ? 32 : (opts[0] ?? 0);
+}
+
 /** 규격 요약 — 사람 말 줄들. fps 는 실제 적용되는 값을 보인다(속이지 않는다):
- *  내보내기 명령(unity_generate_deliverable)은 fps 를 받으므로 동작의 fps 가
- *  그대로 meta·manifest에 기록된다. PPU 는 프리셋 타일 크기(32)와 같고 피벗은
- *  시트 좌하단(unity_meta 계약). 방향 묶음은 "상태"가 아니라 사람 말로 세는다
+ *  내보내기 명령(export_scaled_deliverable)은 fps 를 받으므로 동작의 fps 가
+ *  그대로 meta·manifest에 기록된다. PPU 는 내보내기 셀 크기와 같고(축소
+ *  선택이 있으면 그 크기) 피벗은 시트 좌하단(unity_meta 계약). 방향 묶음은
+ *  "상태"가 아니라 사람 말로 세는다
  *  (용어 정리 카드: '프레임 1개 × 상태 4개' → '방향 4장(앞·왼·오른·뒤)'). */
-export function exportSummary(spec: SheetSpec, fps: number): string[] {
+export function exportSummary(spec: SheetSpec, fps: number, exportCell?: number): string[] {
   if (!spec) return ["기본 한 장은 시트가 아니어서 Unity 클립으로 내보내지 않는다."];
   const size = sheetSize(spec);
   const directions = `방향 ${spec.rows}장(앞·왼·오른·뒤)`;
   const layout =
     spec.cols > 1 ? `${directions} × 걷기 ${spec.cols}장` : directions;
+  const target = exportCell ?? spec.cell;
+  if (target !== spec.cell) {
+    return [
+      `셀 ${spec.cell}×${spec.cell} · ${layout} (전체 ${size?.width}×${size?.height})`,
+      `내보내기 축소 ${spec.cell}→${target} · PPU ${target} · 피벗 좌하단`,
+      `재생 속도 fps ${fps} — 이 값이 meta·manifest에 기록된다`,
+    ];
+  }
   return [
     `셀 ${spec.cell}×${spec.cell} · ${layout} (전체 ${size?.width}×${size?.height})`,
     `PPU ${spec.cell} · 피벗 좌하단`,
@@ -358,4 +390,14 @@ export function g7VerdictHuman(verdict: string | null | undefined): string {
   if (verdict === "mismatch") return "불일치";
   if (verdict === null || verdict === undefined || verdict === "") return "기록 없음";
   return "참고용";
+}
+
+/** 게이트 판정 사람 말 — 게이트 스위트(export_scaled_deliverable G1~G7)의
+ *  GateVerdict 직렬화(단일 변형 "Pass"/"Warn"/"Fail", 구조체 변형 {"Named":{…}})
+ *  를 화면 말로. Named는 결함이 아니라 '판별 불가' 기록(named, not judged). */
+export function gateVerdictText(verdict: unknown): string {
+  if (verdict === "Pass") return "통과";
+  if (verdict === "Warn") return "참고";
+  if (verdict === "Fail") return "미달";
+  return "판별 불가";
 }

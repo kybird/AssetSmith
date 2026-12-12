@@ -320,6 +320,58 @@ body.resizer-active {
   overflow-wrap: anywhere; /* 저장 폴더 경로가 길어도 패널 밖으로 안 나간다 */
 }
 
+/* 매트 미리보기 — 게이트 전 육안 확인 지점(카드 '내보내기 축소 규격' 보강 2).
+   HD 해상도 셀을 축소 그림이 아니라 실제 크기 비율로 본다: 파편·유령은
+   썸네일로는 안 보인다(Case 72 교훈 — 원본 해상도 직접 열람). */
+.matte-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.matte-preview-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.matte-cell {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.matte-cell img {
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  border: 1px solid var(--border, #444);
+  background: repeating-conic-gradient(#2a2a2a 0% 25%, #1c1c1c 0% 50%) 0 0 / 16px 16px;
+}
+
+.matte-cell--warn img {
+  border-color: #c0392b;
+  border-width: 2px;
+}
+
+.matte-cell figcaption {
+  font-size: 0.68rem;
+  color: var(--muted, #999);
+  max-width: 120px;
+  overflow-wrap: anywhere;
+}
+
+.matte-preview-warn {
+  margin: 0;
+}
+
+.matte-preview-btn {
+  margin-top: 4px;
+}
+
 .insp-approved {
   display: flex;
   gap: 8px;

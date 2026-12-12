@@ -1382,7 +1382,7 @@ pub fn remove_background_report(png_bytes: &[u8]) -> Result<MatteReport, String>
     })
 }
 
-fn encode_png(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
     let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba.to_vec())
         .ok_or_else(|| "buffer size mismatch".to_string())?;
     let mut out = std::io::Cursor::new(Vec::new());
@@ -1488,6 +1488,63 @@ pub fn remove_background_flood_report(png_bytes: &[u8]) -> Result<MatteReport, S
     })
 }
 
+/// 튜닝 홍수 매트 — 내보내기 축소 단계(카드 '내보내기 축소 규격')가 소비하는
+/// 엔트리. 골격은 remove_background_flood와 같다(체커보드 거절 → 네이티브 알파
+/// 게이트 → 경계 모드색 증거 → 홍수 마스크 → 알파 0 → 스크럽). 마스크만 튜닝
+/// 경로다: 연쇄 허용폭 Δ²≤100, greenish 술어는 시드(테두리) 판정 전용 —
+/// Case 72 3회 실측(Δ²≤400 확장+술어가 냉회색 갑옷을 먹음)의 처방 그대로.
+/// key_selection으로 어떤 경로가 걸렸는지 manifest에 명시 기록된다(조용한
+/// 누락 금지).
+pub fn remove_background_flood_tuned(png_bytes: &[u8]) -> Result<(Vec<u8>, MatteStats), String> {
+    let img = image::load_from_memory(png_bytes).map_err(|e| format!("decode failed: {e}"))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    let mut data = rgba.into_raw();
+    let mut stats = MatteStats::default();
+
+    if let Some(square) = painted_checkerboard(&data, w, h) {
+        stats.checkerboard_square_px = Some(square);
+        return Err(format!(
+            "painted transparency checkerboard detected ({square}px squares) — the model painted \
+             the editor's transparency pattern instead of a chroma background; 크로마키 전 거부"
+        ));
+    }
+
+    let (native, zero_pct, border_pct) = native_alpha_gate(&data, w, h);
+    stats.native_alpha = native;
+    stats.native_alpha_zero_pct = zero_pct;
+    stats.native_alpha_border_zero_pct = border_pct;
+    if native {
+        let (input_scrubbed, total_scrubbed) = scrub_transparent(&mut data, w * h);
+        stats.scrubbed_input = input_scrubbed;
+        stats.scrubbed_total = total_scrubbed;
+        let png = encode_png(&data, w, h)?;
+        return Ok((png, stats));
+    }
+
+    let key = border_mode_colour(&data, w, h).unwrap_or([0, 255, 0]);
+    stats.key = Some(key);
+    stats.key_selection = Some("flood-tuned:border-greenish-seed".to_string());
+
+    let mask = border_flood(&data, w, h, 100, false);
+    let keyed = mask.iter().filter(|&&m| m).count();
+    stats.keyed_px = keyed;
+    let opaque = data.chunks_exact(4).filter(|p| p[3] != 0).count();
+    if opaque > 0 && keyed * 20 < opaque {
+        stats.key_unsafe_warning = true;
+    }
+    for (i, m) in mask.iter().enumerate() {
+        if *m {
+            data[i * 4 + 3] = 0;
+        }
+    }
+    let (input_scrubbed, total_scrubbed) = scrub_transparent(&mut data, w * h);
+    stats.scrubbed_input = input_scrubbed;
+    stats.scrubbed_total = total_scrubbed;
+    let png = encode_png(&data, w, h)?;
+    Ok((png, stats))
+}
+
 /// greenish 술어 — g가 r·b보다 우세하다. 세이지 그린 그라데이션(옅은 변주
 /// 포함)을 담고, 중립색·피부톤·은색 갑옷은 가린다: 2g ≥ r+b+20.
 fn greenish(c: &Rgb) -> bool {
@@ -1498,8 +1555,22 @@ fn greenish(c: &Rgb) -> bool {
 /// 가장자리 홍수 — 시드는 테두리의 greenish 픽셀, 확장은 greenish 이웃 또는
 /// 직전 픽셀과 비슷한 색(4연결, 단계 Δ²≤400 — 부드러운 배경 그라데이션 추종).
 /// chroma_border_flood의 골격(근원=테두리, 4연결 홍수)과 같다.
+/// [존치 기계 — 3차 실측에서 배경은 걷지만 냉회색 갑옷까지 번져 먹은 경로.
+/// 매개변수화만 남기고 행동은 그대로 보존한다 — 삭제 금지, 행동 변경 금지.]
 fn border_flood_greenish(data: &[u8], w: usize, h: usize) -> Vec<bool> {
-    const STEP_TOL2: i64 = 400;
+    border_flood(data, w, h, 400, true)
+}
+
+/// 홍수 마스크 본체 — 연쇄 허용폭(step_tol2)과 확장 중 술어 적용 여부를
+/// 매개변수로 받는다. 시드는 항상 테두리의 greenish 판정(배경 색 가족의
+/// 증거)이다.
+/// [내보내기 축소 규격 2026-12-12 — Case 72 3회 실측 처방 반영]:
+/// ①연쇄 허용폭 축소 — 실측(방향-1797085741897·1797084170467 배경 샘플)으로
+/// 세이지 그라데이션의 인접 단계는 Δ²≤5 — 100이면 배경 추종에 충분하고, 갑옷
+/// 내부 번짐(Δ²≤400 관측 결함)을 막는다. ②greenish 술어는 시드 판정 전용 —
+/// 확장 중 술어는 은색 갑옷의 냉회색 음영을 먹었다(3차 실측: 각 행 상체
+/// 파편만 잔존). 확장은 색 단계 유사성만 따른다.
+fn border_flood(data: &[u8], w: usize, h: usize, step_tol2: i64, predicate_in_expansion: bool) -> Vec<bool> {
     let rgb = |i: usize| -> Rgb { data[i * 4..i * 4 + 3].try_into().unwrap() };
     let mut mask = vec![false; w * h];
     let mut queue = std::collections::VecDeque::new();
@@ -1523,12 +1594,12 @@ fn border_flood_greenish(data: &[u8], w: usize, h: usize) -> Vec<bool> {
         let cur = rgb(i);
         let x = i % w;
         let y = i / w;
-        let mut consider = |j: usize, mask: &mut Vec<bool>, queue: &mut std::collections::VecDeque<usize>| {
+        let consider = |j: usize, mask: &mut Vec<bool>, queue: &mut std::collections::VecDeque<usize>| {
             if mask[j] || data[j * 4 + 3] == 0 {
                 return;
             }
             let c = rgb(j);
-            if greenish(&c) || dist2(&c, cur) <= STEP_TOL2 {
+            if (predicate_in_expansion && greenish(&c)) || dist2(&c, cur) <= step_tol2 {
                 mask[j] = true;
                 queue.push_back(j);
             }
@@ -2042,5 +2113,145 @@ mod tests {
             .to_rgba8()
             .into_raw();
         assert_eq!(rgba[(32 * w + 32) * 4 + 3], 255);
+    }
+
+    // --- 튜닝 홍수(내보내기 축소 단계 몫 — Case 72 3회 실측 처방) ---
+
+    /// 실제 생성 배경의 세이지 그라데이션 — 방향-1797085741897.png 좌변 열
+    /// 샘플(y=0·512·1024·2048·3072): (115,132,125)·(121,139,133)·(113,144,134)·
+    /// (105,129,118)·(75,92,84). 인접 단계 Δ²≤5(실측) — 합성은 이 앵커를 세로로
+    /// 선형 보간해 같은 완만함을 만든다. 처방 검증: Δ²≤100 연쇄로 배경 전체를
+    /// 걷고, 은색 갑옷의 냉회색(술어에 걸리지도·Δ²≤100으로 닿지도 않는 색)은
+    /// 그대로 남는다(3차 실측 — 갑옷 파괴 회귀 방지).
+    #[test]
+    fn tuned_flood_removes_real_sage_gradient_and_keeps_cold_gray_armor() {
+        let (w, h) = (256usize, 256usize);
+        let anchors: [(usize, [i64; 3]); 5] = [
+            (0, [115, 132, 125]),
+            (h / 4, [121, 139, 133]),
+            (h / 2, [113, 144, 134]),
+            (3 * h / 4, [105, 129, 118]),
+            (h - 1, [75, 92, 84]),
+        ];
+        let sage_at = |y: usize| -> [u8; 3] {
+            // 앵커 사이 선형 보간 — 인접 행 단계 Δ²≤12(실측 ≤5와 같은 완만함).
+            let mut seg = 0;
+            while seg + 1 < anchors.len() && y > anchors[seg + 1].0 {
+                seg += 1;
+            }
+            let (y0, c0) = anchors[seg];
+            let (y1, c1) = anchors[(seg + 1).min(anchors.len() - 1)];
+            let t = if y1 == y0 {
+                0.0
+            } else {
+                (y - y0) as f64 / (y1 - y0) as f64
+            };
+            [
+                (c0[0] as f64 + (c1[0] - c0[0]) as f64 * t).round() as u8,
+                (c0[1] as f64 + (c1[1] - c0[1]) as f64 * t).round() as u8,
+                (c0[2] as f64 + (c1[2] - c0[2]) as f64 * t).round() as u8,
+            ]
+        };
+        let mut img = image::RgbaImage::new(w as u32, h as u32);
+        for y in 0..h {
+            let bg = sage_at(y);
+            for x in 0..w {
+                // 은색 갑옷 대용 — 냉회색(청색 우세) 음영 2종 + 붉은 깃털. 냉회색
+                // 은 greenish가 아니고 배경과의 단계 Δ²>100 — 3차 실측 결함 경로
+                // (술어 발화·Δ²≤400 번짐)를 둘 다 차단하는 색이다.
+                let in_armor = (64..192).contains(&x) && (64..192).contains(&y);
+                let in_plume = (120..136).contains(&x) && (56..72).contains(&y);
+                let c = if in_plume {
+                    [200u8, 30, 30]
+                } else if in_armor {
+                    if (x + y) % 8 == 0 {
+                        [150u8, 160, 170] // 갑옷 음영(냉회색)
+                    } else {
+                        [168u8, 176, 182] // 은색 본체(냉회색)
+                    }
+                } else {
+                    bg
+                };
+                img.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], 255]));
+            }
+        }
+        // 유령 2기 — 구석 작은 붉은 블록(비그린 — 시드가 못 붙는다).
+        for (x0, y0) in [(8usize, 8usize), (236usize, 236usize)] {
+            for y in y0..y0 + 12 {
+                for x in x0..x0 + 12 {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([200, 30, 30, 255]));
+                }
+            }
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+
+        let (png, stats) = remove_background_flood_tuned(&buf.into_inner()).unwrap();
+        assert_eq!(
+            stats.key_selection.as_deref(),
+            Some("flood-tuned:border-greenish-seed"),
+            "튜닝 경로임이 기록된다: stats={:?}",
+            stats
+        );
+        assert!(
+            !stats.key_unsafe_warning,
+            "세이지 배경 대부분이 걷어진다 — 저제거 경고 없음: stats={:?}",
+            stats
+        );
+        let rgba = image::load_from_memory(&png).unwrap().to_rgba8().into_raw();
+        let at = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3];
+        assert_eq!(at(2, 128), 0, "배경(좌 변 세이지)은 알파 0");
+        assert_eq!(at(128, 2), 0, "배경(상단 세이지)도 알파 0");
+        assert_eq!(at(100, 100), 255, "은색 갑옷 본체는 보존(냉회색 — 3차 실측 회귀)");
+        assert_eq!(at(128, 104), 255, "갑옷 음영(냉회색)도 보존");
+        assert_eq!(at(128, 60), 255, "붉은 깃털은 보존");
+        assert_eq!(at(14, 14), 255, "유령은 매트 단계에서 살아 있다(비그린 — 분리 성분)");
+
+        // prune 사슬 — 유령 2기가 분리 성분으로 잘린다(매트→알파 분리→prune 순서 계약).
+        let mut out_rgba = rgba.clone();
+        let removed = crate::pixel::prune_detached_blobs(&mut out_rgba, w, h, 1024);
+        assert_eq!(removed, 2, "유령 정확히 2기가 잘린다: {removed}");
+        assert_eq!(out_rgba[(14 * w + 14) * 4 + 3], 0, "유령 1기 제거");
+        assert_eq!(out_rgba[(236 * w + 236) * 4 + 3], 0, "유령 2기 제거");
+        assert_eq!(out_rgba[(100 * w + 100) * 4 + 3], 255, "갑옷 본체는 최대 성분으로 보존");
+    }
+
+    /// 시드 술어의 도메인 — greenish가 아닌 완만한 배경(청회색 그라데이션)에는
+    /// 시드가 못 붙어 아무것도 걷지 않는다. 실패는 조용히 지나치지 않고
+    /// key_unsafe_warning으로 기록된다(매트 실패 신호 — 기록 전용, 흐름은
+    /// 막지 않는다: 사람이 미리보기에서 판정한다).
+    #[test]
+    fn tuned_flood_seeds_only_on_greenish_and_names_the_failure() {
+        let (w, h) = (64usize, 64usize);
+        let mut img = image::RgbaImage::new(w as u32, h as u32);
+        for y in 0..h {
+            let t = y as f64 / (h - 1) as f64;
+            let c = [
+                (110.0 - 20.0 * t).round() as u8,
+                (118.0 - 18.0 * t).round() as u8,
+                (130.0 - 15.0 * t).round() as u8,
+            ]; // 청회색 — g<r·b 우세 아님(2g < r+b+20) — 시드 불가
+            for x in 0..w {
+                img.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], 255]));
+            }
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let (png, stats) = remove_background_flood_tuned(&buf.into_inner()).unwrap();
+        assert_eq!(stats.keyed_px, 0, "greenish 시드가 없으니 아무것도 걷지 않는다");
+        assert!(
+            stats.key_unsafe_warning,
+            "매트 실패가 경고로 이름붙여진다(조용한 누락 금지): stats={:?}",
+            stats
+        );
+        let rgba = image::load_from_memory(&png).unwrap().to_rgba8().into_raw();
+        assert!(
+            rgba.chunks_exact(4).all(|p| p[3] == 255),
+            "원본이 그대로 유지된다(매트 포기가 아니라 시드 부재 — 제거 0)"
+        );
     }
 }

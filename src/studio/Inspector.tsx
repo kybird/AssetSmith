@@ -17,11 +17,13 @@ import { canRunSteps } from "../state/workStore";
 import { CLIP_CATALOG, isApprovedFileMissing, type ClipId } from "../state/projectStore";
 import {
   BASE_DIMS,
+  defaultExportCell,
   exportSummary,
   maskIsFresh,
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   REGEN_STRENGTHS,
+  validExportCellSizes,
   type RegenStrength,
 } from "./studioLogic";
 
@@ -73,6 +75,13 @@ export function Inspector() {
   const promptOk = promptReady(character.prompt);
   // 마스크 신선도 — 마스크를 올린 승인본이 지금 승인본과 같을 때만 유효하다.
   const maskFresh = maskIsFresh(s.maskForPath, character.clips.base.approvedPath ?? null);
+  // 내보내기 셀 크기(카드 '내보내기 축소 규격') — 이 규격에서 정수로 나눠
+  // 떨어지는 값만 고를 수 있다. 저장된 값이 지금 규격에 안 맞으면 기본값으로
+  // 부리낸 셈이 보인다(선택 목록이 곧 진실 — 속이지 않는다).
+  const cellOptions = validExportCellSizes(clip.sheet);
+  const cellSize = cellOptions.includes(s.exportCellSize)
+    ? s.exportCellSize
+    : defaultExportCell(clip.sheet);
 
   const dimsOk =
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
@@ -391,12 +400,70 @@ export function Inspector() {
             <span className="muted">fps</span>
           </span>
         </label>
-        <pre className="muted insp-spec">{exportSummary(clip.sheet, clip.fps).join("\n")}</pre>
+        <pre className="muted insp-spec">{exportSummary(clip.sheet, clip.fps, cellSize).join("\n")}</pre>
         {clip.sheet ? (
           clip.approvedPath ? (
-            <button type="button" onClick={s.exportUnity} disabled={s.exportBusy}>
-              {s.exportBusy ? "내보내는 중…" : "Unity로 내보내기"}
-            </button>
+            <>
+              {/* 내보내기 축소(카드 '내보내기 축소 규격') — 승인 원본은 크게 유지
+                  하고 내보낼 때만 셀 크기(32·64·128·256, 기본 32 = 기존 계약)를
+                  골라 정수 축소한다. 재생·미리보기는 원본 그대로다. */}
+              <label className="field small">
+                <span>내보내기 셀 크기 (정수 축소 — 기본 32, 기존 계약)</span>
+                <select
+                  value={cellSize}
+                  onChange={(e) => s.setExportCellSize(Number(e.currentTarget.value))}
+                  disabled={s.exportBusy || s.matteBusy}
+                >
+                  {cellOptions.map((v) => (
+                    <option key={v} value={v}>
+                      {v} ({clip.sheet!.cell / v}× 축소)
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="matte-preview-btn"
+                onClick={s.runMattePreview}
+                disabled={s.exportBusy || s.matteBusy}
+              >
+                {s.matteBusy ? "매트 확인 중…" : "매트 미리보기 (배경 제거 확인)"}
+              </button>
+              <button type="button" onClick={s.exportUnity} disabled={s.exportBusy || s.matteBusy}>
+                {s.exportBusy ? "내보내는 중…" : "Unity로 내보내기"}
+              </button>
+              {s.mattePreview && (
+                <div className="matte-preview">
+                  <div className="matte-preview-row">
+                    {s.mattePreview.cells.map((c, i) => (
+                      <figure
+                        key={i}
+                        className={c.fallback_kept_original ? "matte-cell matte-cell--warn" : "matte-cell"}
+                      >
+                        <img
+                          src={`data:image/png;base64,${c.preview_png_base64}`}
+                          alt={`셀 ${i + 1} 매트 결과 (HD)`}
+                        />
+                        <figcaption>
+                          {i + 1}번 셀 · 제거 {c.matte.removed_pct}% · 유령 {c.pruned_blobs}기
+                          {c.fallback_kept_original ? " · 원본 유지(과다 제거)" : ""}
+                          {c.matte.native_alpha ? " · 이미 투명" : ""}
+                        </figcaption>
+                      </figure>
+                    ))}
+                  </div>
+                  {s.mattePreview.warnings.map((w, i) => (
+                    <p key={i} className="message matte-preview-warn">
+                      {w}
+                    </p>
+                  ))}
+                  <p className="muted">
+                    매트 결과를 HD 해상도로 눈으로 확인한다 — 유령·파편이 보이면 여기서 멈춘다(게이트 전
+                    확인 지점). 승인 원본은 축소되지 않는다.
+                  </p>
+                </div>
+              )}
+            </>
           ) : (
             <p className="muted">승인본이 생기면 내보낼 수 있다.</p>
           )
