@@ -1,0 +1,28 @@
+---
+title: Kenney 채택→출력 복사+manifest (§4.5 미구현 갭)
+status: done
+ordinal: 42000
+created: 2026-12-12
+milestone: 무소속
+---
+
+## Goal
+<!-- kanban:goal:begin -->
+
+<!-- kanban:goal:end -->
+
+## Acceptance Criteria
+<!-- kanban:ac:begin -->
+<!-- kanban:ac:end -->
+
+## Plan
+
+## Notes
+- 2026-12-12T01:13+09:00 — [지시서 — 오케스트레이터 2026-12-12, M4 완료기준 갭] [배경] M4 완료기준 'Kenney 검색→채택→Unity 복사 플로우'에서 **복사 단계 미구현** — kenney_adopt가 경로 반환만 함(lib.rs 주석 '복사는 이후 파이프라인 소관'). 계획 §4.5: '채택 시 파일+참조 에셋(gltf 버퍼 등)을 output 루트로 복사 + manifest 기록'. [할 것] ① adopt 시 파일을 출력 루트로 복사(충돌 시 loud — 조용한 덮어쓰기 금지) ② 참조 에셋 추적: gltf/glb의 buffer·이미지 의존 파일까지 같이 복사(규칙으로 구현) ③ manifest 기록 — 파일·출처(kenney.nl)·라이선스(CC0)·원본 경로(kenney_meta 재사용) ④ 복사 검증: 바이트 수 일치 단언 ⑤ App 채택 버튼→복사 결과 피드백. [건드리지 말 것] 인덱서 규칙·검색·컨택트시트(재사용만), 생성 파이프라인. [틀리기 쉬운 곳] ① 같은 파일 재채택 시 충돌 정책(덮어쓰기 vs 거부 — 명시적 결정 기록) ② 경로 순회 방지(채택 경로가 인덱스 밖 파일을 가리키면 거절) ③ Windows 경로 구분자.
+- 2026-12-12T10:30+09:00 — 완료보고: 채택→복사(참조 추적)→검증→manifest 전체가 동작한다 ✓ — §4.5 갭 해소 / 무엇을 했나: ① **충돌 정책(명시 기록)** — 동일 내용(sha256 일치) → 멱등 스킵(disposition: unchanged, 재실행 안전), 다른 내용 → loud reject 배치 전체 사전 거절. 덮어쓰기·접미사 변경 없음 — 접미사 변경은 obj→mtllib·mtl→map_Kd 상대참조를 깨뜨리므로 ② **참조 에셋 규칙(실구조 기반)** — 실측: kenney_packs/extracted 219팩 확장자 분포 png 58022·glb 4782·obj 4768·mtl 4768·**gltf 0·bin 0** — glTF는 전부 self-contained .glb("GLTF format" 디렉터리 내용물도 .glb). 실제 사이드카 쌍은 obj→mtl(1:1)→텍스처. 규칙: obj→mtllib 파싱(없으면 동일 스텝 .mtl), mtl→map_*/bump/disp/refl(마지막 토큰=파일명 — 옵션 토큰 처리), gltf→JSON buffers[].uri+images[].uri(data: 스킵), glb→무참조. 체인 2단 재귀+순환 방지 ③ **manifest** — <out_root>/kenney_manifest.jsonl JSONL 어펜드: file·source(원본 절대)·pack·origin(kenney.nl)·license(CC0)·bytes·sha256·role(primary|reference)·disposition·adopted_at. 전 파일 복사 검증 후에만 기록 ④ **복사 검증** — dest 재독해 바이트 수+sha256 일치 단언(recovery::sha256_hex 재사용) ⑤ **경로 순회 방지** — 사용자 원문에서 '..' 조기 거절+canonicalize+starts_with(pack_root)(심링크·절대경로 탈출 잡음)+깨진 참조 loud 거절 ⑥ App 채택 버튼 → 복사 N건(바이트)+동일내용 스킵 N건+참조에셋 N건+manifest 경로 피드백, 출력 루트 입력란 추가(비우면 <앱 데이터>/output). dest = out/kenney/<팩루트 상대경로> — 참조 상대경로 유지 / 무엇을 건드리지 말 것 지켰나: 인덱서 파생 규칙·검색·컨택트시트 0변경(재사용만 — kenney_indexer는 구 adopt_assets 제거 외 0변경, 그 함수는 "경로 반환만" 하던 §4.5 이전 흔적). 생성 파이프라인·큐 0변경 / 어디서 틀리기 쉬운가: ① **Windows verbatim 함정 2건** — (a) canonicalize가 돌려주는 \?\ 경로를 베이스로 join하면 '..'가 join 단계에서 정규화되어 흔적이 없어진다(실측: blaster-kit\../outside.png → outside.png) — '..' 검사는 사용자 원문 문자열에서 join 전에 (b) verbatim 문자열을 그대로 components() 파싱하면 접두가 Prefix/Normal("?")로 깨진다 — strip_prefix 후 재파싱 ② 라이브 실기 파일 경로 테스트는 임시 디렉터리에서만 수행(사용자 실게임 프로젝트 무관 확인) / 검증: 빌드 3종 EXIT=0 — cargo check(warning 0)·cargo test **174 passed**(adopt 11: 참조체인·glb무참조·gltf-uri·mtl옵션·복사+manifest·재채택멱등·충돌loud·..거절·루트밖거절·깨진참조·빈선택)·tsc / 원시: Case 45
+
+## Handoff
+- 2026-12-12T10:31+09:00 — QUESTION: 완료보고: §4.5 갭 해소 — 채택→복사(참조 추적)→검증→manifest 기록 전체가 동작한다 ✓. adopt.rs 신설(kenney_adopt 명령 교체): ① 충돌 정책(명시 기록) — 동일 내용(sha256) 멱등 스킵(unchanged), 다른 내용 loud reject 배치 전체 사전 거절. 덮어쓰기·접미사 변경 없음 — 접미사 변경은 obj→mtllib·mtl→map_Kd 상대참조를 깨뜨림 ② 참조 에셋 규칙(실구조 실측 기반) — 219팩 실측: gltf 0·bin 0, glTF는 전부 self-contained .glb("GLTF format" 디렉터리 내용물도 .glb). 실제 사이드카는 obj→mtllib→mtl→map_*→텍스처 1:1 체인. gltf uri(data: 스킵)은 미래 대비 규칙 ③ manifest — <out_root>/kenney_manifest.jsonl JSONL 어펜드(origin kenney.nl·license CC0·원본 경로·role·disposition·sha256), 전 파일 검증 후에만 기록 ④ 복사 검증 — dest 재독해 바이트 수+sha256 일치 단언 ⑤ 경로 순회 방지 — 원문 '..' 조기 거절+canonicalize+starts_with(pack_root)+깨진 참조 loud 거절. **판단 기록 필요**: Windows verbatim 함정 실측 — canonicalize 경로를 베이스로 join하면 '..'가 join 단계에서 정규화되어 흔적이 없어짐 → '..' 검사를 사용자 원문에서 join 전에 수행(Case 45, Anti-Pattern 등재) ⑥ App 채택 피드백(복사/스킵/참조 건수+manifest 경로)+출력 루트 입력란(기본 <앱 데이터>/output). 경계 준수: 인덱서 파생 규칙·검색·컨택트시트 0변경(재사용만), 생성 파이프라인·큐 0변경. 테스트·실습은 전부 임시 디렉터리 — 사용자 실게임 프로젝트 무관. 검증: 빌드 3종 EXIT=0 — cargo check(warning 0)·cargo test 174 passed(adopt 11)·tsc — 커밋 후 재실행 완료(Case 26 계약). 커밋: 02e4c6b, 8 files changed, 773 insertions. 원시: Case 45. 판단 보류 없음 — 질문 없음.
+
+## Result
+- 2026-12-12T10:36+09:00 — 리뷰어 재검증 통과(재실행 명령·EXIT 기록 — 실물 체인 복사 재현 포함). 빌드 3종 02e4c6b 기준 직접 재실행: cd src-tauri && cargo check --message-format short → EXIT=0(warning 0), cargo test → **174 passed/0 failed/13 ignored EXIT=0** — adopt 11건 전부 개별 나열·통과(mtl 옵션 토큰·glb 무참조·gltf uri data: 스킵·참조체인 obj→mtl→텍스처·복사+manifest·재채택 멱등·충돌 loud 사전 거절·traversal 원문 '..'·절대 루트 밖·깨진 참조·빈 선택), npx tsc --noEmit → EXIT=0. 앱 연결성(질문 2): lib.rs kenney_adopt(paths·pack_root·out_root Option→기본 app_data_dir/output·AdoptReport 반환)와 App.tsx invoke 호출(paths·packRoot·outRoot: adoptOutRoot 입력란||null) **시그니처 완전 정합** — 출력 루트는 사용자 입력란에서 온다(하드코딩·누락 없음), 채택 피드백(복사/스킵/참조 건수+manifest 경로)도 반영. 보안 강제점(질문 3): 이중 구조 — ① 사용자 원문 '..' 조기 거절(join 전 — verbatim 베이스 join은 '..'를 정규화해 흔적이 사라지는 실측 버그, Case 45 verbatim 인용) ② canonicalize+starts_with(pack_root) — **Windows junction/심링크로 루트 밖을 가리키는 케이스의 직접 테스트는 부재**(원문 '..'·절대 루트 밖 2건만 단정 — 강제점은 추론 부분 남음, 관찰·후속 테스트 권장; 오차 방향은 항상 거절 쪽이라 안전). 참조 체인 실측(질문 4): find 직접 측정 png 58,022·glb 4,782·obj 4,768·mtl 4,768·**gltf 0·bin 0** — 주장 정확(Case 45 표와 일치), glb 샘플 내 'uri' 문자열 0건(self-contained 입증), 실물 체인 blaster-a.obj→mtllib blaster-a.mtl→map_Kd Textures/colormap.png 실재 + **python 동일 규칙 복사 재현**: obj(41,125B)·mtl(98B)·colormap.png(10,223B) 3파일 체인 전부 복사·바이트+sha256 검증·kenney/<팩 상대경로> 참조 상대경로 유지. 충돌 정책·manifest(질문 5·6): 사전 충돌 전수 검사(복사 전 전부 — 부분 복사 방지)→복사+검증→manifest 어펜드 순서, 멱등 재채택 테스트가 **manifest 배치마다 어펜드(3+3=6줄)를 의도로 고정**(오케스트레이터 질문 답: 중복 어펜드는 의도된 기록), 충돌 loud 시 기존 파일 불변 단정. 매니페스트 필드 주장대로(file/source/pack/origin/license/bytes/sha256/role/disposition/adopted_at). 실물 확인(질문 7): python 재현으로 완료. 안전(질문 8): 코드·테스트·카드에 ToySurvival 0건. Case 45 존재 — 오류 문장 verbatim(경로 해소 실패 os error 2)+DEBUG 관측(raw=../outside.png joined 후 has_parent=false)+verbatim 함정 2건+테스트 11 전문. 경계: kenney_indexer는 구 adopt_assets 제거+안내 주석만(29 규칙·검색·컨택트시트·FTS5·Preview 제외 무변경), 생성 파이프라인·큐 0변경.
