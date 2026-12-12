@@ -639,7 +639,17 @@ pub fn generate_deliverable(req: &DeliverableRequest) -> Result<UnityDeliverable
 }
 
 /// 납품물 기록 — 반드시 `curated/` 하위로 (파생 캐시 `cache/`와 경로 분리).
-pub fn write_deliverable(base_dir: &std::path::Path, d: &UnityDeliverable) -> Result<std::path::PathBuf, String> {
+///
+/// `guard`가 있으면 기록 직후 3파일 각각의 실경로를 재검증한다
+/// ([crate::recovery::InputGuard::verify_output_after_write] — 정션 경유
+/// 간접 겹침의 마지막 방어선, 소건 재작업 2026-12-12 연결). Err이면 **이번에
+/// 쓴 파일만** 되돌린다(입력 파일과 동일 실경로는 절대 미삭제 — 입력 보호
+/// 우선)하고 loud 실패를 돌려준다.
+pub fn write_deliverable(
+    base_dir: &std::path::Path,
+    d: &UnityDeliverable,
+    guard: Option<&crate::recovery::InputGuard>,
+) -> Result<std::path::PathBuf, String> {
     // 납품물 계층 계약: 파생 캐시(cache/) 밑으로의 납품은 편집 전 이미지가 조용히
     // 납품되는 실패 모드라 거부한다 (No Silent Fallback).
     if base_dir.ends_with(DERIVED_CACHE_DIR) {
@@ -653,9 +663,37 @@ pub fn write_deliverable(base_dir: &std::path::Path, d: &UnityDeliverable) -> Re
     let png_path = dir.join("sheet.png");
     let meta_path = dir.join("sheet.png.meta");
     let manifest_path = dir.join("manifest.json");
+    // 사전 스냅샷 — 기록이 입력 파일을 덮어쓴 경우(정션 착지) 원본 **내용** 복원용.
+    // 삭제만으론 부족하다: 덮어쓴 입력의 바이트는 삭제로 돌아오지 않는다.
+    let snapshot: Vec<(std::path::PathBuf, Option<Vec<u8>>)> = [&png_path, &meta_path, &manifest_path]
+        .iter()
+        .map(|p| ((*p).clone(), std::fs::read(p).ok()))
+        .collect();
     std::fs::write(&png_path, &d.sheet_png).map_err(|e| format!("write sheet.png: {e}"))?;
     std::fs::write(&meta_path, &d.sheet_meta_yaml).map_err(|e| format!("write sheet.png.meta: {e}"))?;
     std::fs::write(&manifest_path, &d.manifest_json).map_err(|e| format!("write manifest.json: {e}"))?;
+
+    // 기록 직후 재검증 — 실경로가 입력 지문 경로와 겹치면(정션 경유 간접 겹침)
+    // 스냅샷으로 원본을 복원(덮어쓴 입력 포함)하고 loud 실패. 원래 없던 파일은 제거.
+    if let Some(guard) = guard {
+        for written in [&png_path, &meta_path, &manifest_path] {
+            if let Err(e) = guard.verify_output_after_write(written) {
+                for (p, old) in &snapshot {
+                    match old {
+                        Some(bytes) => {
+                            let _ = std::fs::write(p, bytes);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+                return Err(format!(
+                    "납품물 기록 후 겹침 재검증 실패 — 기록 롤백(스냅샷 복원·신규 3파일 정리, 입력 내용 보존): {e}"
+                ));
+            }
+        }
+    }
     Ok(dir)
 }
 
@@ -879,15 +917,88 @@ mod tests {
         };
         let d = generate_deliverable(&req).expect("generate");
         let base = std::env::temp_dir().join(format!("assetsmith-meta-test-{}", std::process::id()));
-        let dir = write_deliverable(&base, &d).expect("write curated");
+        let dir = write_deliverable(&base, &d, None).expect("write curated");
         assert!(dir.ends_with(CURATED_DIR), "deliverable must land in curated/");
         assert!(dir.join("sheet.png").is_file());
         assert!(dir.join("sheet.png.meta").is_file());
         assert!(dir.join("manifest.json").is_file());
         // 파생 캐시 경로 거부 (납품물 계층 계약)
         let cache_base = base.join(DERIVED_CACHE_DIR);
-        assert!(write_deliverable(&cache_base, &d).is_err());
+        assert!(write_deliverable(&cache_base, &d, None).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 기록 직후 재검증 — 정션 경유 간접 겹침이 실기록 지점(write_deliverable)에서
+    /// 거절되고, 롤백이 이번에 쓴 파일만 되돌리며 입력 파일은 보존된다.
+    /// (소건 재작업 2026-12-12 — mklink /J, Windows 전용)
+    #[cfg(windows)]
+    #[test]
+    fn write_deliverable_junction_overlap_rolls_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "asm-ud-jn-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // 입력 — base가 정션으로 가리킬 실제 curated 폴더의 sheet.png.
+        let real_curated = dir.join("real").join("curated");
+        std::fs::create_dir_all(&real_curated).unwrap();
+        let input = real_curated.join("sheet.png");
+        std::fs::write(&input, b"original input sheet").unwrap();
+        let mut guard = crate::recovery::InputGuard::new();
+        guard.fingerprint(&input).unwrap();
+
+        // 정션 — base 디렉터리가 real을 가리킨다 (기록이 입력 위에 착지한다).
+        let base = dir.join("outj");
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &format!("\\\\?\\{}", base.display()),
+                &format!("\\\\?\\{}", dir.join("real").display()),
+            ])
+            .output()
+            .expect("mklink 실행");
+        assert!(out.status.success(), "정션 실패: {}", String::from_utf8_lossy(&out.stderr));
+
+        let d = generate_deliverable(&crate::unity_meta::DeliverableRequest {
+            sources: &[frame(32, 32), frame(32, 32), frame(32, 32)],
+            states: &two_state_timelines(),
+            cell_width: 32,
+            cell_height: 32,
+            tile_size: 32,
+            fps: crate::unity_meta::DEFAULT_FPS,
+            asset_id: "jn-test",
+            base_name: "jn-test",
+            game_input: "hd-alpha.png",
+            frame_variant: "pixel",
+            curation_applied: false,
+            generation_params: &serde_json::json!({"seed": 1}),
+            detail_bias: true,
+        })
+        .expect("deliverable");
+        let err = write_deliverable(&base, &d, Some(&guard)).unwrap_err();
+        assert!(err.contains("기록 롤백"), "{err}");
+
+        // 롤백 검증 — sheet.png는 입력과 동일 실경로라 **미삭제**(내용 보존),
+        // meta·manifest만 제거. 입력 파일은 원본 그대로.
+        assert_eq!(
+            std::fs::read(&input).unwrap(),
+            b"original input sheet",
+            "입력 파일은 절대 지워지지 않는다"
+        );
+        assert!(!real_curated.join("sheet.png.meta").exists(), "meta는 롤백");
+        assert!(!real_curated.join("manifest.json").exists(), "manifest는 롤백");
+
+        // 뒷정리 — rmdir로 정션만 제거(대상 내용물 무손상).
+        let rm = std::process::Command::new("cmd")
+            .args(["/C", "rmdir", &format!("\\\\?\\{}", base.display())])
+            .output()
+            .expect("rmdir 실행");
+        assert!(rm.status.success(), "정션 제거 실패");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// fit_cell 직접 회귀 — 축소(kcentroid)·동일 크기 단일 returns·확대 정수배

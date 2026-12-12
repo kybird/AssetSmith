@@ -376,13 +376,24 @@ pub fn adopt(
         }
     }
 
-    // ── 복사 + 검증 ────────────────────────────────────────────────────
+    // ── 복사 + 검증 + 기록 직후 재검증 ─────────────────────────────────
+    // 입력 지문 — 소스 파일 전부. 기록 직후 재검증(정션 경유 간접 겹침 —
+    // 소건 재작업 2026-12-12 연결)이 이 지문들과 dest 실경로를 대조한다.
+    let mut guard = crate::recovery::InputGuard::new();
+    for p in &planned {
+        guard
+            .fingerprint(&p.source_canon)
+            .map_err(|e| format!("소스 지문 실패 {}: {e}", p.source_canon.display()))?;
+    }
+
     let mut files: Vec<AdoptedFile> = Vec::new();
     let mut copied_bytes = 0u64;
+    let mut written_dsts: Vec<PathBuf> = Vec::new();
     for p in &planned {
         let dst = out_root.join(&p.dest);
         let disposition = if dst.exists() { "unchanged" } else { "copied" };
         let (bytes, sum) = copy_verified(&p.source_canon, &dst)?;
+        written_dsts.push(dst);
         if disposition == "copied" {
             copied_bytes += bytes;
         }
@@ -395,6 +406,19 @@ pub fn adopt(
             bytes,
             sha256: sum,
         });
+    }
+
+    // 기록 직후 재검증 — dest 실경로가 소스(입력) 지문 경로와 겹치면
+    // (out_root가 정션으로 팩 안을 가리키는 등) 이번 배치 기록을 되돌리고
+    // loud 실패한다. 되돌릴 때 소스와 동일 실경로는 절대 미삭제(입력 보호 우선).
+    for dst in &written_dsts {
+        if let Err(e) = guard.verify_output_after_write(dst) {
+            let removed = guard.rollback_written_outputs(&written_dsts);
+            return Err(format!(
+                "채택 기록 후 겹침 재검증 실패 — 기록 롤백({}파일 제거, 소스 미삭제): {e}",
+                removed.len()
+            ));
+        }
     }
 
     // ── manifest 기록 (검증된 뒤에만) ──────────────────────────────────
@@ -688,5 +712,49 @@ mod tests {
         assert!(err.contains("경로 순회"), "{err}");
         std::fs::remove_dir_all(&root).unwrap();
     }
-}
 
+    /// 정션 경유 간접 겹침 — out_root 안 정션이 팩(소스) 위로 착지하는 채택은
+    /// 기록 직후 재검증에서 loud 거절되고 소스는 무사하다 (소건 재작업 2026-12-12
+    /// 실기록 지점 연결 — adopt 진입점 경유).
+    #[cfg(windows)]
+    #[test]
+    fn adopt_junction_landing_on_source_is_rejected_after_write() {
+        let root = tempdir("jland");
+        let pack = build_obj_pack(&root); // root/blaster-kit/...
+        let out_root = root.join("out");
+        // 정션 — out_root/kenney → 팩 자신. dest가 소스 위에 착지한다.
+        let jlink = out_root.join("kenney");
+        std::fs::create_dir_all(&out_root).unwrap();
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &format!("\\\\?\\{}", jlink.display()),
+                &format!("\\\\?\\{}", pack.display()),
+            ])
+            .output()
+            .expect("mklink 실행");
+        assert!(out.status.success(), "정션 실패: {}", String::from_utf8_lossy(&out.stderr));
+
+        // build_obj_pack은 "Models/OBJ format" 디렉터리를 돌려준다 — 그 자체가
+        // 팩 루트다 (다른 테스트들의 parent().parent()와 동일 정합).
+        let err = adopt(&["blaster-a.obj".to_string()], &pack, &out_root).unwrap_err();
+        assert!(
+            err.contains("기록 후 겹침 재검증 실패"),
+            "정션 착지 채택은 loud 거절 — {err}"
+        );
+        // 소스 무사 — 내용 동일 복사라 바이트 보존(지문 재확인).
+        let src = pack.join("blaster-a.obj");
+        assert!(src.is_file());
+        // 뒷정리 — rmdir로 정션만 제거.
+        let rm = std::process::Command::new("cmd")
+            .args(["/C", "rmdir", &format!("\\\\?\\{}", jlink.display())])
+            .output()
+            .expect("rmdir 실행");
+        assert!(rm.status.success());
+        assert!(!jlink.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+}

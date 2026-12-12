@@ -276,6 +276,29 @@ impl InputGuard {
         Ok(())
     }
 
+    /// 이번에 쓴 출력을 되돌린다 — **입력 보호 우선**: 삭제 대상의 실경로가
+    /// 지문 입력과 같으면(정션 경유 착지 등) 절대 지우지 않고 남긴다.
+    /// 실제 제거한 파일 목록을 돌려준다(보고용 — 조용한 롤백 금지는 호출자 몫).
+    pub fn rollback_written_outputs(&self, written: &[PathBuf]) -> Vec<PathBuf> {
+        let mut removed = Vec::new();
+        for w in written {
+            let w_canon = normalize_for_compare(
+                &w.canonicalize().unwrap_or_else(|_| w.to_path_buf()),
+            );
+            let aliases_input = self
+                .resolved_paths
+                .iter()
+                .any(|i| normalize_for_compare(i) == w_canon);
+            if aliases_input {
+                continue; // 입력 파일 절대 미삭제 — loud 보고는 호출자가 한다.
+            }
+            if std::fs::remove_file(w).is_ok() {
+                removed.push(w.to_path_buf());
+            }
+        }
+        removed
+    }
+
     /// 지문 대조 — 복구 루프 실행 전 입력이 변경됐는지 확인.
     /// 변경됐으면 Err (복구 루프가 stale 입력을 읽는 것 방지).
     pub fn verify_unchanged(&self) -> Result<(), String> {

@@ -416,4 +416,72 @@ mod tests {
             "AC 물증: Pass 또는 Warn 기록"
         );
     }
+
+    /// 기록 직후 재검증 — 정션 착지로 텍스처가 입력 파일 위에 쓰이면 loud 거절·
+    /// 스냅샷 복원, 겹침 없는 기록은 Ok. (소건 재작업 연결 지점 ③ — Windows)
+    #[cfg(windows)]
+    #[test]
+    fn write_t7_texture_files_junction_landing_is_rejected() {
+        let dir = std::env::temp_dir().join(format!(
+            "asm-t7-wr-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let input = real.join("t7-texture-512.png");
+        std::fs::write(&input, b"precious input texture").unwrap();
+        let mut guard = crate::recovery::InputGuard::new();
+        guard.fingerprint(&input).unwrap();
+
+        // 정션 — 출력 디렉터리가 입력 폴더를 가리킨다.
+        let outj = dir.join("outj");
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &format!("\\\\?\\{}", outj.display()),
+                &format!("\\\\?\\{}", real.display()),
+            ])
+            .output()
+            .expect("mklink 실행");
+        assert!(out.status.success(), "정션 실패: {}", String::from_utf8_lossy(&out.stderr));
+
+        // 가짜 텍스처 base64 — PNG 시그니처+크기만 맞춘 최소 PNG.
+        let mut png = Vec::new();
+        {
+            let img = image::RgbaImage::from_fn(512, 512, |x, y| {
+                image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
+            });
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+
+        let err = crate::write_t7_texture_files(&outj, 512, &b64, Some(&guard)).unwrap_err();
+        assert!(err.contains("기록 롤백"), "{err}");
+        // 스냅샷 복원 — 덮어써진 입력 내용이 돌아온다 (삭제가 아니라 복원).
+        assert_eq!(
+            std::fs::read(&input).unwrap(),
+            b"precious input texture",
+            "입력 내용 보존"
+        );
+
+        // 겹침 없는 기록은 Ok.
+        let clean_dir = dir.join("clean");
+        crate::write_t7_texture_files(&clean_dir, 512, &b64, Some(&guard)).expect("정상 기록");
+        assert!(clean_dir.join("t7-texture-512.png").is_file());
+
+        // 뒷정리 — rmdir로 정션만 제거.
+        let rm = std::process::Command::new("cmd")
+            .args(["/C", "rmdir", &format!("\\\\?\\{}", outj.display())])
+            .output()
+            .expect("rmdir 실행");
+        assert!(rm.status.success());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

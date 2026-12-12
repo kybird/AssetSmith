@@ -346,7 +346,7 @@ async fn batch_generate_icons(
             .as_ref()
             .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
         let written =
-            unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
+            unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable, None)?;
         eprintln!("assetsmith: batch deliverable written to {}", written.display());
     }
     Ok(report)
@@ -503,8 +503,17 @@ async fn t5_generate_walksheet(
             .deliverable
             .as_ref()
             .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
-        let written =
-            unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
+        // 기록 직후 재검증용 지문 — 마스터 스틸이 이 플로우가 읽은 유일한
+        // 로컬 입력이다. output_dir이 정션으로 마스터를 덮어쓰려 하면 잡는다.
+        let mut guard = crate::recovery::InputGuard::new();
+        guard
+            .fingerprint(std::path::Path::new(&master_path))
+            .map_err(|e| format!("마스터 스틸 지문 실패: {e}"))?;
+        let written = unity_meta::write_deliverable(
+            std::path::Path::new(&dir),
+            deliverable,
+            Some(&guard),
+        )?;
         eprintln!("assetsmith: t5 deliverable written to {}", written.display());
     }
     Ok(report)
@@ -589,8 +598,11 @@ async fn t6_generate_tileset(
     let deliverable =
         tile::assemble_tileset_sheet(&tiles, tile_size as usize, &asset)?;
     if let Some(dir) = output_dir {
-        let written =
-            unity_meta::write_deliverable(std::path::Path::new(&dir), &deliverable)?;
+        let written = unity_meta::write_deliverable(
+            std::path::Path::new(&dir),
+            &deliverable,
+            None, // T6는 로컬 입력 파일이 없다 — 재검증 대상 지문 공집합
+        )?;
         eprintln!("assetsmith: t6 deliverable written to {}", written.display());
     }
     Ok(serde_json::json!({
@@ -724,17 +736,54 @@ async fn t7_generate_texture(
     )
     .await?;
     if let Some(dir) = output_dir {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(report.texture_png_base64.as_bytes())
-            .map_err(|e| format!("텍스처 base64 디코딩 실패: {e}"))?;
-        std::fs::create_dir_all(std::path::Path::new(&dir))
-            .map_err(|e| format!("출력 폴더 생성 실패: {e}"))?;
-        let written =
-            std::path::Path::new(&dir).join(format!("t7-texture-{}.png", report.size));
-        std::fs::write(&written, &bytes).map_err(|e| format!("텍스처 저장 실패: {e}"))?;
-        eprintln!("assetsmith: t7 texture written to {}", written.display());
+        write_t7_texture_files(
+            std::path::Path::new(&dir),
+            report.size,
+            &report.texture_png_base64,
+            None, // T7은 로컬 입력 파일이 없다 — 공집합 지문(변형이 오면 실방어 자리)
+        )?;
     }
     Ok(report)
+}
+
+/// T7 텍스처 파일 기록 + 기록 직후 재검증 (소건 재작업 연결 지점 ③).
+///
+/// `guard`가 있으면 기록된 텍스처의 실경로가 입력 지문 경로와 겹치면
+/// 이번에 쓴 파일만 되돌리고 loud 실패한다. 현재 T7 플로우는 로컬 입력 파일이
+/// 없어 명령은 None을 넘긴다(공집합 지문 — 검증 항상 Ok). 로컬 입력이 생기는
+/// 변형(참조 기반 T7 등)이 오면 이 자리가 실방어가 된다. 테스트는 t7.rs.
+fn write_t7_texture_files(
+    dir: &std::path::Path,
+    size: usize,
+    texture_png_base64: &str,
+    guard: Option<&crate::recovery::InputGuard>,
+) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(texture_png_base64.as_bytes())
+        .map_err(|e| format!("텍스처 base64 디코딩 실패: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("출력 폴더 생성 실패: {e}"))?;
+    let written = dir.join(format!("t7-texture-{size}.png"));
+    // 사전 스냅샷 — 기록이 입력 파일을 덮어쓴 경우(정션 착지) 원본 내용 복원용.
+    let snapshot = std::fs::read(&written).ok();
+    std::fs::write(&written, &bytes).map_err(|e| format!("텍스처 저장 실패: {e}"))?;
+    if let Some(guard) = guard {
+        if let Err(e) = guard.verify_output_after_write(&written) {
+            match snapshot {
+                Some(old) => {
+                    let _ = std::fs::write(&written, &old); // 덮어쓴 입력 내용 복원
+                }
+                None => {
+                    let _ = std::fs::remove_file(&written);
+                }
+            }
+            return Err(format!(
+                "텍스처 기록 후 겹침 재검증 실패 — 기록 롤백(스냅샷 복원, 입력 내용 보존): {e}"
+            ));
+        }
+    }
+    eprintln!("assetsmith: t7 texture written to {}", written.display());
+    Ok(())
 }
 
 // ── T8 절차 VFX (M3 — CPU 결정론 시뮬·시트/APNG·loopcheck) ─────────────
@@ -1256,7 +1305,16 @@ async fn t4_generate_sheet(
             .deliverable
             .as_ref()
             .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
-        let written = unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable)?;
+        // 기록 직후 재검증용 지문 — 마스터 스틸이 이 플로우의 로컬 입력.
+        let mut guard = crate::recovery::InputGuard::new();
+        guard
+            .fingerprint(std::path::Path::new(&master_path))
+            .map_err(|e| format!("마스터 스틸 지문 실패: {e}"))?;
+        let written = unity_meta::write_deliverable(
+            std::path::Path::new(&dir),
+            deliverable,
+            Some(&guard),
+        )?;
         eprintln!("assetsmith: t4 deliverable written to {}", written.display());
     }
     Ok(report)
