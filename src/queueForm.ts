@@ -19,7 +19,7 @@ export type QueueEnqueueArgs = {
   name: string;
   kind: QueueKind;
   priority: number;
-  payload: { prompt: string; width: number } | null;
+  payload: { prompt: string; width: number; seed_base?: number } | null;
 };
 
 export type EnqueueInput = {
@@ -27,6 +27,8 @@ export type EnqueueInput = {
   kind: string;
   prompt: string;
   width: number;
+  /** 문자열 그대로 받는다 — 빈칸=서버 기본값(미전송), "0"도 유효 시드. */
+  seedBase?: string;
 };
 
 export type EnqueueValidation =
@@ -58,13 +60,29 @@ export function buildEnqueueArgs(input: EnqueueInput): EnqueueValidation {
         error: `width ${input.width}는 프리셋 밖이다 — 512|1024`,
       };
     }
+    // seed_base — 빈칸은 키 자체를 생략(서버 기본값), "0"은 유효 시드로 전송.
+    // 빈칸과 0의 구분이 재현성 계약의 핵심이다.
+    let seedBase: number | undefined;
+    if (input.seedBase !== undefined && input.seedBase.trim() !== "") {
+      const parsed = Number(input.seedBase.trim());
+      if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
+        return {
+          ok: false,
+          error: `seed_base '${input.seedBase}'는 0 이상의 정수여야 한다`,
+        };
+      }
+      seedBase = parsed;
+    }
     return {
       ok: true,
       args: {
         name,
         kind,
         priority: 100,
-        payload: { prompt, width: input.width },
+        payload:
+          seedBase === undefined
+            ? { prompt, width: input.width }
+            : { prompt, width: input.width, seed_base: seedBase },
       },
     };
   }

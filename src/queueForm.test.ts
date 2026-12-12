@@ -63,3 +63,55 @@ describe("buildEnqueueArgs — queue_item_plan 계약 미러", () => {
     if (!r.ok) expect(r.error).toContain("icon|noop");
   });
 });
+
+describe("seed_base — 재현성 (빈칸과 0의 구분)", () => {
+  it("빈칸 — seed_base 키 자체를 생략한다 (서버 기본값)", () => {
+    const r = buildEnqueueArgs({
+      name: "x",
+      kind: "icon",
+      prompt: "p",
+      width: 512,
+      seedBase: "",
+    });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.args.payload).not.toHaveProperty("seed_base");
+  });
+
+  it('"0" — 유효한 시드로 전송된다 (빈칸과 구분)', () => {
+    const r = buildEnqueueArgs({
+      name: "x",
+      kind: "icon",
+      prompt: "p",
+      width: 512,
+      seedBase: "0",
+    });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.args.payload).toHaveProperty("seed_base", 0);
+  });
+
+  it('"1234" — 정수 그대로 전송', () => {
+    const r = buildEnqueueArgs({
+      name: "x",
+      kind: "icon",
+      prompt: "p",
+      width: 512,
+      seedBase: "1234",
+    });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.args.payload).toHaveProperty("seed_base", 1234);
+  });
+
+  it("비정수·음수 — 등록 전 거절", () => {
+    for (const bad of ["abc", "-3", "1.5"]) {
+      const r = buildEnqueueArgs({
+        name: "x",
+        kind: "icon",
+        prompt: "p",
+        width: 512,
+        seedBase: bad,
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toContain("seed_base");
+    }
+  });
+});

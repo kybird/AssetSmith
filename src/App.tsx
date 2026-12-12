@@ -2,8 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Review from "./screens/Review";
-import { buildEnqueueArgs, QUEUE_KINDS, QUEUE_WIDTHS } from "./queueForm";
 import { BrowseField } from "./components/BrowseField";
+import { QueueEnqueueForm } from "./components/QueueEnqueueForm";
+import {
+  GenerationSettingsForm,
+  useGenerationSettings,
+} from "./components/GenerationSettings";
+import { TilesetForm } from "./components/TilesetForm";
+import { useQueueAutoDrain } from "./hooks/useQueueAutoDrain";
+import type { QueueEnqueueArgs } from "./queueForm";
 import "./App.css";
 
 type Screen = "create" | "review";
@@ -76,16 +83,9 @@ function progressLabel(p: ComfyProgress): string {
 
 // Sensible per-template dimensions; the engine only requires width/height
 // to be supplied, so the UI owns the defaults until a settings screen exists.
-const TEMPLATE_DIMS: Record<string, { width: number; height: number }> = {
-  t1_icon: { width: 1024, height: 1024 },
-  t3_master_still: { width: 832, height: 1216 },
-};
-
-const DEFAULT_PROMPT = "a red potion bottle, game item icon, crisp pixel art";
-const DEFAULT_NEGATIVE = "blurry, low quality";
-
 function App() {
   const [screen, setScreen] = useState<Screen>("create");
+  const [genSettings, setGenSettings] = useGenerationSettings();
   const [status, setStatus] = useState<ComfyStatus | null>(null);
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -94,8 +94,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
-  const [negative, setNegative] = useState(DEFAULT_NEGATIVE);
+  const [prompt, setPrompt] = useState(genSettings.prompt);
+  const [negative, setNegative] = useState(genSettings.negative);
   const [seed, setSeed] = useState("");
   const [reference, setReference] = useState(""); // 로컬 파일 경로 (선택 — T3 img2img)
   const [genBusy, setGenBusy] = useState(false);
@@ -169,7 +169,7 @@ function App() {
 
   async function onGenerate(e: React.FormEvent) {
     e.preventDefault();
-    const dims = TEMPLATE_DIMS[templateId] ?? { width: 1024, height: 1024 };
+    const dims = { width: genSettings.width, height: genSettings.height };
     const params: Record<string, unknown> = {
       prompt,
       negative,
@@ -353,7 +353,11 @@ function App() {
       <T4Section reachable={reachable} />
 
       <T5Section reachable={reachable} />
-      <T6Section reachable={reachable} />
+      <TilesetForm reachable={reachable} />
+      <section className="card">
+        <div className="card-title">생성 설정 (localStorage 지속)</div>
+        <GenerationSettingsForm settings={genSettings} onChange={setGenSettings} />
+      </section>
 
       <T7Section reachable={reachable} />
 
@@ -736,179 +740,6 @@ type T5Wire = {
   sheet_png_base64?: string | null;
 };
 
-// T6 · 시밀러 타일셋 — t6_generate_tileset 연결 (UI 연결 카드 2026-12-12).
-// 명령 반환은 serde_json::Value 그대로: tileSize·seed·g8Before/After·cuts·
-// sheetPngBase64·manifestJson. tile-seamless/tile-32 개별 미리보기는 명령이
-// 반환하지 않는다(라이브 테스트 디버그 산출에만 존재 — 명령 본체 0변경).
-type T6Progress = { stage: string; detail: string };
-type G8Wire = {
-  wrapMismatchPx: number;
-  seamMeanDist: number;
-  interiorBaseline: number;
-  continuous: boolean;
-  verdict: string;
-};
-type T6ResultWire = {
-  tileSize: number;
-  seed: number;
-  g8Before: G8Wire;
-  g8After: G8Wire;
-  cuts: number;
-  sheetPngBase64: string;
-  manifestJson: string;
-};
-
-function T6Section({ reachable }: { reachable: boolean }) {
-  const [prompt, setPrompt] = useState("");
-  const [negative, setNegative] = useState("");
-  const [seed, setSeed] = useState("");
-  const [tileSize, setTileSize] = useState<number>(32);
-  const [assetId, setAssetId] = useState("");
-  const [outputDir, setOutputDir] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [progress, setProgress] = useState<T6Progress | null>(null);
-  const [result, setResult] = useState<T6ResultWire | null>(null);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    listen<T6Progress>("t6-progress", (e) => setProgress(e.payload)).then((u) => {
-      unlisten = u;
-    });
-    return () => unlisten?.();
-  }, []);
-
-  async function onRun() {
-    if (tileSize !== 16 && tileSize !== 32) {
-      setMessage("tile_size는 16|32 중 하나다");
-      return;
-    }
-    setBusy(true);
-    setMessage(null);
-    setResult(null);
-    try {
-      const r = await invoke<T6ResultWire>("t6_generate_tileset", {
-        prompt: prompt.trim(),
-        negative: negative.trim() || null,
-        seed: seed.trim() || null,
-        tileSize,
-        assetId: assetId.trim() || null,
-        outputDir: outputDir.trim() || null,
-      });
-      setResult(r);
-      setMessage(
-        `타일셋 완료 — ${r.cuts}컷 · G8 ${r.g8Before.verdict}→${r.g8After.verdict} · seed ${r.seed}`,
-      );
-    } catch (e) {
-      setMessage(`T6 실패: ${e}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="card">
-      <div className="card-title">
-        T6 · 시밀러 타일셋 (SDXL+pixel-art-xl — 오프셋 블렌드 시밀러·blob47 파생)
-        {progress && (
-          <span className="chip">
-            {progress.stage} — {progress.detail}
-          </span>
-        )}
-      </div>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onRun();
-        }}
-      >
-        <label className="field">
-          <span>타일 프롬프트</span>
-          <textarea
-            rows={2}
-            value={prompt}
-            onChange={(e) => setPrompt(e.currentTarget.value)}
-            placeholder="seamless grass texture for a 2d game, dense uniform pixel art grass, top-down view, no objects"
-            disabled={!reachable || busy}
-          />
-        </label>
-        <label className="field">
-          <span>네거티브</span>
-          <input
-            value={negative}
-            onChange={(e) => setNegative(e.currentTarget.value)}
-            placeholder="borders, frame, objects, characters, text"
-            disabled={!reachable || busy}
-          />
-        </label>
-        <div className="field-row">
-          <label className="field small">
-            <span>타일 크기 (16|32)</span>
-            <select
-              value={tileSize}
-              onChange={(e) => setTileSize(Number(e.currentTarget.value))}
-              disabled={!reachable || busy}
-            >
-              <option value={16}>16</option>
-              <option value={32}>32</option>
-            </select>
-          </label>
-          <label className="field small">
-            <span>시드 (비우면 무작위)</span>
-            <input
-              value={seed}
-              onChange={(e) => setSeed(e.currentTarget.value)}
-              placeholder="123"
-              disabled={!reachable || busy}
-            />
-          </label>
-          <label className="field small">
-            <span>에셋 ID (선택)</span>
-            <input
-              value={assetId}
-              onChange={(e) => setAssetId(e.currentTarget.value)}
-              placeholder="t6-tileset"
-              disabled={!reachable || busy}
-            />
-          </label>
-          <BrowseField
-            small
-            label="출력 폴더 (선택 — curated/ 납품)"
-            value={outputDir}
-            onChange={setOutputDir}
-            placeholder="D:\game\Assets\Art	iles"
-            directory
-            disabled={!reachable || busy}
-          />
-          <button type="submit" onClick={onRun} disabled={!reachable || busy}>
-            {busy ? "타일셋 생성 중…" : "타일셋 생성"}
-          </button>
-        </div>
-      </form>
-      {message && <p className="message">{message}</p>}
-      {progress && busy && (
-        <p className="muted">
-          진행: {progress.stage} — {progress.detail}
-        </p>
-      )}
-      {result && (
-        <>
-          <p className="message">
-            cuts {result.cuts} · tileSize {result.tileSize} · seed {result.seed} · G8{" "}
-            {result.g8Before.verdict}→{result.g8After.verdict} (
-            {result.g8Before.wrapMismatchPx}→{result.g8After.wrapMismatchPx}px)
-          </p>
-          <img
-            src={`data:image/png;base64,${result.sheetPngBase64}`}
-            alt="tileset sheet"
-            style={{ imageRendering: "pixelated", maxWidth: "100%" }}
-          />
-        </>
-      )}
-      {!reachable && <p className="muted">타일셋 생성은 앱 런타임에서 가능</p>}
-    </section>
-  );
-}
 
 function T5Section({ reachable }: { reachable: boolean }) {
   const [masterPath, setMasterPath] = useState("");
@@ -1248,14 +1079,12 @@ type QueueItemWire = {
 type GpuPlanWire = { instances: number; ports: number[]; reason: string };
 
 function QueueSection({ reachable }: { reachable: boolean }) {
-  const [name, setName] = useState("");
-  const [queueKind, setQueueKind] = useState<string>("icon");
-  const [queuePrompt, setQueuePrompt] = useState("");
-  const [queueWidth, setQueueWidth] = useState<number>(512);
   const [items, setItems] = useState<QueueItemWire[] | null>(null);
   const [plan, setPlan] = useState<GpuPlanWire | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+
+  const { enabled: autoDrain, setEnabled: setAutoDrain, drain } = useQueueAutoDrain();
 
   const refresh = useCallback(async () => {
     setItems(await invoke<QueueItemWire[]>("queue_list").catch(() => null));
@@ -1266,25 +1095,21 @@ function QueueSection({ reachable }: { reachable: boolean }) {
     void refresh();
   }, [refresh]);
 
-  async function onEnqueue() {
-    // 등록 인자는 queue_item_plan 계약(queueForm.ts)으로만 조립한다 — 빈
-    // 프롬프트·빈 이름·프리셋 밖은 등록 전에 거절(조용한 빈 문자열 등록 금지).
-    const validation = buildEnqueueArgs({
-      name,
-      kind: queueKind,
-      prompt: queuePrompt,
-      width: queueWidth,
-    });
-    if (!validation.ok) {
-      setMessage(`제출 거절: ${validation.error}`);
-      return;
-    }
+  async function onEnqueue(args: QueueEnqueueArgs) {
     setBusy(true);
     try {
-      await invoke("queue_enqueue", validation.args);
-      setName("");
-      if (queueKind === "icon") setQueuePrompt("");
+      await invoke("queue_enqueue", args);
       await refresh();
+      // 자동 드레인(카드 4) — 제출 성공 뒤 기본 켜짐. 실패해도 등록은 유지.
+      if (autoDrain) {
+        try {
+          const r = await drain();
+          setMessage(`등록+드레인 — done ${r.done} · failed ${r.failed}`);
+          await refresh();
+        } catch (e) {
+          setMessage(`등록 완료 · 자동 드레인 실패: ${e}`);
+        }
+      }
     } catch (e) {
       setMessage(`제출 실패: ${e}`);
     } finally {
@@ -1329,64 +1154,18 @@ function QueueSection({ reachable }: { reachable: boolean }) {
           </span>
         )}
       </div>
+      <QueueEnqueueForm disabled={!reachable || busy} onSubmit={onEnqueue} />
       <div className="field-row">
-        <label className="field">
-          <span>항목 이름</span>
-          <input
-            value={name}
-            onChange={(e) => setName(e.currentTarget.value)}
-            placeholder="icon-01"
-            disabled={!reachable || busy}
-          />
-        </label>
         <label className="field small">
-          <span>종류</span>
-          <select
-            value={queueKind}
-            onChange={(e) => setQueueKind(e.currentTarget.value)}
-            disabled={!reachable || busy}
-          >
-            {QUEUE_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {k === "icon" ? "icon (실생성)" : "noop (빈 작업)"}
-              </option>
-            ))}
-          </select>
+          <span>
+            <input
+              type="checkbox"
+              checked={autoDrain}
+              onChange={(e) => setAutoDrain(e.currentTarget.checked)}
+            />{" "}
+            제출 뒤 자동 드레인
+          </span>
         </label>
-        {queueKind === "icon" && (
-          <>
-            <label className="field">
-              <span>프롬프트</span>
-              <input
-                value={queuePrompt}
-                onChange={(e) => setQueuePrompt(e.currentTarget.value)}
-                placeholder="a red potion bottle, game item icon"
-                disabled={!reachable || busy}
-              />
-            </label>
-            <label className="field small">
-              <span>크기</span>
-              <select
-                value={queueWidth}
-                onChange={(e) => setQueueWidth(Number(e.currentTarget.value))}
-                disabled={!reachable || busy}
-              >
-                {QUEUE_WIDTHS.map((w) => (
-                  <option key={w} value={w}>
-                    {w}²
-                  </option>
-                ))}
-              </select>
-            </label>
-          </>
-        )}
-        <button
-          type="button"
-          onClick={onEnqueue}
-          disabled={!reachable || busy || !name.trim()}
-        >
-          큐 제출
-        </button>
         <button type="button" onClick={onDrain} disabled={!reachable || busy}>
           {busy ? "드레인 중…" : "큐 드레인"}
         </button>
