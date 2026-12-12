@@ -127,14 +127,48 @@ hands together, clasped hands, praying, hands in front of chest, hunched, crouch
 
 ## 8. 한계·다음 단계
 
-- 수율 37.5% — §3.3 음수 v2 반영 후 재측정 필요(미검증).
+- 수율 37.5% — §3.3 음수 v2 반영 후 재측정 필요(미검증). → **§9 에서 v2 첫 실전: 결함 0/6(예비적)**.
 - 적합 3장 모두 '은색 갑옷 기사' 디자인은 유지됐으나 시드마다 투구·장식 세부가 다르다 — 리깅 대상을 하나로
   잠으려면 마스터 이미지와 시드·프롬프트를 고정한 채 자세 문구만 바꾸는 현재 방식(20261213 계열)을 이어간다.
-- ControlNet 경로는 워크플로만 준비 — 승인 후 프롬프트-only 대비 비교 기록이 이 카드의 남은 항목.
+- ControlNet 경로는 워크플로만 준비 — 승인 후 프롬프트-only 대비 비교 기록이 이 카드의 남은 항목. → **§9 완료.**
 - 앱 연결(프롬프트 템플릿)은 이 카드에서 코드를 고치지 않고 일러스트리어스 기본 템플릿 작업과 함께 간다(지시서).
 
-## 산출물
+## 9. 비교 실행 — 프롬프트만 vs 포즈 조건(ControlNet) (2026-12-12 밤, 이월 AC#3)
 
-- `docs/reference/rig-trial/apose/` — 위 §6 전부(합계 3,127KB)
+사용자가 xinsir 포즈 ControlNet 다운로드를 승인("받어")해 같은 날 실행했다. 가중치:
+`models/controlnet/xinsir-openpose-sdxl-1.0.safetensors` 2,502,139,104B(sha256
+`b8524e557a7df60d081f5d4a0eb109967d107df217943bf88c2d99b9ebcc06c5` — HF API 값과 일치, apache-2.0).
+**로더는 `DiffControlNetLoader`**(diffusers 포맷 — `model` 입력에 체크포인트를 연결). 준비된 워크플로
+JSON의 노드 7(`ControlNetLoader`)을 이 형태로 바꿨다. `GET /object_info`가 배치 직후 목록에 표시했다
+(ComfyUI 재기동 불필요). §7 표의 '단일파일 로더 가부 미확인'은 이걸로 해소 — diffusers 포맷 그대로
+`DiffControlNetLoader` 로 로드·실행된다.
+
+**설계**: 두 팔을 같은 시드·같은 프롬프트(양수 §3.1 + **음수 v2 §3.3 — 이번이 v2 첫 실전**)로 돌리고
+5축 기준(§4)으로 판정했다. 시드 6개(20261301~20261306). 포즈 조건의 뼈대 원본은 §7 권장대로
+`apose-ok-20261213.png`(마스터와 동일 시드) — `DWPreprocessor`(bbox None, dw-ll_ucoco_384,
+scale_stick_for_xinsr_cn=disable) → `ControlNetApplyAdvanced(strength 1.0, 0→1, vae 연결)`.
+나머지 샘플러 설정은 §2와 동일(832×1216, steps 28, cfg 6.0, dpmpp_2m/karras, denoise 1.0).
+
+**결과(접촉 인쇄물 `apose/ctl/contact-sheet.jpg` — 윗줄 프롬프트만·아랫줄 포즈 조건)**
+
+| 팔 | 적합(5축) | 관찰 |
+|---|---|---|
+| 프롬프트만(음수 v2) | 4/6 | 20261302·20261305 팔이 몸통에 붙기 직전(경계), 팔 벌림 각도가 시드마다 들쭉날쭉. **양손 합장 계열 결함 0/6** — 음수 v2 가 v1 의 최다 결함(4/8)을 막았다(표본 6, 예비적) |
+| 포즈 조건(strength 1.0) | **6/6** | 6장 전부 뼈대와 같은 각도의 A-포즈 — 팔 각도·다리 벌림·정면성의 **시드 간 편차 0**. 갑옷·붉은 깃털 등 캐릭터 생김새 유지 |
+
+**소요**: 프롬프트만 7.2~7.3s/장(첫 장 61.7s 로드), 포즈 조건 10.0~13.4s/장(전처리+ControlNet 추가).
+로그 마지막 줄 `ALL DONE`(12/12 성공 — hassaku+DiffControlNetLoader 조합 실행 오류 0).
+
+**결론**: 리깅 기본 자세 생성에서 포즈 조건 경로가 우위다 — 수율(6/6 vs 4/6)보다 값진 것은
+**일관성**(어떤 시드를 뽑아도 같은 자세 → 파츠 분리·관절 추정 계획을 미리 세울 수 있다). 프롬프트만의
+강점(시드 다양성으로 후보 고르기)이 필요 없는 단계다. 앱 연결은 '포즈 조건 재그림' 카드가 맡는다.
+한계: strength 0.5~0.7 중간값·사람이 그린 뼈대 원본은 이번에 안 돌렸다 — 필요 시 추가 실증.
+
+**산출물 추가**: `apose/ctl/contact-sheet.jpg`(321KB) + 대표 한 쌍 560px(20261302 — 프롬프트만 경계
+사례 vs 포즈 조건 확정 사례, 합계 약 1.2MB). 12장 원본은 `ComfyUI/output/rigpose/ctl-*`(미커밋).
+
+## 산출물 (갱신)
+
+- `docs/reference/rig-trial/apose/` — §6 전부(합계 3,127KB) + §9 비교 물증 `ctl/`(약 1.2MB) — 합계 5MB 이내
 - 본 문서 `docs/reference/research/2026-12-12-rigpose-trial.md`
-- 생성 원본(실행 부산물): `ComfyUI/output/rigpose/` 8장 — 커밋하지 않음(선정본만 커밋)
+- 생성 원본(실행 부산물): `ComfyUI/output/rigpose/` 8장 + `ctl-*` 12장 — 커밋하지 않음(선정본만 커밋)
