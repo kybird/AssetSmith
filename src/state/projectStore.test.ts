@@ -131,6 +131,15 @@ describe("캐릭터 추가·삭제·이름·프롬프트 (스토어 액션)", ()
     expect(st.selectedCharacterId).toBe(id);
   });
 
+  it("추가하면 새 캐릭터의 '기본' 동작이 선택된다 — 앞 캐릭터의 동작 선택을 물려받지 않는다", () => {
+    useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().selectClip("walk");
+    const b = useProjectStore.getState().addCharacter("궁수", "");
+    const st = useProjectStore.getState();
+    expect(st.selectedCharacterId).toBe(b);
+    expect(st.selectedClipId).toBe("base");
+  });
+
   it("이름·프롬프트를 바꾼다", () => {
     const id = useProjectStore.getState().addCharacter("기사", "a knight");
     useProjectStore.getState().renameCharacter(id, "검사");

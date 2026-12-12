@@ -281,7 +281,18 @@ pub fn save_unity_deliverable_into(
     }
     let label = sanitize_label(label);
     let base = match target_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(dir) => Path::new(dir).join(&label),
+        Some(dir) => {
+            // 출력 폴더는 절대 경로만 — 상대 경로는 프로세스 작업 폴더 기준으로 풀려
+            // 엉뚱한 곳(소스 트리 등)에 납품 폴더를 만든다. 폴더 대화상자는 절대 경로를
+            // 돌려주므로 막히는 입력은 직접 쓴 상대 경로뿐이다.
+            let dir_path = Path::new(dir);
+            if !dir_path.is_absolute() {
+                return Err(format!(
+                    "출력 폴더는 절대 경로여야 한다 — '{dir}' 는 상대 경로다 (loud reject)"
+                ));
+            }
+            dir_path.join(&label)
+        }
         None => {
             let dir = root.join("작업").join(kind);
             std::fs::create_dir_all(&dir)
@@ -738,6 +749,20 @@ mod tests {
             "a_b_c______",
             "위험 문자는 _ 치환: {r}"
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 상대 경로 target_dir 은 거절한다 — 프로세스 작업 폴더 기준으로 풀려 엉뚱한
+    /// 곳에 납품 폴더가 생기는 일을 막는다(출력 폴더는 절대 경로만).
+    #[test]
+    fn unity_deliverable_rejects_relative_target_dir() {
+        let root = tempdir("unity-relative");
+        let e = save_unity_deliverable_into(&root, Some("assets/out"), "icon", "x", &png_base64(4, 4), "m", "{}").unwrap_err();
+        assert!(e.contains("절대 경로"), "{e}");
+        let e = save_unity_deliverable_into(&root, Some(r#"..\out"#), "icon", "x", &png_base64(4, 4), "m", "{}").unwrap_err();
+        assert!(e.contains("절대 경로"), "{e}");
+        // 거절했으니 작업 폴더 밖으로는 아무것도 쓰지 않았다.
+        assert!(!root.join("out").exists());
         std::fs::remove_dir_all(&root).ok();
     }
 }

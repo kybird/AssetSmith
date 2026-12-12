@@ -435,9 +435,12 @@ export const useProjectStore = create<ProjectState>()(
       selectedClipId: "base",
       addCharacter: (name, prompt) => {
         const character = newCharacter(name, prompt);
+        // 새 캐릭터는 늘 '기본' 동작부터 연다 — 앞 캐릭터의 동작 선택(예: 걷기)을
+        // 물려받으면 아직 아무것도 없는 캐릭터가 ③ 단계에서 열린다(실앱 확인).
         set((st) => ({
           characters: [...st.characters, character],
           selectedCharacterId: character.id,
+          selectedClipId: "base",
         }));
         return character.id;
       },
