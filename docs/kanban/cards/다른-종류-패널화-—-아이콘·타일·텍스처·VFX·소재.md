@@ -1,10 +1,12 @@
 ---
 title: 다른 종류 패널화 — 아이콘·타일·텍스처·VFX·소재
-status: todo
+status: doing
 ordinal: 69000
 created: 2026-12-12
 depends_on: ["캐릭터 스튜디오 결합 — 트리·뷰포트·인스펙터·하단 패널"]
 milestone: 캐릭터 스튜디오 구성
+claimed_by: worker-kinds
+claimed_at: 2026-12-12T19:44+09:00
 ---
 
 ## Goal
