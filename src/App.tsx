@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Review from "./screens/Review";
+import { buildEnqueueArgs, QUEUE_KINDS, QUEUE_WIDTHS } from "./queueForm";
 import "./App.css";
 
 type Screen = "create" | "review";
@@ -1075,6 +1076,9 @@ type GpuPlanWire = { instances: number; ports: number[]; reason: string };
 
 function QueueSection({ reachable }: { reachable: boolean }) {
   const [name, setName] = useState("");
+  const [queueKind, setQueueKind] = useState<string>("icon");
+  const [queuePrompt, setQueuePrompt] = useState("");
+  const [queueWidth, setQueueWidth] = useState<number>(512);
   const [items, setItems] = useState<QueueItemWire[] | null>(null);
   const [plan, setPlan] = useState<GpuPlanWire | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1090,15 +1094,23 @@ function QueueSection({ reachable }: { reachable: boolean }) {
   }, [refresh]);
 
   async function onEnqueue() {
+    // 등록 인자는 queue_item_plan 계약(queueForm.ts)으로만 조립한다 — 빈
+    // 프롬프트·빈 이름·프리셋 밖은 등록 전에 거절(조용한 빈 문자열 등록 금지).
+    const validation = buildEnqueueArgs({
+      name,
+      kind: queueKind,
+      prompt: queuePrompt,
+      width: queueWidth,
+    });
+    if (!validation.ok) {
+      setMessage(`제출 거절: ${validation.error}`);
+      return;
+    }
     setBusy(true);
     try {
-      await invoke("queue_enqueue", {
-        name: name.trim(),
-        kind: "noop",
-        priority: 100,
-        payload: null,
-      });
+      await invoke("queue_enqueue", validation.args);
       setName("");
+      if (queueKind === "icon") setQueuePrompt("");
       await refresh();
     } catch (e) {
       setMessage(`제출 실패: ${e}`);
@@ -1154,6 +1166,47 @@ function QueueSection({ reachable }: { reachable: boolean }) {
             disabled={!reachable || busy}
           />
         </label>
+        <label className="field small">
+          <span>종류</span>
+          <select
+            value={queueKind}
+            onChange={(e) => setQueueKind(e.currentTarget.value)}
+            disabled={!reachable || busy}
+          >
+            {QUEUE_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {k === "icon" ? "icon (실생성)" : "noop (빈 작업)"}
+              </option>
+            ))}
+          </select>
+        </label>
+        {queueKind === "icon" && (
+          <>
+            <label className="field">
+              <span>프롬프트</span>
+              <input
+                value={queuePrompt}
+                onChange={(e) => setQueuePrompt(e.currentTarget.value)}
+                placeholder="a red potion bottle, game item icon"
+                disabled={!reachable || busy}
+              />
+            </label>
+            <label className="field small">
+              <span>크기</span>
+              <select
+                value={queueWidth}
+                onChange={(e) => setQueueWidth(Number(e.currentTarget.value))}
+                disabled={!reachable || busy}
+              >
+                {QUEUE_WIDTHS.map((w) => (
+                  <option key={w} value={w}>
+                    {w}²
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         <button
           type="button"
           onClick={onEnqueue}

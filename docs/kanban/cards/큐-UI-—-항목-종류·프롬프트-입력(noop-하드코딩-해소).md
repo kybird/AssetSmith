@@ -1,9 +1,11 @@
 ---
 title: 큐 UI — 항목 종류·프롬프트 입력(noop 하드코딩 해소)
-status: todo
+status: doing
 ordinal: 50000
 created: 2026-12-12
 milestone: 무소속
+claimed_by: worker
+claimed_at: 2026-12-12T13:31+09:00
 ---
 
 ## Goal
