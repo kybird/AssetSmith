@@ -150,6 +150,19 @@ pub fn map_error_to_action(
 
 // ── 입력 보호 계약 ────────────────────────────────────────────────────
 
+/// 경로 비교 정규화 — verbatim 접두(`\\?\`) 제거. canonicalize 성공 결과는
+/// verbatim(`\\?\C:\...`)인데 폴백 원문 경로는 평문이라, starts_with 접두
+/// 비교가 접두 불일치로 **항상 실패했다**(출력이 아직 없어 canonicalize가
+/// 폴백하는 실사 공통 상황에서 겹침 검사가 조용히 통과 — Case 47, 구멍 테스트
+/// 케이스 2가 발견). 비교 전 양변을 평문으로 통일한다.
+fn normalize_for_compare(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+}
+
 /// 복구 루프 입력 보호 — sha256 지문 선행 + 출력 겹침 거절 (조사 E 계약).
 ///
 /// 복구 루프가 읽는 모든 입력(심링크 추적 포함)의 sha256을 먼저 찍고,
@@ -192,23 +205,26 @@ impl InputGuard {
     /// 출력 겹침 거절 — 출력 경로가 입력 경로(심링크 해소 포함)와 겹치면
     /// **생성 전 거절**(자기 복제 방지 — 조사 E 계약).
     pub fn check_output_overlap(&self, output: &Path) -> Result<(), String> {
-        let resolved_out = output
-            .canonicalize()
-            .unwrap_or_else(|_| output.to_path_buf());
+        let resolved_out = normalize_for_compare(
+            &output
+                .canonicalize()
+                .unwrap_or_else(|_| output.to_path_buf()),
+        );
         for input in &self.resolved_paths {
-            if *input == resolved_out {
+            let input_n = normalize_for_compare(input);
+            if input_n == resolved_out {
                 return Err(format!(
                     "출력 {output:?}이 입력 {input:?}과 겹친다 — 자기 복제 방지 (생성 전 거절)"
                 ));
             }
             // 출력이 입력의 하위 디렉터리인 경우도 겹침.
-            if resolved_out.starts_with(input.as_path()) {
+            if resolved_out.starts_with(&input_n) {
                 return Err(format!(
                     "출력 {output:?}이 입력 디렉터리 {input:?} 내부에 있다 — 자기 복제 방지"
                 ));
             }
             // 입력이 출력의 하위 디렉터리인 경우(출력 디렉터리가 입력을 포함).
-            if input.starts_with(resolved_out.as_path()) {
+            if input_n.starts_with(&resolved_out) {
                 return Err(format!(
                     "출력 디렉터리 {output:?}이 입력 파일 {input:?}을 포함한다 — 자기 복제 방지"
                 ));
@@ -641,9 +657,15 @@ mod tests {
         let sibling = dir.join("other").join("out.png");
         assert!(guard.check_output_overlap(&sibling).is_ok());
 
-        // TODO(버그 발견 — 별도 커밋에서 수정+단언 복원, Case 47): 출력 경로가
-        // 아직 존재하지 않아 canonicalize가 폴백하면 원문 경로 vs verbatim 입력
-        // 접두가 어긋나 "입력 파일 경로 아래 출력" 거절이 조용히 통과한다.
+        // 케이스 2 — 출력 경로가 입력 파일 경로의 하위 → 거절. 출력이 아직
+        // 존재하지 않아 canonicalize가 폴백하는 상황(verbatim 입력 vs 평문
+        // 출력 접두 불일치 — Case 47 수정 전엔 조용히 통과했다).
+        let under_file = flat_input.join("inner").join("out.png");
+        let err2 = guard
+            .check_output_overlap(&under_file)
+            .expect_err("입력 파일 경로 아래 출력은 거절");
+        assert!(err2.contains("내부"), "{err2}");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 
