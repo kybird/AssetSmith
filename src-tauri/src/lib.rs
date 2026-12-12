@@ -16,6 +16,7 @@ mod t5;
 mod t7;
 mod tile;
 mod vfx;
+mod walk_cnet;
 mod curation;
 mod gates;
 mod matte;
@@ -573,6 +574,315 @@ async fn t5_generate_walksheet(
             Some(&guard),
         )?;
         eprintln!("assetsmith: t5 deliverable written to {}", written.display());
+    }
+    Ok(report)
+}
+
+// ── 걷기 HD — 기존 시트 뼈대 추출 후 ControlNet 프레임별 재생성 ─────────
+//
+// walk_cnet 모듈(마일스톤 '원본 크게', 카드 2026-12-12)의 명령 계층. t5의
+// 4walk 생성 경로는 건드리지 않는다 — 소스 시트가 제공되면 그대로 쓰고,
+// 없으면 t5를 한 번 구동해 512² 원본을 얻는다(출처는 리포트 skeleton_source
+// 로 명시 기록 — 조용한 폴백이 아니라 기록된 소스 생산이다).
+
+/// walk_cnet 실경로 클로저 — 매트된 셀 업로드 → DW 추출 그래프 → 스켈레톤
+/// PNG 바이트. (seed는 여기서 쓰지 않는다 — 클로저 검증 계약의 자리만 둔다.)
+async fn walk_hd_extract_cell(
+    manager: &ComfyManager,
+    port: u16,
+    cell_png: Vec<u8>,
+) -> Result<Vec<u8>, t4::ItemFail> {
+    use base64::Engine;
+    let name = manager
+        .upload_reference_bytes(&cell_png, "png")
+        .await
+        .map_err(|e| t4::ItemFail::Process {
+            message: e.message().to_string(),
+        })?;
+    let workflow = walk_cnet::build_extraction_workflow(&name);
+    let client_id = format!("assetsmith-{}", uuid::Uuid::new_v4());
+    let result = regen::post_and_wait(port, &client_id, &workflow).await;
+    match result {
+        Ok(g) => base64::engine::general_purpose::STANDARD
+            .decode(g.image_data_url.split(',').nth(1).unwrap_or(""))
+            .map_err(|e| t4::ItemFail::Process {
+                message: format!("스켈레톤 base64 디코딩 실패: {e}"),
+            }),
+        Err(e) => Err(t4::ItemFail::Process {
+            message: e.message().to_string(),
+        }),
+    }
+}
+
+/// walk_cnet 실경로 클로저 — 뼈대·네거티브로 ControlNet 프레임 생성.
+#[allow(clippy::too_many_arguments)]
+async fn walk_hd_generate_frame(
+    manager: &ComfyManager,
+    port: u16,
+    master_reference_name: &str,
+    prompt: String,
+    negative: String,
+    skeleton_png: Vec<u8>,
+    seed: u64,
+) -> Result<t4::Generated, t4::ItemFail> {
+    use base64::Engine;
+    let skeleton_name = manager
+        .upload_reference_bytes(&skeleton_png, "png")
+        .await
+        .map_err(|e| t4::ItemFail::Process {
+            message: e.message().to_string(),
+        })?;
+    let workflow = walk_cnet::build_generation_workflow(
+        &skeleton_name,
+        master_reference_name,
+        &prompt,
+        &negative,
+        seed,
+    );
+    let client_id = format!("assetsmith-{}", uuid::Uuid::new_v4());
+    let result = regen::post_and_wait(port, &client_id, &workflow).await;
+    match result {
+        Ok(g) => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(g.image_data_url.split(',').nth(1).unwrap_or(""))
+                .map_err(|e| t4::ItemFail::Process {
+                    message: format!("프레임 base64 디코딩 실패: {e}"),
+                })?;
+            Ok(t4::Generated {
+                png_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                seed: g.seed,
+                attempts: 1,
+                params: serde_json::json!({ "walk_hd": true }),
+            })
+        }
+        Err(e) => Err(t4::ItemFail::Process {
+            message: e.message().to_string(),
+        }),
+    }
+}
+
+/// 기본 한 장 승인본(신원) + 기존 4walk 시트(동작 뼈대 소스) → DW 뼈대 추출 →
+/// ControlNet(xinsir 포즈·strength 1.0) 프레임별 1024² 생성 → 셀 1024 시트.
+/// 소스 시트 경로가 없으면 t5(4walk 폴백, 존치)를 한 번 구동해 512² 원본을
+/// 생산하고 출처를 리포트에 명시한다. 진행은 `walk-hd-progress` 이벤트로
+/// 스트리밍된다(16프레임 — 수 분 소요, 진행 표시 필수).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn walk_generate_hd_sheet(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    master_still_path: String,
+    character_prompt: String,
+    source_sheet_path: Option<String>,
+    negative: Option<String>,
+    seed: Option<u64>,
+    cell_size: Option<u32>,
+    asset_id: Option<String>,
+    detail_bias: Option<bool>,
+    output_dir: Option<String>,
+) -> Result<walk_cnet::WalkHdReport, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    let master_path = master_still_path.trim().to_string();
+    if master_path.is_empty() || !std::path::Path::new(&master_path).is_file() {
+        return Err(format!("기본 승인본(마스터 스틸)을 못 읽는다: {master_path}"));
+    }
+    let cell_size = cell_size.unwrap_or(1024);
+    if cell_size != 1024 {
+        return Err(format!(
+            "cell_size {cell_size}는 걷기 HD 트랙의 프리셋 밖이다 — 1024다 (클램프 금지)"
+        ));
+    }
+    let negative = negative.unwrap_or_else(|| DEFAULT_DIRECTION_NEGATIVE.to_string());
+    let detail_bias = detail_bias.unwrap_or(true);
+    let asset = asset_id.unwrap_or_else(|| "walk-hd".to_string());
+    let manager = state.inner();
+
+    // 소스 시트 — 제공되면 그것(기존 4walk 런 원본), 없으면 t5 폴백 1회.
+    let (source_bytes, source_provenance) = match source_sheet_path.as_deref().map(str::trim) {
+        Some(path) if !path.is_empty() => {
+            if !std::path::Path::new(path).is_file() {
+                return Err(format!("소스 시트를 못 읽는다: {path}"));
+            }
+            (
+                std::fs::read(path).map_err(|e| format!("소스 시트 읽기 실패: {e}"))?,
+                format!("provided:{path}"),
+            )
+        }
+        _ => {
+            app.emit(
+                "walk-hd-progress",
+                serde_json::json!({ "stage": "source", "detail": "t5-4walk", "phase": "generating" }),
+            )
+            .ok();
+            let master_bytes = std::fs::read(&master_path)
+                .map_err(|e| format!("기본 승인본 읽기 실패: {e}"))?;
+            let img = image::load_from_memory(&master_bytes)
+                .map_err(|e| format!("기본 승인본 디코딩 실패: {e}"))?
+                .to_rgba8();
+            let (mw, mh) = (img.width() as usize, img.height() as usize);
+            let report = t5::run_t5(
+                img.into_raw(),
+                mw,
+                mh,
+                character_prompt.trim(),
+                &t5::DIRECTIONS_ALL,
+                4,
+                32,
+                &asset,
+                "keyboard",
+                detail_bias,
+                |stage, detail| {
+                    let _ = app.emit(
+                        "t5-progress",
+                        serde_json::json!({ "stage": stage, "detail": detail }),
+                    );
+                },
+                |prompt, reference| {
+                    let manager = manager;
+                    let app = app.clone();
+                    let negative = negative.clone();
+                    let seed = seed;
+                    async move {
+                        let reference_name = match &reference {
+                            t4::CutReference::Anchor(b64) => {
+                                let bytes = base64::engine::general_purpose::STANDARD
+                                    .decode(b64.as_bytes())
+                                    .map_err(|e| t4::ItemFail::Process {
+                                        message: format!("가이드 base64 디코딩 실패: {e}"),
+                                    })?;
+                                manager
+                                    .upload_reference_bytes(&bytes, "png")
+                                    .await
+                                    .map_err(|e| t4::ItemFail::Generate {
+                                        attempts: 1,
+                                        message: e.message().to_string(),
+                                        seeds: vec![],
+                                    })?
+                            }
+                            t4::CutReference::Master(path) => manager
+                                .upload_reference(path)
+                                .await
+                                .map_err(|e| t4::ItemFail::Generate {
+                                    attempts: 1,
+                                    message: e.message().to_string(),
+                                    seeds: vec![],
+                                })?,
+                        };
+                        let mut params = serde_json::Map::new();
+                        params.insert("prompt".into(), serde_json::json!(prompt));
+                        params.insert("negative".into(), serde_json::json!(negative));
+                        // klein base 4B만 — distilled는 4walk 품질 파탄 (LoRA README).
+                        params.insert("ckpt_name".into(), serde_json::json!(comfy::DEFAULT_KLEIN_BASE));
+                        params.insert("lora_name".into(), serde_json::json!(comfy::DEFAULT_LORA_4WALK));
+                        params.insert("lora_strength".into(), serde_json::json!(1.0));
+                        params.insert("clip_name".into(), serde_json::json!(comfy::DEFAULT_CLIP_QWEN));
+                        params.insert("vae_name".into(), serde_json::json!(comfy::DEFAULT_VAE_FLUX2));
+                        params.insert("reference_image".into(), serde_json::json!(reference_name));
+                        params.insert(
+                            "seed".into(),
+                            serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
+                        );
+                        let generated = manager
+                            .generate(TemplateKind::T4Direction, params, app, None)
+                            .await
+                            .map_err(|e| t4::ItemFail::Generate {
+                                attempts: e.attempts,
+                                message: e.message,
+                                seeds: e.seeds,
+                            })?;
+                        let png = generated
+                            .image_data_url
+                            .split(',')
+                            .nth(1)
+                            .map(|s| s.to_string())
+                            .ok_or(t4::ItemFail::Process {
+                                message: "생성 결과가 data URL이 아니다".into(),
+                            })?;
+                        Ok(t4::Generated {
+                            png_base64: png,
+                            seed: generated.seed,
+                            attempts: 1,
+                            params: generated.params,
+                        })
+                    }
+                },
+            )
+            .await
+            .map_err(|e| format!("t5 폴백 소스 생산 실패(4walk 경로 존치): {e}"))?;
+            // t5의 512² 원본 — 매트 전 생성 원본. T5Report에 남는다(증거).
+            let raw = report
+                .raw_sheet_png_base64
+                .as_ref()
+                .ok_or("t5 폴백이 512² 원본을 남기지 않았다 (loud)")?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(raw.as_bytes())
+                .map_err(|e| format!("t5 512² 원본 디코딩 실패: {e}"))?;
+            (bytes, "t5-4walk-generated".to_string())
+        }
+    };
+
+    // 마스터 참조 업로드 — 프레임마다 같은 승인본 하나(카드 ③).
+    let master_name = manager
+        .upload_reference(&master_path)
+        .await
+        .map_err(|e| format!("기본 승인본 업로드 실패: {}", e.message()))?;
+    let port = manager.runtime_info()["port"].as_u64().unwrap_or(8188) as u16;
+
+    let report = walk_cnet::run_walk_hd(
+        &source_bytes,
+        &source_provenance,
+        character_prompt.trim(),
+        &negative,
+        &walk_cnet::DIRECTIONS_ALL,
+        4,
+        cell_size as usize,
+        &asset,
+        "keyboard",
+        detail_bias,
+        |stage, detail, phase| {
+            let _ = app.emit(
+                "walk-hd-progress",
+                serde_json::json!({ "stage": stage, "detail": detail, "phase": phase }),
+            );
+        },
+        |cell_png| {
+            let manager = manager;
+            async move { walk_hd_extract_cell(manager, port, cell_png).await }
+        },
+        |prompt, frame_negative, skeleton_png, frame_seed| {
+            let manager = manager;
+            let master_name = master_name.clone();
+            async move {
+                walk_hd_generate_frame(
+                    manager,
+                    port,
+                    &master_name,
+                    prompt,
+                    frame_negative,
+                    skeleton_png,
+                    frame_seed,
+                )
+                .await
+            }
+        },
+    )
+    .await?;
+    if let Some(dir) = output_dir {
+        let deliverable = report
+            .deliverable
+            .as_ref()
+            .ok_or("납품물이 조립돼 있지 않다 (No Silent Fallback)")?;
+        let mut guard = crate::recovery::InputGuard::new();
+        guard
+            .fingerprint(std::path::Path::new(&master_path))
+            .map_err(|e| format!("기본 승인본 지문 실패: {e}"))?;
+        let written = unity_meta::write_deliverable(
+            std::path::Path::new(&dir),
+            deliverable,
+            Some(&guard),
+        )?;
+        eprintln!("assetsmith: walk-hd deliverable written to {}", written.display());
     }
     Ok(report)
 }
@@ -1724,6 +2034,7 @@ pub fn run() {
             t5_generate_walksheet,
             t5_gate_get,
             t5_gate_set,
+            walk_generate_hd_sheet,
             t6_generate_tileset,
             t7_generate_texture,
             t8_generate_vfx,

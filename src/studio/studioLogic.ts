@@ -329,6 +329,59 @@ export function t4ProgressText(p: { stage: number; direction: string; phase: str
   return `${dirHuman} ${n}/4 — ${phase}`;
 }
 
+// --- 걷기 HD 단계 글 (walk-hd-progress — 카드 '걷기 프레임 고해상도') --------
+
+/** walk-hd-progress 이벤트 모양 — 백엔드 walk_generate_hd_sheet가 흘려 보낸다. */
+export type WalkHdProgress = { stage: string; detail: string; phase: string };
+
+/** 걷기 HD 단계(phase) 사람 말 — matting·extracting·generating·gait·sheet. */
+function walkHdPhaseHuman(phase: string): string {
+  switch (phase) {
+    case "matting":
+      return "배경 정리 중";
+    case "extracting":
+      return "뼈대 찾는 중";
+    case "upscaling":
+      return "키우는 중";
+    case "generating":
+      return "그리는 중";
+    case "gait":
+      return "걸음 검사 중";
+    case "sheet":
+      return "한 장으로 모으는 중";
+    case "done":
+      return "완료";
+    default:
+      return "진행 중";
+  }
+}
+
+/** walk-hd-progress 이벤트 → 뷰포트 단계 글. detail은 "left#5" 꼴 — # 뒤는
+ *  16프레임 중 몇 번째 칸(0부터)이다. 뒷단 값(stage·영문)을 그대로 보여 주지
+ *  않는다(용어 규칙 §9): "프레임 6/16 — 그리는 중". */
+export function walkHdProgressText(p: WalkHdProgress): string {
+  const phase = walkHdPhaseHuman(p.phase);
+  const hash = p.detail.lastIndexOf("#");
+  if (hash < 0 || p.stage === "source") {
+    // 소스 생산(t5 폴백)·단계 전체 안내 — 칸 번호가 없는 자리.
+    switch (p.stage) {
+      case "source":
+        return `걷기 원본(4walk 폴백) 만드는 중 — ${phase}`;
+      case "skeleton":
+        return `뼈대 추출 — ${phase}`;
+      case "generate":
+        return `프레임 생성 — ${phase}`;
+      default:
+        return `${phase}…`;
+    }
+  }
+  const n = Number(p.detail.slice(hash + 1));
+  const frame = Number.isInteger(n) && n >= 0 ? n + 1 : 1;
+  if (p.stage === "skeleton") return `걷기 원본 뼈대 추출 ${frame}/16 — ${phase}`;
+  if (p.stage === "generate") return `프레임 ${frame}/16 — ${phase}`;
+  return `${phase}…`;
+}
+
 // --- 내보내기 목록·콘솔 표시 ---------------------------------------------------
 
 /** 바이트 사람 말 — 내보낸 파일 목록(경로·크기·시각)의 크기 칸. */

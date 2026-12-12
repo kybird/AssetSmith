@@ -209,7 +209,9 @@ pub fn build_workflow(
 /// comfy.rs generate_inner 의 흐름과 같다(POST → poll → /view) — comfy.rs 는
 /// 이 카드 영역이 아니라 여기서만 둔다. 진행은 이미 스폰된 WS 스트림
 /// (progress::stream_until_done)이 comfy-progress 로 흘려 보낸다.
-async fn post_and_wait(
+/// (walk_cnet 걷기 HD 경로가 같은 흐름을 재사용한다 — 가시성만 pub(crate),
+/// 로직 무변경.)
+pub(crate) async fn post_and_wait(
     port: u16,
     client_id: &str,
     workflow: &Value,

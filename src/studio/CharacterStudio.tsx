@@ -63,9 +63,10 @@ import {
   regenPrompt,
   t4ProgressText,
   validExportCellSizes,
-  verdictHuman,
+  walkHdProgressText,
   type ExportCell,
   type RegenStrength,
+  type WalkHdProgress,
 } from "./studioLogic";
 import { useConsoleStore } from "../state/consoleStore";
 import { canRunSteps } from "../state/workStore";
@@ -96,7 +97,20 @@ type T4ReportWire = {
   sheet_png_base64?: string | null;
 };
 type T4Progress = { stage: number; direction: string; phase: string };
-type T5Wire = {
+/** 걷기 HD(walk_generate_hd_sheet) — 카드 '걷기 프레임 고해상도'. 프레임별
+ *  상태·뼈대 잉크(‰)가 전부 남는다(조용한 누락 금지 — 실패도 기록). 구 t5
+ *  4walk 경로의 와이어는 폴백 존치(백엔드 t5_generate_walksheet)와 함께
+ *  백엔드가 소유한다 — 프론트는 걷기 HD 본대만 안다. */
+type WalkHdFrameWire = {
+  direction: string;
+  index: number;
+  status: "success" | "failed";
+  ink_permille: number;
+  seed?: number | null;
+  attempts: number;
+  reason?: string | null;
+};
+type WalkHdWire = {
   rows: {
     direction: string;
     verdict: string;
@@ -106,10 +120,10 @@ type T5Wire = {
     still_warn: boolean;
   }[];
   registration: { direction: string; max_upper_drift_px: number }[];
-  walk_status: string;
-  overall: string;
+  frames: WalkHdFrameWire[];
+  skeleton_source: string;
   shared_palette_size: number;
-  frames_registered: number;
+  frames_success: number;
   cell_size: number;
   generation_ms?: number | null;
   sheet_png_base64?: string | null;
@@ -454,6 +468,13 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     );
     return () => un?.();
   }, []);
+  useEffect(() => {
+    let un: UnlistenFn | undefined;
+    listen<WalkHdProgress>("walk-hd-progress", (e) => setStageText(walkHdProgressText(e.payload))).then(
+      (u) => (un = u),
+    );
+    return () => un?.();
+  }, []);
 
   const sheetForClip = (id: ClipId): SheetSpec | null =>
     id === "directions" ? DIRECTIONS_SHEET : id === "walk" ? WALK_SHEET : null;
@@ -552,21 +573,40 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
           ),
         });
       } else {
-        const r = await invoke<T5Wire>("t5_generate_walksheet", {
-          masterStillPath: referencePath.trim(),
+        // 걷기 HD — 카드 '걷기 프레임 고해상도': 기존 시트 뼈대 추출 후
+        // ControlNet 프레임별 재생성(셀 1024, 16프레임 — 수 분 소요).
+        // 신원은 '기본' 승인본(기본 한 장) 하나를 프레임마다 같이 참조한다.
+        // 소스 시트는 비워 보낸다 — 백엔드가 t5(4walk 폴백, 존치)를 한 번
+        // 구동해 512² 원본을 생산하고 출처를 리포트에 기록한다.
+        const masterStill = character.clips.base?.approvedPath?.trim() ?? "";
+        if (masterStill === "") {
+          log(
+            label,
+            "걷기 HD는 기본 승인본이 필요하다 — 먼저 '기본' 한 장을 만들고 승인한다",
+          );
+          setGenBusy(false);
+          endDirect();
+          return;
+        }
+        const r = await invoke<WalkHdWire>("walk_generate_hd_sheet", {
+          masterStillPath: masterStill,
           characterPrompt: character.prompt.trim(),
+          sourceSheetPath: null,
           negative: null,
           seed: null,
-          cellSize: 32,
+          cellSize: WALK_SHEET.cell,
           assetId: null,
           detailBias: null,
           outputDir: null,
         });
         if (!r.sheet_png_base64) throw new Error("시트가 비었다");
         await finishGenerate(`data:image/png;base64,${r.sheet_png_base64}`, null, {
-          human: verdictHuman(r.overall) + " — 걷기시트 · 자동 검사는 참고용 등급까지",
+          human:
+            r.frames_success === 16
+              ? `사용 가능 — 걷기 HD 16프레임이 모두 성공했다 (뼈대 소스: ${r.skeleton_source.startsWith("t5") ? "4walk 폴백" : "제공 시트"})`
+              : `일부 실패 — 성공 ${r.frames_success}/16 · 자동 검사는 참고용 등급까지`,
           detail: JSON.stringify(
-            { rows: r.rows, registration: r.registration, walk_status: r.walk_status, overall: r.overall },
+            { frames: r.frames, rows: r.rows, registration: r.registration, skeleton_source: r.skeleton_source },
             null,
             2,
           ),

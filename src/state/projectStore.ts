@@ -186,13 +186,15 @@ export function clipLabel(id: ClipId): string {
 // 시트 규격 상수 — 수치는 백엔드 Rust 소스에서 확인했다(주석 출처).
 // ---------------------------------------------------------------------------
 
-/// 걷기 시트 — 4행(방향) × 4열(프레임), 셀 32px.
-/// 출처: src-tauri/src/t5.rs:1 "4walk LoRA의 네이티브 4×4 그리드";
-/// t5.rs:595-599 frames_per_row 는 4만 허용("행당 프레임 4 기본 — 9·12 금지");
-/// t5.rs:673-675 rows_n = directions.len()(= 4 — t4.rs:39 DIRECTIONS_ALL),
-/// cols = frames_per_row; 셀 프리셋 16|32(t5.rs:590-592) 중 표준 32 — 설계 §6
-/// 규격 프리셋 "셀 크기(32)"(docs/plans/2026-12-12_character-studio-design.md:112).
-export const WALK_SHEET: SheetSpec = { rows: 4, cols: 4, cell: 32 };
+/// 걷기 시트 — 4행(방향) × 4열(프레임), 셀 1024px.
+/// 카드 '걷기 프레임 고해상도'(2026-12-12): 4walk LoRA(512²·캐릭터 32px 스펙
+/// 잠금)를 걷기 원본에서 은퇴시키고, 기존 시트 뼈대를 ControlNet으로 기본 한
+/// 장 급 해상도의 프레임으로 재생성한다 — 걷기도 방향 시트와 같은 1024² 셀이
+/// 된다. 출처: src-tauri/src/walk_cnet.rs run_walk_hd(셀 1024·16프레임·시트
+/// 4096² — 단위 시험 walk_hd_assembles_16_frame_sheet_at_cell_1024). 구
+/// 4walk 32px 경로는 t5 명령(t5_generate_walksheet)과 T4Direction 템플릿에
+/// 존치 — 폴백·비교 대상(제거 금지).
+export const WALK_SHEET: SheetSpec = { rows: 4, cols: 4, cell: 1024 };
 
 /// 방향 시트 — 4행(방향별 상태) × 1열, 셀 1024px. 설계 문서에는 '방향 1행×4열'로
 /// 적혀 있으나 백엔드 실제 배치는 세로 4행×1열이다 — 백엔드가 정답.

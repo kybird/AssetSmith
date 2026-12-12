@@ -29,7 +29,7 @@ import {
   type ProjectSave,
 } from "./projectStore";
 
-const WALK_SHEET_FROM_T5 = { rows: 4, cols: 4, cell: 32 };
+const WALK_SHEET_FROM_WALK_HD = { rows: 4, cols: 4, cell: 1024 };
 const DIRECTIONS_SHEET_FROM_T4 = { rows: 4, cols: 1, cell: 1024 };
 
 function characterWith(
@@ -85,8 +85,8 @@ describe("동작 목록 — 기본·방향·걷기·죽기·앉기·눕기·자�
 });
 
 describe("시트 규격 상수 — 백엔드 수치(t4.rs·t5.rs)와 일치", () => {
-  it("걷기 4행×4열·셀 32 (t5.rs 4×4 그리드)", () => {
-    expect(WALK_SHEET).toEqual(WALK_SHEET_FROM_T5);
+  it("걷기 4행×4열·셀 1024 (walk_cnet.rs 걷기 HD — 4096² 시트)", () => {
+    expect(WALK_SHEET).toEqual(WALK_SHEET_FROM_WALK_HD);
   });
 
   it("방향 세로 4행×1열·셀 1024 (t4.rs 1024×4096 HD 시트)", () => {
@@ -176,7 +176,7 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
     const clip = made.clips.walk;
     expect(clip.status).toBe("generated");
     expect(clip.generatedPath).toBe("D:\\out\\walk_sheet.png");
-    expect(clip.sheet).toEqual(WALK_SHEET_FROM_T5);
+    expect(clip.sheet).toEqual(WALK_SHEET_FROM_WALK_HD);
   });
 
   it("승인: 승인본 경로·시트 규격·fps·반복을 기록하고 상태가 승인이 된다", () => {
@@ -196,7 +196,7 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
     const clip = approved.clips.walk;
     expect(clip.status).toBe("approved");
     expect(clip.approvedPath).toBe("D:\\out\\walk_approved.png");
-    expect(clip.sheet).toEqual(WALK_SHEET_FROM_T5);
+    expect(clip.sheet).toEqual(WALK_SHEET_FROM_WALK_HD);
     expect(clip.fps).toBe(10);
     expect(clip.loop).toBe("pingpong");
   });

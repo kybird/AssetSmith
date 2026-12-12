@@ -43,6 +43,7 @@ import {
   sheetSize,
   t4ProgressText,
   treeClipStatus,
+  walkHdProgressText,
   TREE_STATUS_LABEL,
   verdictHuman,
 } from "./studioLogic";
@@ -160,7 +161,7 @@ describe("트리 상태 표시 — 없음·만듦·승인 ✓·파일 없음", (
 });
 
 describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", () => {
-  it("걷기 {rows:4, cols:4, cell:32} → 16칸, 4상태×4프레임, 행 우선 좌표", () => {
+  it("걷기 {rows:4, cols:4, cell:1024} → 16칸, 4상태×4프레임, 행 우선 좌표", () => {
     const p = exportPlan(WALK_SHEET);
     expect(p.cells.length).toBe(16);
     expect(p.states).toEqual(["front", "left", "right", "back"]);
@@ -171,8 +172,8 @@ describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", (
       [12, 13, 14, 15],
     ]);
     expect(p.cells[0]).toEqual({ sx: 0, sy: 0, state: "front", frame: 0 });
-    expect(p.cells[5]).toEqual({ sx: 32, sy: 32, state: "left", frame: 1 });
-    expect(sheetSize(WALK_SHEET)).toEqual({ width: 128, height: 128 });
+    expect(p.cells[5]).toEqual({ sx: 1024, sy: 1024, state: "left", frame: 1 });
+    expect(sheetSize(WALK_SHEET)).toEqual({ width: 4096, height: 4096 });
   });
 
   it("방향 {rows:4, cols:1, cell:1024} → 4칸(세로 4행), 상태별 1프레임", () => {
@@ -193,8 +194,8 @@ describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", (
     expect(lines.join(" ")).toContain("fps 8");
     expect(lines.join(" ")).toContain("meta·manifest에 기록된다");
     expect(exportSummary(WALK_SHEET, 12).join(" ")).toContain("fps 12");
-    expect(lines.join(" ")).toContain("셀 32×32");
-    expect(lines.join(" ")).toContain("PPU 32");
+    expect(lines.join(" ")).toContain("셀 1024×1024");
+    expect(lines.join(" ")).toContain("PPU 1024");
   });
 
   it("규격 요약은 방향 묶음을 사람 말로 세는다 — '상태'·'프레임 N개 × 상태 M개' 금지 (용어 정리 카드)", () => {
@@ -224,13 +225,15 @@ describe("내보내기 셀 크기 — 정수 축소 전 구간만 (카드 '내�
     expect(defaultExportCell(DIRECTIONS_SHEET)).toBe(32);
   });
 
-  it("1024 HD 원본은 전 구간 정수 — 32·64·128·256 전부 유효", () => {
+  it("1024 HD 원본은 전 구간 정수 — 32·64·128·256 전부 유효 (걷기 HD도 셀 1024)", () => {
     expect(validExportCellSizes(DIRECTIONS_SHEET)).toEqual([32, 64, 128, 256]);
+    expect(validExportCellSizes(WALK_SHEET)).toEqual([32, 64, 128, 256]);
   });
 
   it("픽셀 트랙 시트(32)는 자기 크기만 — 축소 없이 기존 계약 그대로", () => {
-    expect(validExportCellSizes(WALK_SHEET)).toEqual([32]);
-    expect(defaultExportCell(WALK_SHEET)).toBe(32);
+    const legacy = { rows: 4, cols: 4, cell: 32 };
+    expect(validExportCellSizes(legacy)).toEqual([32]);
+    expect(defaultExportCell(legacy)).toBe(32);
   });
 
   it("16 셀 규격은 16이 기본 — 32로 못 나누는 규격을 임의 리사이즈로 부리지 않는다", () => {
@@ -277,6 +280,36 @@ describe("t4 진행 단계 글 — 뒤단 값(스테이지 번호·영문 방향
     expect(out).not.toContain("diag");
     expect(out).not.toContain("quantize");
     expect(out).not.toContain("스테이지");
+  });
+});
+
+describe("걷기 HD 진행 단계 글 — walk-hd-progress 를 사람 말로 (카드 '걷기 프레임 고해상도')", () => {
+  it("뼈대·프레임 단계는 16칸 중 몇 번째인지 보인다 — detail 의 # 뒤 칸 번호(0부터)", () => {
+    expect(walkHdProgressText({ stage: "skeleton", detail: "front#0", phase: "extracting" })).toBe(
+      "걷기 원본 뼈대 추출 1/16 — 뼈대 찾는 중",
+    );
+    expect(walkHdProgressText({ stage: "generate", detail: "left#5", phase: "generating" })).toBe(
+      "프레임 6/16 — 그리는 중",
+    );
+    expect(walkHdProgressText({ stage: "skeleton", detail: "back#15", phase: "matting" })).toBe(
+      "걷기 원본 뼈대 추출 16/16 — 배경 정리 중",
+    );
+  });
+
+  it("칸 번호가 없는 단계는 하는 일만 말한다 — 소스(t5 폴백)·조립", () => {
+    expect(
+      walkHdProgressText({ stage: "source", detail: "t5-4walk", phase: "generating" }),
+    ).toContain("걷기 원본(4walk 폴백) 만드는 중");
+    expect(walkHdProgressText({ stage: "assemble", detail: "—", phase: "sheet" })).toContain(
+      "한 장으로 모으는 중",
+    );
+    expect(walkHdProgressText({ stage: "qa", detail: "—", phase: "gait" })).toContain("걸음 검사 중");
+  });
+
+  it("알 수 없는 값이 와도 내부 용어를 그대로 노출하지 않는다", () => {
+    const out = walkHdProgressText({ stage: "diag", detail: "weird", phase: "quantize" });
+    expect(out).not.toContain("diag");
+    expect(out).not.toContain("quantize");
   });
 });
 

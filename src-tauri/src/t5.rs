@@ -158,6 +158,12 @@ pub struct T5Report {
     /// 라이브 경로의 생성 시간 (ms) — M3 완료기준 16GB 실측 증거.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_ms: Option<u128>,
+    /// 매트 전 생성 원본(512²) — 걷기 HD 경로(walk_cnet)의 뼈대 소스로 쓴다.
+    /// 카드 '걷기 프레임 고해상도': 4walk 생성 경로는 존치하고, HD 경로가
+    /// 소스 시트를 못 찾을 때 이 원본을 쓴다(출처는 리포트가 명시 기록).
+    /// 증거 추출(temp 저장)과 같은 바이트다 — 런 원본이 리포트로도 살아난다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_sheet_png_base64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_png_base64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -449,7 +455,9 @@ fn visible_mask(rgba: &[u8]) -> Vec<bool> {
 
 /// 두 프레임의 차이 비율(%) — (A≠B 픽셀 수)/(A∪B 픽셀 수)×100. 크기가 다르면
 /// 좌상단 정렬 후 겹치는 영역만 (register 후라 전부 동일 크기다).
-fn pair_diff_ratio(a: &[bool], b: &[bool]) -> i64 {
+/// (walk_cnet 걷기 HD 경로가 같은 산술을 쓴다 — 마스크 소스만 다르다.
+/// 가시성만 pub(crate) 확장, 로직 무변경.)
+pub(crate) fn pair_diff_ratio(a: &[bool], b: &[bool]) -> i64 {
     let mut changed = 0i64;
     let mut union = 0i64;
     for (av, bv) in a.iter().zip(b.iter()) {
@@ -488,7 +496,9 @@ fn upper_body_centroid_x(rgba: &[u8], w: usize, h: usize) -> Option<f64> {
 }
 
 /// 행의 걷기 판정 — 인접 프레임 pair diff + presence.
-fn judge_row(direction: Direction, frames: &[(usize, usize, Vec<u8>)]) -> RowVerdict {
+/// (walk_cnet 걷기 HD 경로도 같은 어휘를 쓴다 — 걷기 판정이 경로마다 다른
+/// 어휘를 쓰면 비교 불가다. 가시성만 pub(crate) 확장, 로직 무변경.)
+pub(crate) fn judge_row(direction: Direction, frames: &[(usize, usize, Vec<u8>)]) -> RowVerdict {
     let masks: Vec<Vec<bool>> = frames
         .iter()
         .map(|(_, _, rgba)| visible_mask(rgba))
@@ -541,7 +551,8 @@ fn judge_row(direction: Direction, frames: &[(usize, usize, Vec<u8>)]) -> RowVer
 }
 
 /// 등록 후 상체 잔여 드리프트 — AC#2 측정 (≤1px 계약).
-fn measure_registration(direction: Direction, frames: &[(usize, usize, Vec<u8>)]) -> RowRegistration {
+/// (walk_cnet 걷기 HD 경로 재사용 — 가시성만 pub(crate) 확장, 로직 무변경.)
+pub(crate) fn measure_registration(direction: Direction, frames: &[(usize, usize, Vec<u8>)]) -> RowRegistration {
     let mut centroid_x: Vec<f64> = frames
         .iter()
         .filter_map(|(w, h, rgba)| upper_body_centroid_x(rgba, *w, *h))
@@ -645,6 +656,8 @@ where
             ItemFail::Process { message } => format!("시트 처리 실패: {message}"),
         })?;
     let generation_ms = Some(started.elapsed().as_millis());
+    // 매트 전 생성 원본(512²) — 리포트로 살아남는다(걷기 HD 경로의 뼈대 소스).
+    let raw_sheet_png_base64 = Some(generated.png_base64.clone());
     // 증거 추출 — 매트 전 생성 원본 (가이드 재출력 여부·배경 판정용).
     let raw_dir = std::env::temp_dir().join("asm-t5-live-raw");
     let _ = std::fs::create_dir_all(&raw_dir);
@@ -839,6 +852,7 @@ where
         asset_id: asset_id.to_string(),
         cell_size,
         generation_ms,
+        raw_sheet_png_base64,
         sheet_png_base64: Some(base64::engine::general_purpose::STANDARD.encode(&deliverable.sheet_png)),
         sheet_meta_yaml: Some(deliverable.sheet_meta_yaml.clone()),
         manifest_json: Some(deliverable.manifest_json.clone()),
