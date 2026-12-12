@@ -1208,11 +1208,36 @@ type ContactSheetWire = {
   cellSize: number;
 };
 
+// 채택 → 복사 결과 (adopt.rs AdoptReport 미러).
+type KenneyAdoptFileWire = {
+  file: string;
+  source: string;
+  pack: string;
+  role: "primary" | "reference";
+  disposition: "copied" | "unchanged";
+  bytes: number;
+  sha256: string;
+};
+
+type KenneyAdoptReport = {
+  files: KenneyAdoptFileWire[];
+  manifestPath: string;
+  copiedBytes: number;
+  outRoot: string;
+};
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n}B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+}
+
 function KenneySection({ reachable }: { reachable: boolean }) {
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [styleFilter, setStyleFilter] = useState("");
   const [packRoot, setPackRoot] = useState("");
+  const [adoptOutRoot, setAdoptOutRoot] = useState("");
   const [sheet, setSheet] = useState<ContactSheetWire | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -1258,8 +1283,19 @@ function KenneySection({ reachable }: { reachable: boolean }) {
       .filter((c) => selected.has(c.index))
       .map((c) => c.path);
     try {
-      const adopted = await invoke<string[]>("kenney_adopt", { paths });
-      setMessage(`채택 ${adopted.length}건 — ${adopted.join(", ")}`);
+      const r = await invoke<KenneyAdoptReport>("kenney_adopt", {
+        paths,
+        packRoot: packRoot.trim(),
+        outRoot: adoptOutRoot.trim() || null,
+      });
+      const copied = r.files.filter((f) => f.disposition === "copied").length;
+      const unchanged = r.files.filter((f) => f.disposition === "unchanged").length;
+      const refs = r.files.filter((f) => f.role === "reference").length;
+      setMessage(
+        `채택 완료 — 복사 ${copied}건(${fmtBytes(r.copiedBytes)})` +
+          (unchanged > 0 ? ` · 동일내용 스킵 ${unchanged}건` : "") +
+          ` · 참조에셋 ${refs}건 · manifest: ${r.manifestPath}`,
+      );
     } catch (e) {
       setMessage(`채택 실패: ${e}`);
     }
@@ -1340,6 +1376,15 @@ function KenneySection({ reachable }: { reachable: boolean }) {
           <button type="button" onClick={onAdopt} disabled={selected.size === 0}>
             채택 ({selected.size}건)
           </button>
+          <label className="field small">
+            <span>채택 출력 루트</span>
+            <input
+              value={adoptOutRoot}
+              onChange={(e) => setAdoptOutRoot(e.currentTarget.value)}
+              placeholder="비우면 <앱 데이터>/output — 참조 에셋(obj→mtl→텍스처)까지 같이 복사됨"
+              disabled={busy}
+            />
+          </label>
         </>
       )}
       {message && <p className="message">{message}</p>}

@@ -148,3 +148,7 @@
 {"ts":"2026-12-11T15:32:57.529Z","action":"done","title":"오류 복구 정책"}
 {"ts":"2026-12-11T15:32:57.574Z","action":"milestone-done","title":"M4 Kenney·폴리시","detail":"멤버 4장 전원 종결 — 작업 완결·판정 별도(verdict)"}
 {"ts":"2026-12-11T15:34:14.899Z","action":"created","title":"Kenney 채택→출력 복사+manifest (§4.5 미구현 갭)"}
+{"ts":"2026-12-12T01:15:07.781Z","action":"claimed","title":"Kenney 채택→출력 복사+manifest (§4.5 미구현 갭)","actor":"worker"}
+{"ts":"2026-12-12T01:18:17.782Z","action":"created","title":"설정 화면·프리셋 (계획 §4.6-6 미구현 갭)"}
+{"ts":"2026-12-12T01:18:18.235Z","action":"created","title":"스타일 앵커 앱 연결 (계획 §4.5 미구현 갭)"}
+{"ts":"2026-12-12T01:18:18.742Z","action":"created","title":"ComfyUI 크래시 자동 재기동 (계획 §6 M4 미구현 갭)"}

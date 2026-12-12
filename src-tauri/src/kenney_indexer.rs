@@ -542,15 +542,6 @@ mod tests {
         assert!(cs.png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
         std::fs::remove_dir_all(&dir).ok();
     }
-
-    /// 채택 — 경로 리스트 반환 (복사는 파이프라인이 한다).
-    #[test]
-    fn adopt_returns_paths() {
-        let paths = vec!["a.png".into(), "b.png".into()];
-        let adopted = adopt_assets(&paths);
-        assert_eq!(adopted.len(), 2);
-        assert_eq!(adopted[0], "a.png");
-    }
 }
 
 #[cfg(test)]
@@ -746,8 +737,5 @@ pub fn generate_contact_sheet(
     })
 }
 
-/// 채택 — 선택한 자산의 파일 경로를 반환 (복사는 이후 파이프라인이 한다).
-/// 선택은 UI 로컬 상태 — 리비전 지문 계약 불필요(읽기 전용 조회).
-pub fn adopt_assets(paths: &[String]) -> Vec<String> {
-    paths.to_vec()
-}
+// 참고: 채택(복사+manifest)은 adopt.rs가 담당한다(§4.5). 이 모듈은 인덱싱·검색·
+// 컨택트시트만 — 경로 반환만 하던 구 adopt_assets는 §4.5 구현으로 대체되어 제거.

@@ -1,6 +1,7 @@
 mod batch;
 mod comfy;
 mod loopcheck;
+mod adopt;
 mod kenney_indexer;
 mod queue;
 mod recovery;
@@ -971,13 +972,24 @@ fn kenney_contact_sheet(
     }))
 }
 
-/// 채택 — 선택한 자산 경로 반환 (복사는 이후 파이프라인 소관).
+/// 채택 → 출력 복사 + manifest (§4.5 — M4 완료기준 갭 해소).
+/// 출력 루트 미지정 시 `<app_data_dir>/output` (dest는 그 아래 `kenney/<팩 상대경로>`).
+/// 충돌 정책: 동일 내용 멱등 스킵, 다른 내용 loud reject (덮어쓰기·접미사 변경 없음).
 #[tauri::command]
-fn kenney_adopt(paths: Vec<String>) -> Result<Vec<String>, String> {
-    if paths.is_empty() {
-        return Err("선택한 자산이 없다 (loud reject)".into());
+fn kenney_adopt(
+    paths: Vec<String>,
+    pack_root: String,
+    out_root: Option<String>,
+) -> Result<adopt::AdoptReport, String> {
+    if pack_root.trim().is_empty() {
+        return Err("팩 루트가 비었다 — 검색에 쓴 packRoot를 그대로 쓴다 (loud reject)".into());
     }
-    Ok(kenney_indexer::adopt_assets(&paths))
+    let pack = std::path::PathBuf::from(pack_root.trim());
+    let out = match out_root {
+        Some(s) if !s.trim().is_empty() => std::path::PathBuf::from(s.trim()),
+        _ => kenney_indexer::app_data_dir().join("output"),
+    };
+    adopt::adopt(&paths, &pack, &out)
 }
 
 /// Kenney 인덱스 통계./// Kenney 인덱스 통계.
