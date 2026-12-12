@@ -1,11 +1,9 @@
 ---
 title: 걷기 프레임 고해상도 — 기존 시트 뼈대 추출 후 ControlNet 프레임별 재생성
-status: doing
+status: review
 ordinal: 88000
 created: 2026-12-12
 milestone: 원본 크게 — 고해상도 생성과 결정론 축소
-claimed_by: walk-cnet
-claimed_at: 2026-12-13T01:12+09:00
 ---
 
 ## Goal
@@ -30,5 +28,6 @@ claimed_at: 2026-12-13T01:12+09:00
 - 2026-12-12T22:05+09:00 — supersede 사유 — 조사 결론(프레임별 고해상도 생성→정수 축소, docs/reference/research/)이 사용자 지적('원본이 너무 작다 — 나중에 축소해도 어느 정도 크기의 원본이 있어야 한다', 2026-12-12)으로 실행 카드로 승격. 마일스톤 '원본 크게 — 고해상도 생성과 결정론 축소' 소속.
 
 ## Handoff
+- 2026-12-13T01:33+09:00 — QUESTION: 완료보고 — [바꾼 것 파일:줄] 신규 src-tauri/src/walk_cnet.rs(파이프라인 본체: matte_to_white:156·build_extraction_workflow:372·build_generation_workflow:394·run_walk_hd:491·judge_row_hd:291·라이브 실측 live_walk_hd_full_sheet_16_frames), lib.rs walk_generate_hd_sheet:671(명령·t5 폴백 소스 생산 포함·invoke_handler 등록), t5.rs(judge_row·measure_registration·pair_diff_ratio pub(crate) 가시성만 + T5Report.raw_sheet_png_base64 추가 — 4walk 생성 경로 로직 무변경), regen.rs(post_and_wait pub(crate) 가시성만), 프론트 projectStore.ts WALK_SHEET cell 32→1024:197·CharacterStudio.tsx 걷기 분기를 walk_generate_hd_sheet로 교체:591·walk-hd-progress 리스너:473·studioLogic.ts walkHdProgressText:334. [뼈대 추출 실측 AC#1] 크로마 그린 배경이 dw-ll 검출을 막음 — 그린 원본 front 행 3/4 프레임 전흑(0%), 흰 배경 합성으로 회복(front f0 7.2%·left f0 12.4% 스파이크). res 1024·NEAREST 사전확대·행 크롭·투명 알파 전부 무효. 흰 매트 경로로 라이브 16/16 프레임 검출 성공(잉크 4‰~145‰ — back 행 최저 4~71‰, 전흑 0프레임, 2회 실행 동일 표 — 결정론). [ControlNet 생성 실측 AC#2] DiffControlNetLoader(xinsir)+ControlNetApplyAdvanced(strength 1.0·vae)·마스터 승인본 img2img 참조(denoise 0.85)·셀 1024 — 라이브 2회 모두 16/16 성공, 시트 4096², 255s/272s(웜 ~10-14s/프레임 — rigpose §9와 일치). 신원(은백 갑옷·붉은 깃털) 16프레임 유지. [검증] cargo test --lib 262 passed(라이브 21 ignored)·npx tsc --noEmit clean·npx vitest 209 passed·wiki lint clean. 커밋 a9b402e(경로 한정 17파일). [QA 정정] t5 gait 판정(알파 마스크)은 불투명 HD 프레임에서 전부 presence 0(1차 실측 맹점 확인) — judge_row_hd(코너 배경색 거리>48 마스크)로 정정, 2차 실측 QA 4행 전부 pass(front max_pair 57%·presence 32% — left 60/18·right 46/13·back 72/34, 보행 모션 실측 확인). [남긴 판단] ①좌우 측면(카드 부가 검증): 포즈 뼈대는 자세·보행·front/back 유지를 강제하나 좌/우 facing 정밀 조준은 불충분(left/right 행 측면·3/4·뒷면 혼합 — 스파이크 gen-44002/44003과 동일 결론). t4 프롬프트 한계를 부분 해결했지만 어휘 조정이 후속 — walking_direction_suffix 분리해 둠. ②소품 누출 2-3프레임(검·망토) — 음수 무기 금지어 재검토(rigpose §3.2는 A-포즈용으로 뺐던 것). ③AC#3 studio 재생·승인 실액 확인은 사람 몫(앱 실행 금지 지시) — 프론트 배선·검증만 완료, 물증 %TEMP%/asm-walk-hd-live/sheet-live.png(4096²). ④스튜디오 걷기 버튼이 HD 경로로 교체됨 — t5 4walk 폴백은 백엔드 존치하나 UI 도달 단추 없음(복귀 단추 필요 여부 판단). ⑤judge_row_hd 문턱 48은 배경 비네트 강한 생성 미검증. 실증 문서 docs/reference/research/2026-12-13-walk-hd-trial.md·원시 docs/raw/2026-12-13.md Case 74·75.
 
 ## Result
