@@ -1756,3 +1756,322 @@ mod scratch_fixture_dump {
         }
     }
 }
+
+
+/// 실전 투입 1단계 — ToySurvival 기사 걷기시트 양경로 실험 (2026-12-12).
+#[cfg(test)]
+mod live_toysurvival_walk_tests {
+    use super::Direction;
+    use crate::batch::{Generated, ItemFail};
+    use crate::t4::CutReference;
+    use base64::Engine;
+
+    fn test_directions() -> &'static [Direction] {
+        &[
+            Direction::Front,
+            Direction::Left,
+            Direction::Right,
+            Direction::Back,
+        ]
+    }
+
+    const CHARACTER_PROMPT: &str = "a chibi knight in silver armor with a red plume on the helmet, holding a greatsword and a shield";
+
+    /// knight_0 크롭+투명 여백 제거 마스터 로드 — 준비 단계에서 만든 참조
+    /// (%TEMP%/asm-walktest-ref/knight_0-ref.png)가 없으면 복사본 시트에서
+    /// 같은 규칙(unity rect 414,140,863,678 Y-업 + 알파≥64 타이트 크롭)으로
+    /// 재생성한다. 읽기 전용 — 원본 프로젝트는 건드리지 않는다.
+    fn load_knight_master() -> (usize, usize, Vec<u8>) {
+        let ref_path = std::env::temp_dir()
+            .join("asm-walktest-ref")
+            .join("knight_0-ref.png");
+        let dynamic = if ref_path.exists() {
+            image::open(&ref_path).expect("knight 참조 디코딩")
+        } else {
+            let src = std::path::PathBuf::from(
+                r"D:\Project\ToySurvival_walktest\Assets\_Project\Resources\Textures\knight.png",
+            );
+            let sheet = image::open(&src)
+                .expect("walktest clone knight.png 읽기")
+                .to_rgba8();
+            // Unity rect (414,140,863,678) Y-업 → 이미지 좌상단 변환.
+            let top = sheet.height() - 140 - 678;
+            image::DynamicImage::ImageRgba8(
+                image::imageops::crop_imm(&sheet, 414, top, 863, 678).to_image(),
+            )
+        };
+        let flat = dynamic.to_rgba8().into_raw();
+        // 알파≥64 타이트 크롭 — 준비 단계와 같은 규칙.
+        let (w, h) = (dynamic.width() as usize, dynamic.height() as usize);
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0usize, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if flat[(y * w + x) * 4 + 3] >= 64 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x + 1);
+                    max_y = max_y.max(y + 1);
+                }
+            }
+        }
+        let tw = max_x - min_x;
+        let th = max_y - min_y;
+        let mut tight = Vec::with_capacity(tw * th * 4);
+        for y in min_y..max_y {
+            for x in min_x..max_x {
+                let i = (y * w + x) * 4;
+                tight.extend_from_slice(&flat[i..i + 4]);
+            }
+        }
+        (tw, th, tight)
+    }
+
+    fn t5_render_closure(
+        manager: std::rc::Rc<crate::comfy::ComfyManager>,
+        handle: tauri::AppHandle<tauri::test::MockRuntime>,
+        seed: u64,
+    ) -> impl FnMut(
+        String,
+        CutReference,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Generated, ItemFail>>>>
+    {
+        move |prompt, reference| {
+            let manager = manager.clone();
+            let handle = handle.clone();
+            Box::pin(async move {
+                let reference_name = match reference {
+                    CutReference::Anchor(b64) => {
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(&b64)
+                            .map_err(|e| ItemFail::Process {
+                                message: format!("가이드 base64 디코딩 실패: {e}"),
+                            })?;
+                        manager
+                            .upload_reference_bytes(&bytes, "png")
+                            .await
+                            .map_err(|e| ItemFail::Generate {
+                                attempts: 1,
+                                message: e.message().to_string(),
+                                seeds: vec![],
+                            })?
+                    }
+                    CutReference::Master(n) => n,
+                };
+                let mut params = serde_json::Map::new();
+                params.insert("prompt".into(), serde_json::json!(prompt));
+                params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+                params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+                params.insert("lora_strength".into(), serde_json::json!(1.0));
+                params.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+                params.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                params.insert("reference_image".into(), serde_json::json!(reference_name));
+                params.insert("seed".into(), serde_json::json!(seed));
+                let generated = manager
+                    .generate(crate::template::TemplateKind::T4Direction, params, handle, None)
+                    .await
+                    .map_err(|e| ItemFail::Generate {
+                        attempts: e.attempts,
+                        message: e.message,
+                        seeds: e.seeds,
+                    })?;
+                let png = generated
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| ItemFail::Process {
+                        message: "생성 결과가 data URL이 아니다".into(),
+                    })?;
+                Ok(Generated {
+                    png_base64: png,
+                    seed: generated.seed,
+                    attempts: 1,
+                    params: generated.params,
+                })
+            })
+        }
+    }
+
+    async fn run_one_t5(
+        manager: &std::rc::Rc<crate::comfy::ComfyManager>,
+        handle: &tauri::AppHandle<tauri::test::MockRuntime>,
+        master: &(usize, usize, Vec<u8>),
+        seed: u64,
+        tag: &str,
+        out_dir: &std::path::Path,
+    ) -> Result<(), String> {
+        let (mw, mh, master_rgba) = master;
+        let report = crate::t5::run_t5(
+            master_rgba.clone(),
+            *mw,
+            *mh,
+            CHARACTER_PROMPT,
+            test_directions(),
+            4,
+            32,
+            &format!("toysurvival-{tag}"),
+            "keyboard",
+            true,
+            |stage, detail| eprintln!("[{tag} s{seed}] {stage} — {detail}"),
+            t5_render_closure(manager.clone(), handle.clone(), seed),
+        )
+        .await?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().expect("시트"))
+            .expect("base64");
+        let path = out_dir.join(format!("{tag}-sheet-{seed}.png"));
+        std::fs::write(&path, &bytes).expect("시트 기록");
+        let rows: Vec<serde_json::Value> = report
+            .rows
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "dir": r.direction,
+                    "gait": r.max_pair_diff,
+                    "presence": r.motion_presence,
+                })
+            })
+            .collect();
+        let line = serde_json::json!({
+            "path": tag,
+            "seed": seed,
+            "rows": rows,
+            "reg_max_px": report
+                .registration
+                .iter()
+                .map(|r| r.max_upper_drift_px)
+                .max()
+                .unwrap_or(0),
+            "overall": report.overall,
+            "walk_status": report.walk_status,
+        });
+        eprintln!("[toysurvival] {tag} seed {seed} — {line}");
+        use std::io::Write;
+        let mut mf = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(out_dir.join("metrics.jsonl"))
+            .expect("metrics 열기");
+        writeln!(mf, "{line}").unwrap();
+        Ok(())
+    }
+
+    /// 실전 투입 1단계 — ToySurvival 기사 걷기시트 양경로 비교.
+    ///
+    /// 경로 A: knight_0 크롭 참조 → T5 직접 (시드 101~106).
+    /// 경로 B: knight_0 참조 → T3 참조 img2img로 화풍 이동 → T5 (시드 201~206).
+    /// 산출: %TEMP%/asm-toysurvival-walk/{a,b}-sheet-<seed>.png + metrics.jsonl
+    /// + b-master-stylized.png(경로 B 마스터). 비교 이미지는 별도 Python 단계에서
+    /// 큰 라벨로 조립해 docs/reference/toysurvival-knight-walk.png로 기록한다.
+    ///
+    /// 실행: cargo test live_t5_toysurvival_walk_two_paths --release -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires ComfyUI — T3Ref 1 + T5 12 세대(약 5분)"]
+    async fn live_t5_toysurvival_walk_two_paths() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+        let master = load_knight_master();
+        eprintln!(
+            "[toysurvival] 마스터 {}x{} — 경로 A 직접, 경로 B T3 참조 화풍 이동",
+            master.0, master.1
+        );
+        let out_dir = std::env::temp_dir().join("asm-toysurvival-walk");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        std::fs::write(out_dir.join("metrics.jsonl"), b"").unwrap();
+
+        // ── 경로 A — 원본 직접 ─────────────────────────────────────────
+        for seed in 101..=106u64 {
+            if let Err(e) = run_one_t5(&manager, &handle, &master, seed, "a", &out_dir).await {
+                eprintln!("[toysurvival] A seed {seed} 실패(기록 후 계속): {e}");
+                use std::io::Write;
+                let mut mf = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(out_dir.join("metrics.jsonl"))
+                    .unwrap();
+                writeln!(
+                    mf,
+                    "{}",
+                    serde_json::json!({"path": "a", "seed": seed, "error": e})
+                )
+                .unwrap();
+            }
+        }
+
+        // ── 경로 B — T3 참조 img2img로 화풍 이동 ───────────────────────
+        let (kw, kh, krgba) = &master;
+        let mut png_bytes = Vec::new();
+        {
+            let img = image::RgbaImage::from_fn(*kw as u32, *kh as u32, |x, y| {
+                let i = (y as usize * *kw + x as usize) * 4;
+                image::Rgba([krgba[i], krgba[i + 1], krgba[i + 2], krgba[i + 3]])
+            });
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .unwrap();
+        }
+        let ref_name = manager
+            .upload_reference_bytes(&png_bytes, "png")
+            .await
+            .expect("기사 참조 업로드");
+        let mut t3_params = serde_json::Map::new();
+        t3_params.insert(
+            "prompt".into(),
+            serde_json::json!(format!(
+                "{CHARACTER_PROMPT}, clean game sprite artwork, crisp pixel art, full body, standing on plain background"
+            )),
+        );
+        t3_params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+        t3_params.insert("seed".into(), serde_json::json!(900u64));
+        t3_params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+        t3_params.insert("reference_image".into(), serde_json::json!(ref_name));
+        t3_params.insert("denoise".into(), serde_json::json!(0.55));
+        let t3 = manager
+            .generate(
+                crate::template::TemplateKind::T3MasterStillRef,
+                t3_params,
+                handle.clone(),
+                None,
+            )
+            .await
+            .expect("T3 참조 화풍 이동");
+        let t3_bytes = base64::engine::general_purpose::STANDARD
+            .decode(t3.image_data_url.split(',').nth(1).expect("T3 data URL"))
+            .expect("T3 png");
+        let path_b_master_png = out_dir.join("b-master-stylized.png");
+        std::fs::write(&path_b_master_png, &t3_bytes).expect("경로B 마스터 기록");
+        let t3_img = image::load_from_memory(&t3_bytes)
+            .expect("T3 디코딩")
+            .to_rgba8();
+        let master_b = (
+            t3_img.width() as usize,
+            t3_img.height() as usize,
+            t3_img.into_raw(),
+        );
+        eprintln!(
+            "[toysurvival] 경로 B 마스터 {}x{} — {}",
+            master_b.0,
+            master_b.1,
+            path_b_master_png.display()
+        );
+
+        for seed in 201..=206u64 {
+            if let Err(e) = run_one_t5(&manager, &handle, &master_b, seed, "b", &out_dir).await {
+                eprintln!("[toysurvival] B seed {seed} 실패(기록 후 계속): {e}");
+                use std::io::Write;
+                let mut mf = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(out_dir.join("metrics.jsonl"))
+                    .unwrap();
+                writeln!(
+                    mf,
+                    "{}",
+                    serde_json::json!({"path": "b", "seed": seed, "error": e})
+                )
+                .unwrap();
+            }
+        }
+        eprintln!("[toysurvival] === 완료 — {} ===", out_dir.display());
+    }
+}
