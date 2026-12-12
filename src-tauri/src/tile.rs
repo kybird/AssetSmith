@@ -435,8 +435,38 @@ mod tests {
         let out_dir = std::env::temp_dir().join("asm-t6-live");
         std::fs::create_dir_all(&out_dir).unwrap();
         std::fs::write(out_dir.join("tile-raw.png"), &hd).unwrap();
-        std::fs::write(out_dir.join("tile-seamless.png"), &blended).unwrap();
-        std::fs::write(out_dir.join("tile-32.png"), &tile).unwrap();
+        // 디버그 산출 PNG 인코딩 — raw RGBA를 .png 확장자로 쓰던 Case 48 동류
+        // (live_t7 소건 5e95d91과 같은 방식: 인코딩+시그니처+재개방 단언).
+        let encode_png = |rgba: &[u8], w: usize, h: usize| -> Vec<u8> {
+            let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+                let i = (y as usize * w + x as usize) * 4;
+                image::Rgba([rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]])
+            });
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        };
+        let seamless_png = encode_png(&blended, w, h);
+        let tile_png = encode_png(&tile, 32, 32);
+        for (name, bytes) in [
+            ("tile-seamless.png", &seamless_png),
+            ("tile-32.png", &tile_png),
+        ] {
+            assert!(
+                bytes.starts_with(&[0x89, b'P', b'N', b'G']),
+                "{name}은 PNG 시그니처여야 한다 — {}B",
+                bytes.len()
+            );
+            std::fs::write(out_dir.join(name), bytes).unwrap();
+            let reopened = image::open(out_dir.join(name))
+                .unwrap_or_else(|e| panic!("{name} 디코더 재개방 실패: {e}"));
+            assert!(
+                reopened.width() > 0 && reopened.height() > 0,
+                "{name} 재개방 크기 정상"
+            );
+        }
         std::fs::write(out_dir.join("tileset-sheet.png"), &d.sheet_png).unwrap();
         std::fs::write(out_dir.join("sheet.png.meta"), d.sheet_meta_yaml.as_bytes()).unwrap();
         std::fs::write(out_dir.join("manifest.json"), d.manifest_json.as_bytes()).unwrap();
