@@ -1554,6 +1554,7 @@ fn write_sample_png(path: &std::path::Path, w: u32, h: u32, rgba: [u8; 4]) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+            .plugin(tauri_plugin_dialog::init())
         .manage(ComfyManager::default())
         .manage(queue::QueueStore::open(
             &kenney_indexer::app_data_dir().join("queue.sqlite"),

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useCuration, type SnapshotState } from "../state/curationStore";
 import { cellCanvasTransform, transformMatrix, type Transform } from "../state/geometry";
+import { BrowseField } from "../components/BrowseField";
 
 function cardMatrix(t: Transform): string {
   const [m00, m01, m10, m11] = transformMatrix(t);
@@ -47,15 +48,14 @@ function RunOpener() {
     <section className="card">
       <div className="card-title">런 열기</div>
       <div className="field-row">
-        <label className="field">
-          <span>런 디렉터 (run.json이 있는 폴더)</span>
-          <input
-            value={runDir}
-            onChange={(e) => setRunDir(e.currentTarget.value)}
-            placeholder="D:\data\runs\hero-01"
-            disabled={busy}
-          />
-        </label>
+        <BrowseField
+          label="런 디렉터 (run.json이 있는 폴더)"
+          value={runDir}
+          onChange={setRunDir}
+          placeholder="D:\data\runs\hero-01"
+          directory
+          disabled={busy}
+        />
         <button onClick={onOpen} disabled={busy || !runDir.trim()}>
           열기
         </button>

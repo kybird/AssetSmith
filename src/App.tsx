@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Review from "./screens/Review";
 import { buildEnqueueArgs, QUEUE_KINDS, QUEUE_WIDTHS } from "./queueForm";
+import { BrowseField } from "./components/BrowseField";
 import "./App.css";
 
 type Screen = "create" | "review";
@@ -325,15 +326,14 @@ function App() {
               {genBusy ? "생성 중…" : "생성"}
             </button>
           </div>
-          <label className="field">
-            <span>레퍼런스 이미지 경로 (선택 — T3에서 img2img로 반영)</span>
-            <input
-              value={reference}
-              onChange={(e) => setReference(e.currentTarget.value)}
-              placeholder="D:\path\to\reference.png"
-              disabled={!reachable || genBusy}
-            />
-          </label>
+          <BrowseField
+            label="레퍼런스 이미지 경로 (선택 — T3에서 img2img로 반영)"
+            value={reference}
+            onChange={setReference}
+            placeholder="D:\path\to\reference.png"
+            filters={[{ name: "이미지", extensions: ["png", "jpg", "jpeg", "webp"] }]}
+            disabled={!reachable || genBusy}
+          />
         </form>
         {genMessage && <p className="message">{genMessage}</p>}
         {progress && <ProgressBar p={progress} />}
@@ -492,15 +492,15 @@ function BatchSection({ reachable }: { reachable: boolean }) {
             <option value={32}>32</option>
           </select>
         </label>
-        <label className="field small">
-          <span>출력 폴더 (선택 — curated/ 납품)</span>
-          <input
-            value={outputDir}
-            onChange={(e) => setOutputDir(e.currentTarget.value)}
-            placeholder="D:\game\Assets\Art\icons"
-            disabled={!reachable || busy}
-          />
-        </label>
+        <BrowseField
+          small
+          label="출력 폴더 (선택 — curated/ 납품)"
+          value={outputDir}
+          onChange={setOutputDir}
+          placeholder="D:\game\Assets\Art\icons"
+          directory
+          disabled={!reachable || busy}
+        />
         <button type="button" onClick={onRun} disabled={!reachable || busy || items.length === 0 || invalid.length > 0}>
           {busy ? "배치 실행 중…" : `배치 실행 (${items.length}건)`}
         </button>
@@ -630,15 +630,14 @@ function T4Section({ reachable }: { reachable: boolean }) {
         T4 · 4방향 정지 (klein base 4B + 4walk LoRA — 2단계 앵커·shared 팔레트)
       </div>
       <div className="field-row">
-        <label className="field">
-          <span>승인된 마스터 스틸 경로 (큐레이션 curated/ 또는 샘플)</span>
-          <input
-            value={masterPath}
-            onChange={(e) => setMasterPath(e.currentTarget.value)}
-            placeholder="D:\game\curated\master-still.png"
-            disabled={!reachable || busy}
-          />
-        </label>
+        <BrowseField
+          label="승인된 마스터 스틸 경로 (큐레이션 curated/ 또는 샘플)"
+          value={masterPath}
+          onChange={setMasterPath}
+          placeholder="D:\game\curated\master-still.png"
+          filters={[{ name: "이미지", extensions: ["png"] }]}
+          disabled={!reachable || busy}
+        />
       </div>
       <label className="field">
         <span>캐릭터 프롬프트</span>
@@ -775,15 +774,14 @@ function T5Section({ reachable }: { reachable: boolean }) {
         T5 · 4방향 걷기시트 (klein base + 4walk — 4×4 통생성·experimental)
       </div>
       <div className="field-row">
-        <label className="field">
-          <span>승인된 마스터 스틸 경로 (녹색 의상 회피 — 크로마 한계)</span>
-          <input
-            value={masterPath}
-            onChange={(e) => setMasterPath(e.currentTarget.value)}
-            placeholder="D:\game\curated\master-still.png"
-            disabled={!reachable || busy}
-          />
-        </label>
+        <BrowseField
+          label="승인된 마스터 스틸 경로 (녹색 의상 회피 — 크로마 한계)"
+          value={masterPath}
+          onChange={setMasterPath}
+          placeholder="D:\game\curated\master-still.png"
+          filters={[{ name: "이미지", extensions: ["png"] }]}
+          disabled={!reachable || busy}
+        />
       </div>
       <label className="field">
         <span>캐릭터 프롬프트</span>
@@ -1399,15 +1397,15 @@ function KenneySection({ reachable }: { reachable: boolean }) {
             ))}
           </select>
         </label>
-        <label className="field small">
-          <span>팩 루트</span>
-          <input
-            value={packRoot}
-            onChange={(e) => setPackRoot(e.currentTarget.value)}
-            placeholder="D:\AssetSmith\kenney_packs\extracted"
-            disabled={busy}
-          />
-        </label>
+        <BrowseField
+          small
+          label="팩 루트"
+          value={packRoot}
+          onChange={setPackRoot}
+          placeholder="D:\AssetSmith\kenney_packs\extracted"
+          directory
+          disabled={busy}
+        />
         <button type="button" onClick={onSearch} disabled={busy || !packRoot.trim()}>
           {busy ? "검색 중…" : "검색"}
         </button>
@@ -1429,15 +1427,15 @@ function KenneySection({ reachable }: { reachable: boolean }) {
           <button type="button" onClick={onAdopt} disabled={selected.size === 0}>
             채택 ({selected.size}건)
           </button>
-          <label className="field small">
-            <span>채택 출력 루트</span>
-            <input
-              value={adoptOutRoot}
-              onChange={(e) => setAdoptOutRoot(e.currentTarget.value)}
-              placeholder="비우면 <앱 데이터>/output — 참조 에셋(obj→mtl→텍스처)까지 같이 복사됨"
-              disabled={busy}
-            />
-          </label>
+          <BrowseField
+            small
+            label="채택 출력 루트"
+            value={adoptOutRoot}
+            onChange={setAdoptOutRoot}
+            placeholder="비우면 <앱 데이터>/output — 참조 에셋(obj→mtl→텍스처)까지 같이 복사됨"
+            directory
+            disabled={busy}
+          />
         </>
       )}
       {message && <p className="message">{message}</p>}
