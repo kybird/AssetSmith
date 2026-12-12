@@ -1,9 +1,11 @@
 ---
 title: 걷기 프레임 고해상도 — 기존 시트 뼈대 추출 후 ControlNet 프레임별 재생성
-status: todo
+status: doing
 ordinal: 88000
 created: 2026-12-12
 milestone: 원본 크게 — 고해상도 생성과 결정론 축소
+claimed_by: walk-cnet
+claimed_at: 2026-12-13T00:22+09:00
 ---
 
 ## Goal
