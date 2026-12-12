@@ -46,6 +46,112 @@ export type Character = {
   clips: Record<ClipId, Clip>;
 };
 
+// ---------------------------------------------------------------------------
+// 종류별 항목 — 아이콘·타일·텍스처·VFX 트리 목록 (종류 패널화 카드).
+// 시트 파일은 save_result(kind: icon|tileset|texture|vfx — preview.rs
+// RESULT_KINDS 화이트리스트)로 작업 폴더에 남고, 여기엔 경로만 기록한다.
+// ---------------------------------------------------------------------------
+
+/// 트리에 목록을 두는 종류 — 소재(Kenney)는 검색이라 목록이 없다.
+export type AssetKindId = "icons" | "tiles" | "textures" | "vfx";
+
+/// 시트 규격 — playback 의 SheetSpec 과 구조가 같다(한 행: VFX 프레임·타일 컷,
+/// 아이콘 배치 시트). 텍스처·단일 아이콘은 잘라낼 격자가 없어 null.
+export type KindSpec = { rows: number; cols: number; cell: number };
+
+/// 아이콘 세트의 하위 항목(배치 결과 한 줄) — 이름과 성공 여부만 트리에 보인다.
+export type KindChild = { name: string; ok: boolean };
+
+export type KindItem = {
+  id: string;
+  kind: AssetKindId;
+  name: string;
+  at: number;
+  /// save_result 가 돌려준 시트 파일 경로 — 재시작 뒤 image_preview 로 다시 본다.
+  /// 저장 실패(세션에만 보임)때는 null.
+  path: string | null;
+  /// 사람 말 요약 한 줄 (예: "성공 2/3 · 셀 32px").
+  note: string;
+  spec: KindSpec | null;
+  children: KindChild[];
+};
+
+const ASSET_KINDS: AssetKindId[] = ["icons", "tiles", "textures", "vfx"];
+
+export function isAssetKind(value: unknown): value is AssetKindId {
+  return typeof value === "string" && ASSET_KINDS.includes(value as AssetKindId);
+}
+
+function makeKindItemId(): string {
+  return `kind-${crypto.randomUUID()}`;
+}
+
+/// 새 종류 항목 — id·생성 시각은 여기서 찍는다(호출부는 내용만 넘긴다).
+export function newKindItem(entry: {
+  kind: AssetKindId;
+  name: string;
+  note: string;
+  path: string | null;
+  spec: KindSpec | null;
+  children: KindChild[];
+}): KindItem {
+  return { id: makeKindItemId(), at: Date.now(), ...entry };
+}
+
+function coerceKindSpec(raw: unknown): KindSpec | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.rows === "number" &&
+    typeof r.cols === "number" &&
+    typeof r.cell === "number" &&
+    r.rows > 0 &&
+    r.cols > 0 &&
+    r.cell > 0
+  ) {
+    return { rows: r.rows, cols: r.cols, cell: r.cell };
+  }
+  return null;
+}
+
+function coerceKindChildren(raw: unknown): KindChild[] {
+  if (!Array.isArray(raw)) return [];
+  const out: KindChild[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.name !== "string") continue;
+    out.push({ name: r.name, ok: r.ok === true });
+  }
+  return out;
+}
+
+function coerceKindItem(raw: unknown): KindItem | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || r.id === "" || !isAssetKind(r.kind)) return null;
+  return {
+    id: r.id,
+    kind: r.kind,
+    name: typeof r.name === "string" ? r.name : "",
+    at: typeof r.at === "number" && Number.isFinite(r.at) ? r.at : 0,
+    path: typeof r.path === "string" ? r.path : null,
+    note: typeof r.note === "string" ? r.note : "",
+    spec: coerceKindSpec(r.spec),
+    children: coerceKindChildren(r.children),
+  };
+}
+
+function coerceKindItems(raw: unknown): KindItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: KindItem[] = [];
+  for (const item of raw) {
+    const c = coerceKindItem(item);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
 /// 동작 목록 — 순서가 곧 작업 순서다: 기본→방향→걷기. 뒤의 다섯은 '준비 중'
 /// (ready: false) — 만듦·승인 기록이 생기지 않게 가드한다 (카드 AC #3).
 export type ClipInfo = { id: ClipId; label: string; ready: boolean };
@@ -287,12 +393,15 @@ export const PROJECT_SAVE_VERSION = 1;
 
 /// 저장 스키마 — localStorage 키 `studio.project` 에 들어가는 모양:
 /// { version: 1, characters: Character[], selectedCharacterId: string | null,
-///   selectedClipId: ClipId }
+///   selectedClipId: ClipId, kindItems: KindItem[] }
+/// kindItems 는 종류 패널화 카드에서 추가 — 옛 저장(v1)엔 없으므로 빈 목록으로
+/// 채워 복원한다(버전을 2로 올리면 캐릭터 데이터가 통째로 버려진다 — 금지).
 export type ProjectSave = {
   version: number;
   characters: Character[];
   selectedCharacterId: string | null;
   selectedClipId: ClipId;
+  kindItems: KindItem[];
 };
 
 export function emptyProjectSave(): ProjectSave {
@@ -301,6 +410,7 @@ export function emptyProjectSave(): ProjectSave {
     characters: [],
     selectedCharacterId: null,
     selectedClipId: "base",
+    kindItems: [],
   };
 }
 
@@ -388,7 +498,8 @@ export function parseProject(json: string): ProjectSave {
     const selectedClipId = isClipId(raw.selectedClipId)
       ? raw.selectedClipId
       : empty.selectedClipId;
-    return { version: PROJECT_SAVE_VERSION, characters, selectedCharacterId, selectedClipId };
+    const kindItems = coerceKindItems(raw.kindItems);
+    return { version: PROJECT_SAVE_VERSION, characters, selectedCharacterId, selectedClipId, kindItems };
   } catch {
     return empty;
   }
@@ -402,6 +513,8 @@ type ProjectState = {
   characters: Character[];
   selectedCharacterId: string | null;
   selectedClipId: ClipId;
+  /// 종류별 항목(아이콘·타일·텍스처·VFX) — 트리 목록. 순서 = 만든 순서.
+  kindItems: KindItem[];
   addCharacter: (name: string, prompt: string) => string;
   removeCharacter: (id: string) => void;
   renameCharacter: (id: string, name: string) => void;
@@ -425,6 +538,17 @@ type ProjectState = {
   discardClip: (characterId: string, clipId: ClipId) => void;
   selectCharacter: (id: string | null) => void;
   selectClip: (clipId: ClipId) => void;
+  /// 종류 항목 추가 — 새 항목 id 를 돌려준다.
+  addKindItem: (entry: {
+    kind: AssetKindId;
+    name: string;
+    note: string;
+    path: string | null;
+    spec: KindSpec | null;
+    children: KindChild[];
+  }) => string;
+  /// 종류 항목 지우기 — 목록에서만 뺀다. 승인본·시트 파일은 작업 폴더에 남는다.
+  removeKindItem: (id: string) => void;
 };
 
 export const useProjectStore = create<ProjectState>()(
@@ -433,6 +557,7 @@ export const useProjectStore = create<ProjectState>()(
       characters: [],
       selectedCharacterId: null,
       selectedClipId: "base",
+      kindItems: [],
       addCharacter: (name, prompt) => {
         const character = newCharacter(name, prompt);
         // 새 캐릭터는 늘 '기본' 동작부터 연다 — 앞 캐릭터의 동작 선택(예: 걷기)을
@@ -492,6 +617,13 @@ export const useProjectStore = create<ProjectState>()(
         })),
       selectCharacter: (id) => set({ selectedCharacterId: id }),
       selectClip: (clipId) => set({ selectedClipId: clipId }),
+      addKindItem: (entry) => {
+        const item = newKindItem(entry);
+        set((st) => ({ kindItems: [...st.kindItems, item] }));
+        return item.id;
+      },
+      removeKindItem: (id) =>
+        set((st) => ({ kindItems: st.kindItems.filter((k) => k.id !== id) })),
     }),
     {
       name: "studio.project",
@@ -500,6 +632,7 @@ export const useProjectStore = create<ProjectState>()(
         characters: st.characters,
         selectedCharacterId: st.selectedCharacterId,
         selectedClipId: st.selectedClipId,
+        kindItems: st.kindItems,
       }),
       // 저장된 모양을 그대로 믿지 않고 coerce로 닦는다 — 반쯤 깨진 옛 저장도
       // 빈 칸으로 채워 복원하고, 완전히 깨졌으면 빈 상태로 시작한다.
@@ -519,6 +652,7 @@ export const useProjectStore = create<ProjectState>()(
           characters,
           selectedCharacterId,
           selectedClipId,
+          kindItems: coerceKindItems(p.kindItems),
         };
       },
     },

@@ -435,6 +435,7 @@ describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)",
       characters,
       selectedCharacterId: characters[0].id,
       selectedClipId: "walk",
+      kindItems: [],
     };
   };
 
@@ -492,5 +493,132 @@ describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)",
     const restored = parseProject(json);
     expect(restored.selectedCharacterId).toBeNull();
     expect(restored.characters).toHaveLength(1);
+  });
+});
+
+describe("종류별 항목 — 아이콘·타일·텍스처·VFX 목록 (종류 패널화 카드)", () => {
+  beforeEach(() => {
+    useProjectStore.setState({
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+      kindItems: [],
+    });
+  });
+
+  it("항목을 추가하면 목록 끝에 붙고 id·kind·이름·경로·규격이 기록된다", () => {
+    const st = useProjectStore.getState();
+    st.addKindItem({
+      kind: "tiles",
+      name: "잔디 타일",
+      note: "타일 32 · 48컷",
+      path: "D:\\work\\tileset\\잔디.png",
+      spec: { rows: 1, cols: 48, cell: 32 },
+      children: [],
+    });
+    st.addKindItem({
+      kind: "textures",
+      name: "돌벽 텍스처",
+      note: "512² · seed 7",
+      path: "D:\\work\\texture\\돌벽.png",
+      spec: null,
+      children: [],
+    });
+    const items = useProjectStore.getState().kindItems;
+    expect(items).toHaveLength(2);
+    expect(items[0].kind).toBe("tiles");
+    expect(items[0].name).toBe("잔디 타일");
+    expect(items[0].path).toBe("D:\\work\\tileset\\잔디.png");
+    expect(items[0].spec).toEqual({ rows: 1, cols: 48, cell: 32 });
+    expect(items[0].children).toEqual([]);
+    expect(items[1].kind).toBe("textures");
+    expect(items[1].spec).toBeNull();
+    expect(items[0].id).not.toBe(items[1].id);
+    expect(items[0].at).toBeGreaterThan(0);
+  });
+
+  it("아이콘 세트는 하위 항목(이름·성공 여부)을 함께 기록한다", () => {
+    useProjectStore.getState().addKindItem({
+      kind: "icons",
+      name: "물약 세트",
+      note: "성공 2/3 · 셀 32px",
+      path: "D:\\work\\icon\\물약.png",
+      spec: { rows: 1, cols: 2, cell: 32 },
+      children: [
+        { name: "red potion", ok: true },
+        { name: "blue potion", ok: true },
+        { name: "small sword", ok: false },
+      ],
+    });
+    const item = useProjectStore.getState().kindItems[0];
+    expect(item.children).toEqual([
+      { name: "red potion", ok: true },
+      { name: "blue potion", ok: true },
+      { name: "small sword", ok: false },
+    ]);
+  });
+
+  it("항목을 지우면 해당 항목만 목록에서 빠진다 — 다른 종류는 무사하다", () => {
+    const st = useProjectStore.getState();
+    const a = st.addKindItem({ kind: "tiles", name: "잔디", note: "", path: null, spec: null, children: [] });
+    const b = st.addKindItem({ kind: "vfx", name: "불꽃", note: "", path: null, spec: null, children: [] });
+    useProjectStore.getState().removeKindItem(a);
+    const items = useProjectStore.getState().kindItems;
+    expect(items).toHaveLength(1);
+    expect(items[0].id).toBe(b);
+    expect(items[0].kind).toBe("vfx");
+  });
+
+  it("serialize → parse 왕복으로 종류 항목(규격·하위 항목 포함)이 보존된다", () => {
+    useProjectStore.getState().addKindItem({
+      kind: "icons",
+      name: "물약 세트",
+      note: "성공 1/2 · 셀 32px",
+      path: "D:\\work\\icon\\물약.png",
+      spec: { rows: 1, cols: 1, cell: 32 },
+      children: [{ name: "red potion", ok: true }],
+    });
+    const st = useProjectStore.getState();
+    const json = serializeProject({
+      version: PROJECT_SAVE_VERSION,
+      characters: st.characters,
+      selectedCharacterId: st.selectedCharacterId,
+      selectedClipId: st.selectedClipId,
+      kindItems: st.kindItems,
+    });
+    const restored = parseProject(json);
+    expect(restored.kindItems).toEqual(st.kindItems);
+  });
+
+  it("kindItems 가 없는 옛 저장(v1)은 빈 목록으로 복원한다 — 캐릭터는 그대로", () => {
+    const save = emptyProjectSave();
+    const json = JSON.stringify({
+      version: PROJECT_SAVE_VERSION,
+      characters: save.characters,
+      selectedCharacterId: null,
+      selectedClipId: "base",
+      // kindItems 일부러 없음 — 종류 패널화 이전 저장
+    });
+    const restored = parseProject(json);
+    expect(restored.kindItems).toEqual([]);
+    expect(restored.characters).toEqual([]);
+  });
+
+  it("깨진 kindItems(배열 아님·모양이 안 맞는 항목)는 버려서 복원한다", () => {
+    const json = JSON.stringify({
+      version: PROJECT_SAVE_VERSION,
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+      kindItems: [
+        { id: "k1", kind: "tiles", name: "옳은 항목", at: 5, path: null, spec: null, children: [] },
+        { kind: "tiles" }, // id 없음 — 버림
+        { id: "k3", kind: "모르는-종류", name: "x", at: 5, path: null, spec: null, children: [] }, // kind 버림
+        42, // 항목이 아님 — 버림
+      ],
+    });
+    const restored = parseProject(json);
+    expect(restored.kindItems).toHaveLength(1);
+    expect(restored.kindItems[0].id).toBe("k1");
   });
 });

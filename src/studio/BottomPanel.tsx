@@ -1,12 +1,16 @@
-// 하단 패널 — 타임라인 · 콘솔 · 내보내기 (결합 카드 AC#4).
+// 하단 패널 — 타임라인 · 콘솔 · 내보내기 (결합 카드 AC#4 → 종류 패널화 카드).
 // 타임라인은 재생 부품 Timeline — 뷰포트와 같은 재생 상태(컨테이너 소유)를
-// 공유한다. 콘솔은 사람 말 기록(시각 · 대상 · 결과 — 실패는 첫 줄 + [자세히]).
+// 공유한다. 캐릭터는 캐릭터 컨테이너의 상태, VFX 는 종류 컨테이너의 재생 상태
+// (같은 Timeline 부품 재사용 — 설계 §7 "프레임 재생(타임라인과 연동)").
+// 콘솔은 사람 말 기록(시각 · 대상 · 결과 — 실패는 첫 줄 + [자세히]).
 // 내보내기는 내보낸 파일 목록(경로 · 크기 · 시각)과 폴더 열기.
 
 import { useState } from "react";
 import { useStudio, type ConsoleEntry, type ExportEntry } from "./CharacterStudio";
+import { useKindStudio } from "./kinds/KindStudio";
 import { Timeline } from "./Timeline";
 import { formatClock, humanBytes } from "./studioLogic";
+import type { ScreenId } from "../state/uiStore";
 
 export type BottomTab = "timeline" | "console" | "export";
 
@@ -14,6 +18,7 @@ type Props = {
   height: number;
   tab: BottomTab;
   onTab: (t: BottomTab) => void;
+  screen: ScreenId;
 };
 
 const TABS: { id: BottomTab; label: string }[] = [
@@ -78,8 +83,10 @@ function ExportList({ entries, onReveal }: { entries: ExportEntry[]; onReveal: (
   );
 }
 
-export function BottomPanel({ height, tab, onTab }: Props) {
+export function BottomPanel({ height, tab, onTab, screen }: Props) {
   const s = useStudio();
+  const k = useKindStudio();
+  const vfx = screen === "vfx";
   return (
     <div className="bottom-panel" style={{ height }}>
       <div className="panel-tabs">
@@ -98,9 +105,20 @@ export function BottomPanel({ height, tab, onTab }: Props) {
       <div className="bottom-body">
         {tab === "timeline" && (
           <div className="tl-wrap">
-            <Timeline image={s.image} sheet={s.spec} playback={s.playback} onPlayback={s.onPlayback} />
+            {vfx ? (
+              <Timeline
+                image={k.itemImage}
+                sheet={k.selectedItem?.spec ?? null}
+                playback={k.vfxPlayback}
+                onPlayback={k.onVfxPlayback}
+              />
+            ) : (
+              <Timeline image={s.image} sheet={s.spec} playback={s.playback} onPlayback={s.onPlayback} />
+            )}
             <p className="muted tl-note">
-              프레임을 누르거나 끌면 재생이 멈춘다 — 다시 재생을 누른다. 방향 시트는 행(앞·왼·오른·뒤)을 고를 수 있다.
+              {vfx
+                ? "VFX 프레임 — 프레임을 누르거나 끌면 재생이 멈춘다 — 다시 재생을 누른다."
+                : "프레임을 누르거나 끌면 재생이 멈춘다 — 다시 재생을 누른다. 방향 시트는 행(앞·왼·오른·뒤)을 고를 수 있다."}
             </p>
           </div>
         )}

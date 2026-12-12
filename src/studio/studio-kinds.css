@@ -1,0 +1,336 @@
+/* 종류 패널화 스타일 — 아이콘·타일·텍스처·VFX·소재의 트리·뷰포트·인스펙터.
+   공통 규칙(패널·탭·필드·insp-section)은 App.css·studio.css 를 재사용 — 이
+   파일은 종류 화면의 것만 둔다. */
+
+/* 중앙 — 결과/검토 탭 */
+.kind-center {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.kind-tabs {
+  display: flex;
+  gap: 2px;
+  flex: none;
+  border-bottom: 1px solid #2a2e38;
+}
+
+.kind-tab {
+  padding: 5px 12px;
+  font-size: 0.8rem;
+  border: none;
+  background: transparent;
+  color: #8fa3c0;
+  border-radius: 6px 6px 0 0;
+}
+
+.kind-tab:hover {
+  background: #232833;
+  color: #cfd8e6;
+}
+
+.kind-tab--on {
+  color: #ffffff;
+  background: #232833;
+}
+
+/* 종류 뷰포트 본문 — 탭 아래 남는 공간을 쓴다(빈 상태 .vp-root 도 세로를 채운다). */
+.kind-center > .vp-root,
+.kind-center > .kind-view,
+.kind-center > .viewport-stack {
+  flex: 1;
+  min-height: 0;
+}
+
+.kind-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.kind-view-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+/* 시트 한 장 — pixelated + 칸 격자 무늬(아이콘 2^n 격자) */
+.kind-sheet {
+  position: relative;
+  align-self: flex-start;
+  max-width: 100%;
+  border: 1px solid #2c3340;
+  background: #14161a;
+  padding: 6px;
+}
+
+.kind-sheet-img {
+  display: block;
+  max-width: 100%;
+  image-rendering: pixelated;
+}
+
+.kind-sheet-grid {
+  position: absolute;
+  inset: 6px; /* .kind-sheet 패딩만큼 안쪽 — 선이 그림 영역에만 깐다 */
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(143, 163, 192, 0.35) 0 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(143, 163, 192, 0.35) 0 1px, transparent 1px);
+  /* background-size 는 gridOverlayStyle(열·행 수)이 컴포넌트에서 넣는다 */
+}
+
+/* 반복(3×3) 미리보기 */
+.kind-repeat-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-self: flex-start;
+}
+
+.kind-repeat-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.kind-repeat-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.kind-repeat-btns button {
+  padding: 2px 8px;
+  font-size: 0.75rem;
+}
+
+.kind-repeat {
+  image-rendering: pixelated;
+  border: 1px solid #2c3340;
+  background: #14161a;
+}
+
+.kind-repeat-note {
+  margin: 0;
+  font-size: 0.72rem;
+  max-width: 340px;
+}
+
+/* 인스펙터 폼 — 타일 폼의 2단을 공용 구조로. 좁으면 1단으로 접힌다. */
+.kind-form-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.kind-form-row .field.small {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.kind-run-cell {
+  display: flex;
+  align-items: flex-end;
+}
+
+/* 트리 — 종류 항목·이름 바꾸기·지우기 확인 */
+.tree-tools {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  flex: none;
+}
+
+.tree-tool {
+  border: none;
+  background: transparent;
+  color: #77808f;
+  cursor: pointer;
+  padding: 3px 5px;
+  font-size: 0.72rem;
+  border-radius: 4px;
+}
+
+.tree-tool:hover {
+  background: #232833;
+  color: #cfd8e6;
+}
+
+.tree-tool--danger:hover {
+  color: #e07b7b;
+}
+
+.tree-rename {
+  display: flex;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px;
+}
+
+.tree-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 4px 18px;
+  padding: 6px 8px;
+  border: 1px solid #4a3a3a;
+  border-radius: 6px;
+  background: #221d1d;
+  font-size: 0.72rem;
+}
+
+.tree-confirm-text {
+  color: #d8b24a;
+}
+
+.tree-confirm-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.tree-danger {
+  border-color: #7a3b3b;
+  color: #e07b7b;
+}
+
+.tree-item-label {
+  font-weight: 400;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-child {
+  display: block;
+  padding: 1px 10px 1px 26px;
+  font-size: 0.72rem;
+  color: #9fb0cc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-child--bad {
+  color: #b07070;
+}
+
+/* 소재 — 좌 검색 폼 */
+.kn-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 2px 10px;
+}
+
+.kn-search-row {
+  display: flex;
+  gap: 6px;
+}
+
+.kn-search-row .field.small {
+  flex: 1;
+  min-width: 0;
+}
+
+.kn-search-hint {
+  margin: 0;
+  font-size: 0.7rem;
+}
+
+/* 소재 — 중앙 썸네일 격자 (Kenney 컨택트시트 위에 셀 클릭 영역) */
+.kn-grid {
+  position: relative;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: auto;
+  border: 1px solid #2c3340;
+  background: #14161a;
+}
+
+.kn-grid-img {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.kn-cell {
+  position: absolute;
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.kn-cell:hover {
+  border-color: #5b8def;
+}
+
+.kn-cell--on {
+  border: 3px solid #ffd54a;
+}
+
+/* 소재 — 인스펙터 큰 미리보기 */
+.kn-big {
+  image-rendering: pixelated;
+  border: 1px solid #444;
+  flex: none;
+}
+
+.kn-name {
+  font-weight: 700;
+}
+
+.kn-path {
+  word-break: break-all;
+  font-size: 0.72rem;
+}
+
+/* 설정 대화상자 — Settings.tsx 내부는 그대로, 자리만 대화상자(설계 §7) */
+.kind-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(8, 10, 14, 0.6);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6vh 16px 16px;
+}
+
+.kind-dialog {
+  width: min(720px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: #191c22;
+  border: 1px solid #2c3547;
+  border-radius: 10px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+}
+
+.kind-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid #2a2e38;
+}
+
+.kind-dialog-title {
+  font-weight: 700;
+  color: #cfd8e6;
+}
+
+.kind-dialog-body {
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

@@ -1,12 +1,19 @@
-// 프로젝트 트리 — 캐릭터 목록 → 동작 목록 (결합 카드).
+// 프로젝트 트리 — 캐릭터 목록 → 동작 목록 + 종류별 항목 (결합 카드 → 종류 패널화 카드).
 // 캐릭터 데이터(projectStore)와 결합 컨테이너(CharacterStudio)의 상태 표시
 // 캐시(파일 존재)를 쓴다. 상태: 없음 ○ · 만듦 ◐ · 승인 ✓ · 파일 없음.
 // '준비 중' 다섯 동작은 흐리게 — 누르면 한 줄 안내만 한다.
-// 다른 종류(아이콘·타일·텍스처·VFX)는 이전과 같은 종류 행 — 그 화면으로 전환.
+//
+// 트리 항목 관리(종류 패널화 보강): 캐릭터 줄에서 이름 바꾸기·지우기 — 액션은
+// projectStore 의 renameCharacter·removeCharacter(이미 있던 것). 종류 항목도
+// 같은 방식으로 지운다(removeKindItem). 지우기는 확인 한 번 — 되돌릴 수 없고
+// 승인본·시트 파일은 작업 폴더에 남는다(kindsLogic.REMOVE_CONFIRM_MESSAGE).
 
 import { useState } from "react";
 import { CLIP_CATALOG, clipLabel, useProjectStore, type ClipId } from "../state/projectStore";
 import { useStudio } from "./CharacterStudio";
+import { useKindStudio } from "./kinds/KindStudio";
+import { KindLibrarySearch } from "./kinds/KindLibrary";
+import { kindLabel, REMOVE_CONFIRM_MESSAGE } from "./kinds/kindsLogic";
 import { approvedCount, READY_COUNT, treeClipStatus, TREE_STATUS_LABEL } from "./studioLogic";
 import type { ScreenId } from "../state/uiStore";
 
@@ -15,11 +22,12 @@ type Props = {
   screen: ScreenId;
 };
 
-const KIND_ROWS: { id: ScreenId; label: string; note: string }[] = [
-  { id: "icons", label: "아이콘", note: "단일 · 목록 배치" },
-  { id: "tiles", label: "타일", note: "이어지는 타일셋" },
-  { id: "textures", label: "텍스처", note: "반복 질감" },
-  { id: "vfx", label: "VFX", note: "불 · 연기 · 물" },
+/** 종류 그룹 — 트리 펼침 목록. 소재는 항목이 없다(검색). */
+const KIND_GROUPS: { kind: "icons" | "tiles" | "textures" | "vfx"; screen: ScreenId; note: string }[] = [
+  { kind: "icons", screen: "icons", note: "단일 · 목록 배치" },
+  { kind: "tiles", screen: "tiles", note: "이어지는 타일셋" },
+  { kind: "textures", screen: "textures", note: "반복 질감" },
+  { kind: "vfx", screen: "vfx", note: "불 · 연기 · 물" },
 ];
 
 function StatusMark({ status }: { status: ReturnType<typeof treeClipStatus> }) {
@@ -31,11 +39,21 @@ function StatusMark({ status }: { status: ReturnType<typeof treeClipStatus> }) {
 
 export function ProjectTree({ onScreen, screen }: Props) {
   const s = useStudio();
+  const k = useKindStudio();
   const characters = useProjectStore((st) => st.characters);
+  const kindItems = useProjectStore((st) => st.kindItems);
+  const removeCharacter = useProjectStore((st) => st.removeCharacter);
+  const renameCharacter = useProjectStore((st) => st.renameCharacter);
+  const removeKindItem = useProjectStore((st) => st.removeKindItem);
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [hint, setHint] = useState<string | null>(null);
+  // 트리 항목 관리 — 이름 바꾸기·지우기(확인 한 번).
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [confirming, setConfirming] = useState<{ type: "char" | "kind"; id: string } | null>(null);
+  const [openKinds, setOpenKinds] = useState<Record<string, boolean>>({});
 
   const submitAdd = () => {
     const n = name.trim();
@@ -49,6 +67,27 @@ export function ProjectTree({ onScreen, screen }: Props) {
     setHint(null);
   };
 
+  const startRename = (id: string, current: string) => {
+    setConfirming(null);
+    setRenamingId(id);
+    setRenameText(current);
+  };
+
+  const submitRename = () => {
+    if (renamingId === null) return;
+    const n = renameText.trim();
+    if (n !== "") renameCharacter(renamingId, n);
+    setRenamingId(null);
+  };
+
+  /** 지우기 — 확인 한 번을 거친 뒤 실제로 뺀다. 파일은 작업 폴더에 남는다. */
+  const doRemove = () => {
+    if (confirming === null) return;
+    if (confirming.type === "char") removeCharacter(confirming.id);
+    else removeKindItem(confirming.id);
+    setConfirming(null);
+  };
+
   const onClipClick = (characterId: string, id: ClipId, ready: boolean) => {
     if (!ready) {
       setHint(`'${clipLabel(id)}' — 아직 이 동작은 만들 수 없습니다`);
@@ -59,6 +98,31 @@ export function ProjectTree({ onScreen, screen }: Props) {
     s.selectClip(id);
     if (screen !== "character") onScreen("character"); // 다른 종류 화면에서 골랐다 — 캐릭터 화면으로
   };
+
+  const onKindItemClick = (kindScreen: ScreenId, itemId: string) => {
+    setHint(null);
+    k.selectItem(itemId);
+    if (screen !== kindScreen) onScreen(kindScreen); // 다른 화면에서 골랐다 — 그 종류 화면으로
+  };
+
+  const toggleKind = (kind: string) => {
+    setOpenKinds((m) => ({ ...m, [kind]: !m[kind] }));
+  };
+
+  const confirmRow = (type: "char" | "kind", id: string) =>
+    confirming !== null && confirming.type === type && confirming.id === id ? (
+      <div className="tree-confirm" role="alertdialog" aria-label="지우기 확인">
+        <span className="tree-confirm-text">{REMOVE_CONFIRM_MESSAGE}</span>
+        <span className="tree-confirm-btns">
+          <button type="button" className="tree-danger" onClick={doRemove}>
+            지운다
+          </button>
+          <button type="button" onClick={() => setConfirming(null)}>
+            아니오
+          </button>
+        </span>
+      </div>
+    ) : null;
 
   return (
     <div className="tree">
@@ -71,22 +135,70 @@ export function ProjectTree({ onScreen, screen }: Props) {
         return (
           <div key={c.id}>
             <div className="tree-char-line">
-              <button
-                type="button"
-                className={c.id === s.character?.id ? "tree-char tree-char--on" : "tree-char"}
-                onClick={() => {
-                  setOpenId(open ? null : c.id);
-                  s.selectCharacter(c.id);
-                }}
-                title={c.prompt !== "" ? c.prompt : undefined}
-              >
-                <span className="tree-caret">{open ? "▾" : "▸"}</span>
-                <span className="tree-label">{c.name || "(이름 없음)"}</span>
-              </button>
-              <span className="tree-note">
-                승인 {approvedCount(c)}/{READY_COUNT}
-              </span>
+              {renamingId === c.id ? (
+                <span className="tree-rename">
+                  <input
+                    className="mini-input"
+                    value={renameText}
+                    onChange={(e) => setRenameText(e.currentTarget.value)}
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") submitRename();
+                      if (e.key === "Escape") setRenamingId(null);
+                    }}
+                    aria-label="캐릭터 이름 바꾸기"
+                  />
+                  <button type="button" onClick={submitRename}>
+                    저장
+                  </button>
+                  <button type="button" onClick={() => setRenamingId(null)}>
+                    취소
+                  </button>
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={c.id === s.character?.id ? "tree-char tree-char--on" : "tree-char"}
+                    onClick={() => {
+                      setOpenId(open ? null : c.id);
+                      s.selectCharacter(c.id);
+                    }}
+                    title={c.prompt !== "" ? c.prompt : undefined}
+                  >
+                    <span className="tree-caret">{open ? "▾" : "▸"}</span>
+                    <span className="tree-label">{c.name || "(이름 없음)"}</span>
+                  </button>
+                  <span className="tree-tools">
+                    <span className="tree-note">
+                      승인 {approvedCount(c)}/{READY_COUNT}
+                    </span>
+                    <button
+                      type="button"
+                      className="tree-tool"
+                      onClick={() => startRename(c.id, c.name)}
+                      aria-label={`${c.name} 이름 바꾸기`}
+                      title="이름 바꾸기"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      className="tree-tool tree-tool--danger"
+                      onClick={() => {
+                        setRenamingId(null);
+                        setConfirming({ type: "char", id: c.id });
+                      }}
+                      aria-label={`${c.name} 지우기`}
+                      title="지우기"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                </>
+              )}
             </div>
+            {confirmRow("char", c.id)}
             {open && (
               <div className="tree-clips">
                 {CLIP_CATALOG.map((info) => {
@@ -142,12 +254,90 @@ export function ProjectTree({ onScreen, screen }: Props) {
       {hint && <p className="muted tree-hint">{hint}</p>}
 
       <div className="tree-group">다른 종류</div>
-      {KIND_ROWS.map((k) => (
-        <button key={k.id} type="button" className="tree-row" onClick={() => onScreen(k.id)}>
-          <span className="tree-label">{k.label}</span>
-          <span className="tree-note">{k.note}</span>
+      {KIND_GROUPS.map((g) => {
+        const items = kindItems.filter((i) => i.kind === g.kind);
+        const open = !!openKinds[g.kind];
+        return (
+          <div key={g.kind}>
+            <div className="tree-char-line">
+              <button
+                type="button"
+                className={k.kindScreen === g.screen && screen === g.screen ? "tree-char tree-char--on" : "tree-char"}
+                onClick={() => {
+                  toggleKind(g.kind);
+                  onScreen(g.screen);
+                }}
+                title={g.note}
+              >
+                <span className="tree-caret">{open ? "▾" : "▸"}</span>
+                <span className="tree-label">{kindLabel(g.kind)}</span>
+              </button>
+              <span className="tree-note">{items.length > 0 ? `${items.length}개` : g.note}</span>
+            </div>
+            {open &&
+              (items.length === 0 ? (
+                <p className="muted tree-hint">아직 없다 — 오른쪽에서 만든다.</p>
+              ) : (
+                <div className="tree-clips">
+                  {items.map((item) => (
+                    <div key={item.id}>
+                      <div className="tree-char-line">
+                        <button
+                          type="button"
+                          className={
+                            "tree-clip" +
+                            (k.selectedItem?.id === item.id && screen === g.screen ? " tree-clip--on" : "")
+                          }
+                          onClick={() => onKindItemClick(g.screen, item.id)}
+                          title={item.note}
+                        >
+                          <span className="tree-label tree-item-label">{item.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="tree-tool tree-tool--danger"
+                          onClick={() => setConfirming({ type: "kind", id: item.id })}
+                          aria-label={`${item.name} 지우기`}
+                          title="지우기"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      {confirmRow("kind", item.id)}
+                      {/* 아이콘 세트의 항목들 (세트 → 항목 — 설계 §7) */}
+                      {item.children.length > 0 && k.selectedItem?.id === item.id && (
+                        <div className="tree-clips">
+                          {item.children.map((c) => (
+                            <span
+                              key={c.name}
+                              className={c.ok ? "tree-child" : "tree-child tree-child--bad"}
+                              title={c.ok ? "성공" : "실패"}
+                            >
+                              {c.ok ? "○" : "✕"} {c.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ))}
+          </div>
+        );
+      })}
+      <div className="tree-char-line">
+        <button
+          type="button"
+          className={screen === "library" ? "tree-char tree-char--on" : "tree-char"}
+          onClick={() => onScreen("library")}
+          title="Kenney 소재 검색"
+        >
+          <span className="tree-caret">▸</span>
+          <span className="tree-label">소재</span>
         </button>
-      ))}
+        <span className="tree-note">Kenney 검색</span>
+      </div>
+      {screen === "library" && <KindLibrarySearch />}
     </div>
   );
 }
