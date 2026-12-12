@@ -105,7 +105,7 @@ type Character = {
 ```
 
 - zustand + localStorage(`studio.characters`, `studio.ui`). 승인본 파일이 사라졌으면 트리에 ✓ 대신 '파일 없음'.
-- 프레임 자르기: 시트 이미지(data URL 또는 `image_preview(path, 2048)`)를 캔버스에서 `(cols, rows, cell)` 로 자른다. 방법 카탈로그에 시트 규격을 적어 둔다(걷기 4행×4열, 방향 1행×4열 — 수치는 t4.rs·t5.rs 에서 확인해 기록).
+- 프레임 자르기: 시트 이미지(data URL 또는 `image_preview(path, 2048)`)를 캔버스에서 `(cols, rows, cell)` 로 자른다. 방법 카탈로그에 시트 규격을 적어 둔다(걷기 4행×4열 128×128, 방향 **4행×1열 세로 32×128** — 2026-12-12 `src-tauri/src/t5.rs`·`t4.rs` 실측으로 정정. 처음에 '방향 1행×4열'로 적었으나 코드와 반대였다).
 - 승인 경로는 기존 `workStore` 의 내용을 가져온다(처음 한 번 이전).
 
 ## 6. 규격 프리셋 (최소판)
