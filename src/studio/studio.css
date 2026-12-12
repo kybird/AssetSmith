@@ -1,0 +1,174 @@
+/* 스튜디오 공통 규칙 — 툴바·4영역 그리드·패널·리사이저·탭 (설계 §3·§8·§9).
+   App.css 의 기존 규칙(카드·필드·결과 등)은 유지 — 이 파일은 껍데기와 패널 공통. */
+
+/* 앱 껍데기 — 위 툴바(44px) + [좌 · 중 · 우] + 리사이저 + 하단. 중앙만 스크롤. */
+.studio-shell {
+  display: grid;
+  grid-template-rows: 44px 1fr auto;
+  height: 100vh;
+  min-width: 0;
+}
+
+/* 그리드 자식 최소치 제거 — auto 최소치 때문에 패널이 넘쳐 터지는 것 방지 */
+.studio-shell > *,
+.studio-main > *,
+.studio-main .studio-center,
+.studio-main .studio-left,
+.studio-main .studio-right,
+.bottom-panel,
+.bottom-body {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 툴바 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: #191c22;
+  border-bottom: 1px solid #2a2e38;
+  overflow-x: auto;
+}
+
+.toolbar-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #cfd8e6;
+}
+
+.toolbar-divider {
+  width: 1px;
+  align-self: stretch;
+  background: #2a2e38;
+  margin: 6px 2px;
+}
+
+.toolbar-group {
+  display: flex;
+  gap: 4px;
+}
+
+.toolbar-btn {
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.toolbar-btn-active {
+  background: #2a3550;
+  color: #ffffff;
+  border-color: #5b8def;
+}
+
+.toolbar-flex {
+  flex: 1;
+}
+
+/* 4영역 — 좌(폭 가변) · 중앙(남는 공간) · 우(폭 가변) */
+.studio-main {
+  display: flex;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.studio-left {
+  width: var(--studio-left, 260px);
+  flex: none;
+  overflow-y: auto;
+  background: #191c22;
+  border-right: 1px solid #2a2e38;
+  padding: 8px;
+}
+
+.studio-center {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.studio-right {
+  width: var(--studio-right, 340px);
+  flex: none;
+  overflow-y: auto;
+  background: #191c22;
+  border-left: 1px solid #2a2e38;
+  padding: 8px;
+}
+
+/* 리사이저 */
+.resizer {
+  flex: none;
+  background: #232833;
+  touch-action: none;
+}
+
+.resizer-x {
+  width: 6px;
+  cursor: col-resize;
+}
+
+.resizer-y {
+  height: 6px;
+  cursor: row-resize;
+}
+
+.resizer:hover,
+.resizer-dragging {
+  background: #5b8def;
+}
+
+/* 드래그 중 텍스트 선택 방지 */
+body.resizer-active {
+  user-select: none;
+}
+
+/* 하단 패널 */
+.bottom-panel {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #2a2e38;
+  background: #191c22;
+}
+
+.bottom-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 12px;
+}
+
+.bottom-hint {
+  padding: 6px 0;
+}
+
+/* 좌측 패널 탭 — 프로젝트 · 방법 */
+.panel-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid #2a2e38;
+  margin-bottom: 8px;
+}
+
+.panel-tab {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  border: none;
+  background: transparent;
+  color: #8fa3c0;
+}
+
+.panel-tab-active {
+  color: #ffffff;
+  background: #232833;
+  border-radius: 6px 6px 0 0;
+}
+
+/* 인스펙터 자리표시 */
+.inspector-placeholder {
+  color: #77808f;
+  padding: 12px 6px;
+}
