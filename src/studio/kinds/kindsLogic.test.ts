@@ -9,6 +9,7 @@ import {
   kindLabel,
   REMOVE_CONFIRM_MESSAGE,
   seamVerdictHuman,
+  t6ProgressHuman,
   tileCutRect,
   vfxSheetSpec,
 } from "./kindsLogic";
@@ -117,5 +118,20 @@ describe("종류 이름·지우기 확인 문구", () => {
   it("지우기 확인 문구 — 되돌릴 수 없음과 파일이 남는다는 반드시 들어간다 (보강 지시)", () => {
     expect(REMOVE_CONFIRM_MESSAGE).toContain("되돌릴 수 없다");
     expect(REMOVE_CONFIRM_MESSAGE).toContain("작업 폴더");
+  });
+});
+
+describe("t6 진행글 — 뒤단 이벤트 값(tile·g8·seamless…)을 사람 말로 (용어 정리 카드 19:21)", () => {
+  it("아는 조합은 하는 일을 말한다", () => {
+    expect(t6ProgressHuman("tile", "generating")).toBe("타일 그리는 중…");
+    expect(t6ProgressHuman("g8", "before")).toBe("이음새 검사 중…");
+    expect(t6ProgressHuman("seamless", "offset-blend")).toBe("가장자리 이어 붙이는 중…");
+    expect(t6ProgressHuman("snap", "preset")).toBe("크기 맞추는 중…");
+    expect(t6ProgressHuman("blob", "derive")).toBe("파생 타일 만드는 중…");
+  });
+
+  it("모르는 조합은 내부 값을 노출하지 않고 뭉뚱그린다", () => {
+    const out = t6ProgressHuman("quantum", "vfx");
+    expect(out).toBe("진행 중…");
   });
 });

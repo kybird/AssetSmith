@@ -20,9 +20,11 @@ import { useQueueAutoDrain } from "../../hooks/useQueueAutoDrain";
 import type { QueueEnqueueArgs } from "../../queueForm";
 import type { AssetKindId } from "../../state/projectStore";
 import type { GenResult } from "../../wire";
-import { saveKindFor, seamVerdictHuman, vfxSheetSpec } from "./kindsLogic";
+import { saveKindFor, seamVerdictHuman, t6ProgressHuman, vfxSheetSpec } from "./kindsLogic";
 import { useKindStudio } from "./KindStudio";
 import { KenneyAdoptPanel } from "./KindLibrary";
+import { useConsoleStore } from "../../state/consoleStore";
+import { firstLine } from "../studioLogic";
 
 // --- 와이어 타입 — 지워진 화면들에서 인자 그대로 이식 -------------------------
 
@@ -45,6 +47,13 @@ type BatchReportWire = {
 type BatchProgress = { index: number; total: number; item: string; phase: string };
 
 type T6Progress = { stage: string; detail: string };
+// 앱 수준 콘솔·직접 생성 카운터 — 종류 섹션도 같은 목록·같은 '만드는 중'에 쓴다.
+const useActivity = () => {
+  const log = useConsoleStore((s) => s.log);
+  const beginDirect = useConsoleStore((s) => s.beginDirect);
+  const endDirect = useConsoleStore((s) => s.endDirect);
+  return { log, beginDirect, endDirect };
+};
 type G8Wire = {
   wrapMismatchPx: number;
   seamMeanDist: number;
@@ -114,6 +123,7 @@ async function saveSheet(kind: AssetKindId, dataUrl: string, label: string): Pro
 
 function IconsSingleSection() {
   const k = useKindStudio();
+  const { log, beginDirect, endDirect } = useActivity();
   const [prompt, setPrompt] = useState("");
   const [negative, setNegative] = useState("");
   const [seedText, setSeedText] = useState("");
@@ -124,7 +134,10 @@ function IconsSingleSection() {
 
   async function onRun() {
     setBusy(true);
+    beginDirect();
     setMessage(null);
+    const name = nameFromPrompt(prompt, "아이콘");
+    log("아이콘", `만들기 시작 — ${name} (${size}², 첫 회는 모델 로드로 수십 초)`);
     try {
       // comfy_generate(t1_icon) — 캐릭터 '기본 한 장' 흐름과 같은 명령·인자 모양
       // (t1 틀의 자리: prompt·negative·width·height·seed — 참조 자리는 없다).
@@ -136,7 +149,6 @@ function IconsSingleSection() {
       };
       if (seedText.trim() !== "") params.seed = Number(seedText);
       const r = await invoke<GenResult>("comfy_generate", { template: "t1_icon", params });
-      const name = nameFromPrompt(prompt, "아이콘");
       const dataUrl = r.image_data_url;
       const path = await saveSheet("icons", dataUrl, name);
       k.registerResult({
@@ -147,13 +159,16 @@ function IconsSingleSection() {
         spec: null,
         children: [{ name, ok: true }],
         dataUrl,
-        verdict: { human: `생성 성공 — seed ${r.seed}`, detail: `파일 ${r.filename} · seed ${r.seed}` },
+        verdict: { human: `생성 성공 — 시드 ${r.seed}`, detail: `파일 ${r.filename} · seed ${r.seed}` },
       });
       setMessage("아이콘 생성 완료 — 가운데에서 확인한다.");
+      log("아이콘", `생성 성공 — 시드 ${r.seed}${path ? ` · 저장: ${path}` : ""}`);
     } catch (e) {
-      setMessage(`아이콘 생성 실패: ${e}`);
+      setMessage(`아이콘 생성 실패: ${firstLine(String(e))}`);
+      log("아이콘", `생성 실패: ${firstLine(String(e))}`, String(e));
     } finally {
       setBusy(false);
+      endDirect();
     }
   }
 
@@ -214,6 +229,7 @@ function phaseLabel(p: string) {
 
 function IconsBatchSection() {
   const k = useKindStudio();
+  const { log, beginDirect, endDirect } = useActivity();
   const [listText, setListText] = useState(
     "red potion|a red potion bottle, game item icon, crisp pixel art\nblue potion|a blue potion bottle, game item icon, crisp pixel art\nsmall sword|a small sword, game item icon, crisp pixel art",
   );
@@ -247,9 +263,11 @@ function IconsBatchSection() {
 
   async function onRun() {
     setBusy(true);
+    beginDirect();
     setMessage(null);
     setReport(null);
     setProgress(null);
+    log("아이콘", `목록 배치 시작 — ${items.length}건 (첫 회는 모델 로드로 수십 초)`);
     try {
       const r = await invoke<BatchReportWire>("batch_generate_icons", {
         items,
@@ -261,6 +279,7 @@ function IconsBatchSection() {
       });
       setReport(r);
       setMessage(`배치 완료 — 성공 ${r.success_count}/${items.length} · 셀 ${r.cell_size}px`);
+      log("아이콘", `목록 배치 완료 — 성공 ${r.success_count}/${items.length} · 셀 ${r.cell_size}px`);
       if (r.sheet_png_base64) {
         const dataUrl = `data:image/png;base64,${r.sheet_png_base64}`;
         const firstName = r.results.find((x) => x.status === "success")?.name;
@@ -278,9 +297,11 @@ function IconsBatchSection() {
         });
       }
     } catch (e) {
-      setMessage(`배치 실패: ${e}`);
+      setMessage(`배치 실패: ${firstLine(String(e))}`);
+      log("아이콘", `목록 배치 실패: ${firstLine(String(e))}`, String(e));
     } finally {
       setBusy(false);
+      endDirect();
     }
   }
 
@@ -341,7 +362,7 @@ function IconsBatchSection() {
           {report.results.map((r) => (
             <li key={r.name} className={r.status === "success" ? "ok" : "err"}>
               {r.status === "success"
-                ? `${r.name} — 성공 (seed ${r.seed}, ${r.attempts}회)`
+                ? `${r.name} — 성공 (시드 ${r.seed}, ${r.attempts}회)`
                 : `${r.name} — 실패: ${r.reason}`}
             </li>
           ))}
@@ -356,6 +377,7 @@ function IconsBatchSection() {
 
 function IconsQueueSection() {
   const k = useKindStudio();
+  const { log } = useActivity();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const { enabled: autoDrain, setEnabled: setAutoDrain, drain } = useQueueAutoDrain();
@@ -367,15 +389,22 @@ function IconsQueueSection() {
       if (autoDrain) {
         try {
           const r = await drain();
-          setMessage(`등록+실행 — 완료 ${r.done} · 실패 ${r.failed}`);
+          const text = `큐 등록+실행 — 완료 ${r.done} · 실패 ${r.failed}`;
+          setMessage(text);
+          log("큐", text);
         } catch (e) {
-          setMessage(`등록 완료 · 자동 실행 실패: ${e}`);
+          const text = `등록 완료 · 자동 실행 실패: ${firstLine(String(e))}`;
+          setMessage(text);
+          log("큐", text, String(e));
         }
       } else {
         setMessage("등록 완료 — 실행은 상단 '큐' 패널의 직접 실행으로.");
+        log("큐", "등록 완료 — 자동 실행 꺼짐(상단 큐 패널에서 직접 실행)");
       }
     } catch (e) {
-      setMessage(`제출 실패: ${e}`);
+      const text = `제출 실패: ${firstLine(String(e))}`;
+      setMessage(text);
+      log("큐", text, String(e));
     } finally {
       setBusy(false);
     }
@@ -441,6 +470,7 @@ function IconsResultSection() {
 
 function TilesInspector() {
   const k = useKindStudio();
+  const { log, beginDirect, endDirect } = useActivity();
   const [prompt, setPrompt] = useState("");
   const [negative, setNegative] = useState("");
   const [seed, setSeed] = useState("");
@@ -466,7 +496,10 @@ function TilesInspector() {
       return;
     }
     setBusy(true);
+    beginDirect();
     setMessage(null);
+    const name = assetId.trim() || nameFromPrompt(prompt, "타일셋");
+    log("타일", `만들기 시작 — ${name} (첫 회는 모델 로드로 수십 초)`);
     try {
       const r = await invoke<T6ResultWire>("t6_generate_tileset", {
         prompt: prompt.trim(),
@@ -476,16 +509,15 @@ function TilesInspector() {
         assetId: assetId.trim() || null,
         outputDir: outputDir.trim() || null,
       });
-      setMessage(
-        `타일셋 완료 — ${r.cuts}컷 · 이음새 ${seamVerdictHuman(r.g8Before.verdict)}→${seamVerdictHuman(r.g8After.verdict)} · seed ${r.seed}`,
-      );
+      const doneNote = `타일셋 완료 — ${r.cuts}컷 · 이음새 ${seamVerdictHuman(r.g8Before.verdict)}→${seamVerdictHuman(r.g8After.verdict)} · 시드 ${r.seed}`;
+      setMessage(doneNote);
+      log("타일", doneNote);
       const dataUrl = `data:image/png;base64,${r.sheetPngBase64}`;
-      const name = assetId.trim() || nameFromPrompt(prompt, "타일셋");
       const path = await saveSheet("tiles", dataUrl, name);
       k.registerResult({
         kind: "tiles",
         name,
-        note: `컷 ${r.cuts} · 타일 ${r.tileSize}px · seed ${r.seed}`,
+        note: `컷 ${r.cuts} · 타일 ${r.tileSize}px · 시드 ${r.seed}`,
         path,
         spec: { rows: 1, cols: Math.max(1, r.cuts), cell: r.tileSize },
         children: [],
@@ -503,9 +535,11 @@ function TilesInspector() {
         },
       });
     } catch (e) {
-      setMessage(`타일셋 생성 실패: ${e}`);
+      setMessage(`타일셋 생성 실패: ${firstLine(String(e))}`);
+      log("타일", `생성 실패: ${firstLine(String(e))}`, String(e));
     } finally {
       setBusy(false);
+      endDirect();
     }
   }
 
@@ -565,9 +599,7 @@ function TilesInspector() {
           {busy ? "타일셋 생성 중…" : "타일셋 생성"}
         </button>
         {progress && busy && (
-          <p className="muted">
-            진행: {progress.stage} — {progress.detail}
-          </p>
+          <p className="muted">{t6ProgressHuman(progress.stage, progress.detail)}</p>
         )}
         {!k.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
         {message && <p className="message">{message}</p>}
@@ -591,6 +623,7 @@ function TilesInspector() {
 
 function TexturesInspector() {
   const k = useKindStudio();
+  const { log, beginDirect, endDirect } = useActivity();
   const [prompt, setPrompt] = useState("weathered stone brick wall texture, top-down, uniform rough masonry");
   const [size, setSize] = useState(512);
   const [busy, setBusy] = useState(false);
@@ -599,7 +632,10 @@ function TexturesInspector() {
 
   async function onRun() {
     setBusy(true);
+    beginDirect();
     setMessage(null);
+    const name = nameFromPrompt(prompt, "텍스처");
+    log("텍스처", `만들기 시작 — ${name} (첫 회는 모델 로드로 수십 초)`);
     try {
       const r = await invoke<T7Wire>("t7_generate_texture", {
         prompt: prompt.trim(),
@@ -608,16 +644,15 @@ function TexturesInspector() {
         size,
         outputDir: null,
       });
-      setMessage(
-        `시밀러 텍스처 완료 — ${r.size}² seed ${r.seed} · 이음새 ${seamVerdictHuman(r.before.verdict)}→${seamVerdictHuman(r.after.verdict)}`,
-      );
+      const doneNote = `시밀러 텍스처 완료 — ${r.size}² 시드 ${r.seed} · 이음새 ${seamVerdictHuman(r.before.verdict)}→${seamVerdictHuman(r.after.verdict)}`;
+      setMessage(doneNote);
+      log("텍스처", doneNote);
       const dataUrl = `data:image/png;base64,${r.texture_png_base64}`;
-      const name = nameFromPrompt(prompt, "텍스처");
       const path = await saveSheet("textures", dataUrl, name);
       k.registerResult({
         kind: "textures",
         name,
-        note: `${r.size}² · seed ${r.seed}`,
+        note: `${r.size}² · 시드 ${r.seed}`,
         path,
         spec: null,
         children: [],
@@ -635,9 +670,11 @@ function TexturesInspector() {
         },
       });
     } catch (e) {
-      setMessage(`텍스처 생성 실패: ${e}`);
+      setMessage(`텍스처 생성 실패: ${firstLine(String(e))}`);
+      log("텍스처", `생성 실패: ${firstLine(String(e))}`, String(e));
     } finally {
       setBusy(false);
+      endDirect();
     }
   }
 
@@ -688,6 +725,7 @@ const VFX_KIND_NAMES: Record<string, string> = { fire: "불", smoke: "연기", w
 
 function VfxInspector() {
   const k = useKindStudio();
+  const { log, beginDirect, endDirect } = useActivity();
   const [kind, setKind] = useState("fire");
   const [intensity, setIntensity] = useState(1.0);
   const [seed, setSeed] = useState("");
@@ -697,7 +735,10 @@ function VfxInspector() {
 
   async function onRun() {
     setBusy(true);
+    beginDirect();
     setMessage(null);
+    const name = VFX_KIND_NAMES[kind] ?? kind;
+    log("VFX", `만들기 시작 — ${name} (계산 방식 — ComfyUI 없이도 만든다)`);
     try {
       const r = await invoke<T8Wire>("t8_generate_vfx", {
         kind,
@@ -714,14 +755,15 @@ function VfxInspector() {
           : r.loop.kind === "partial"
             ? "부분 반복 — 일부 구간만 반복된다 (자세히에 수치)"
             : "한 번 재생형 — 반복 구간이 없다";
-      setMessage(`VFX 완료 — ${r.frames}프레임 · 루프 판정 ${loopHuman.split(" — ")[0]}`);
+      const doneNote = `VFX 완료 — ${r.frames}프레임 · 루프 판정 ${loopHuman.split(" — ")[0]}`;
+      setMessage(doneNote);
+      log("VFX", doneNote);
       const dataUrl = `data:image/png;base64,${r.sheetPngBase64}`;
-      const name = VFX_KIND_NAMES[kind] ?? kind;
       const path = await saveSheet("vfx", dataUrl, name);
       k.registerResult({
         kind: "vfx",
         name,
-        note: `${r.frames}프레임 · 셀 ${r.cellSize}px · seed ${r.seed}`,
+        note: `${r.frames}프레임 · 셀 ${r.cellSize}px · 시드 ${r.seed}`,
         path,
         spec: vfxSheetSpec(r.frames, r.cellSize),
         children: [],
@@ -736,9 +778,11 @@ function VfxInspector() {
         },
       });
     } catch (e) {
-      setMessage(`VFX 생성 실패: ${e}`);
+      setMessage(`VFX 생성 실패: ${firstLine(String(e))}`);
+      log("VFX", `생성 실패: ${firstLine(String(e))}`, String(e));
     } finally {
       setBusy(false);
+      endDirect();
     }
   }
 

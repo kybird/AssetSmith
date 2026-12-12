@@ -63,7 +63,7 @@ export function QueueEnqueueForm({ disabled, onSubmit }: Props) {
           >
             {QUEUE_KINDS.map((k) => (
               <option key={k} value={k}>
-                {k === "icon" ? "icon (실생성)" : "noop (빈 작업)"}
+                {k === "icon" ? "아이콘 (실생성)" : "빈 작업 (시험용)"}
               </option>
             ))}
           </select>
@@ -94,11 +94,11 @@ export function QueueEnqueueForm({ disabled, onSubmit }: Props) {
               </select>
             </label>
             <label className="field small">
-              <span>seed_base (빈칸=서버 기본값, 0 유효)</span>
+              <span>시드 (비우면 자동, 0도 유효)</span>
               <input
                 value={seedBase}
                 onChange={(e) => setSeedBase(e.currentTarget.value)}
-                placeholder="비우면 서버 기본값"
+                placeholder="비우면 자동"
                 disabled={disabled}
               />
             </label>

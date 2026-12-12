@@ -1,4 +1,5 @@
 import type { ScreenId } from "../state/uiStore";
+import { useConsoleStore } from "../state/consoleStore";
 import type { ComfyStatus } from "../wire";
 
 type Props = {
@@ -42,6 +43,9 @@ export function Toolbar({
     : reachable
       ? `준비 완료 :${status.port}`
       : "정지";
+  // 만드는 중 — 큐를 거치지 않고 인스펙터에서 바로 만드는 작업 수(앱 수준 스토어).
+  // 큐 요약이 0 · 0 이어도 진행 중임을 보인다(용어 정리 카드 19:04 보강).
+  const directBusy = useConsoleStore((s) => s.directBusy);
 
   return (
     <div className="toolbar">
@@ -91,6 +95,11 @@ export function Toolbar({
       <button type="button" className="toolbar-btn" onClick={onOpenQueue}>
         큐 ▸ 대기 {queued} · 실행 {running}
       </button>
+      {directBusy > 0 && (
+        <span className="toolbar-busy" role="status">
+          만드는 중…
+        </span>
+      )}
       <span className="toolbar-flex" />
       <button type="button" className="toolbar-btn" onClick={onExportTab}>
         내보내기

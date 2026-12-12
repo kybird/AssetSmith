@@ -12,6 +12,7 @@ import {
   applyApprove,
   applyDiscard,
   applyMarkGenerated,
+  clipLabel,
   isApprovedFileMissing,
   nextClipFor,
   type Character,
@@ -89,10 +90,11 @@ export function approvalTransition(
   return { character: updated, next: nextClipFor(updated) };
 }
 
-/** 승인 직후의 기준 한장 채움 문구 — 콘솔·안내가 쓴다. */
+/** 승인 직후의 기준 한장 채움 문구 — 콘솔·안내가 쓴다. 동작 이름은 사람 말로. */
 export function referenceFillMessage(next: { clipId: ClipId; referencePath: string | null }): string {
-  if (next.referencePath) return `다음 동작(${next.clipId})의 기준 한 장을 채웠다`;
-  return `다음 동작(${next.clipId})을 골랐다 — 기준 한 장은 아직 없다`;
+  const label = clipLabel(next.clipId);
+  if (next.referencePath) return `다음 동작(${label})의 기준 한 장을 채웠다`;
+  return `다음 동작(${label})을 골랐다 — 기준 한 장은 아직 없다`;
 }
 
 // --- 만들기 ↔ 방법 연결 ------------------------------------------------------
@@ -236,15 +238,63 @@ export function sheetSize(spec: SheetSpec): { width: number; height: number } | 
 /** 규격 요약 — 사람 말 줄들. fps 는 실제 적용되는 값을 보인다(속이지 않는다):
  *  내보내기 명령(unity_generate_deliverable)은 fps 를 받으므로 동작의 fps 가
  *  그대로 meta·manifest에 기록된다. PPU 는 프리셋 타일 크기(32)와 같고 피벗은
- *  시트 좌하단(unity_meta 계약). */
+ *  시트 좌하단(unity_meta 계약). 방향 묶음은 "상태"가 아니라 사람 말로 세는다
+ *  (용어 정리 카드: '프레임 1개 × 상태 4개' → '방향 4장(앞·왼·오른·뒤)'). */
 export function exportSummary(spec: SheetSpec, fps: number): string[] {
   if (!spec) return ["기본 한 장은 시트가 아니어서 Unity 클립으로 내보내지 않는다."];
   const size = sheetSize(spec);
+  const directions = `방향 ${spec.rows}장(앞·왼·오른·뒤)`;
+  const layout =
+    spec.cols > 1 ? `${directions} × 걷기 ${spec.cols}장` : directions;
   return [
-    `셀 ${spec.cell}×${spec.cell} · 프레임 ${spec.cols}개 × 상태 ${spec.rows}개 (전체 ${size?.width}×${size?.height})`,
+    `셀 ${spec.cell}×${spec.cell} · ${layout} (전체 ${size?.width}×${size?.height})`,
     `PPU ${spec.cell} · 피벗 좌하단`,
     `재생 속도 fps ${fps} — 이 값이 meta·manifest에 기록된다`,
   ];
+}
+
+// --- 만드는 중 단계 글 (t4-progress — 용어 정리 카드 19:21 보강) ----------------
+
+/** t4 방향 사람 말 — 진행 이벤트의 direction(front|left|right|back)을 화면 말로.
+ *  순서는 뒤단 기본 컷 순서(t4.rs DIRECTIONS_ALL)와 같다 — "n/4"의 n 을 여기서
+ *  얻는다. */
+const T4_DIRECTION_ORDER = ["front", "left", "right", "back"] as const;
+const T4_DIRECTION_HUMAN: Record<string, string> = {
+  front: "앞면",
+  left: "왼쪽",
+  right: "오른쪽",
+  back: "뒷면",
+};
+
+/** t4 진행 단계(phase) 사람 말 — generating·processing·palette·assembling·done. */
+function t4PhaseHuman(phase: string): string {
+  switch (phase) {
+    case "generating":
+      return "그리는 중";
+    case "processing":
+      return "다듬는 중";
+    case "palette":
+      return "색을 맞추는 중";
+    case "assembling":
+      return "한 장으로 모으는 중";
+    case "done":
+      return "완료";
+    default:
+      return "진행 중";
+  }
+}
+
+/** t4-progress 이벤트 → 뷰포트 단계 글. 뒤단 값(스테이지 번호·영문 방향)을 그대로
+ *  보여 주지 않는다(용어 규칙 §9): 스테이지1 은 기준(앵커) 한 장, 스테이지2 는
+ *  방향별 컷 — "앞면 1/4 — 그리는 중". 방향이 없는 뒷단(팔레트·조립)은 일만 보인다. */
+export function t4ProgressText(p: { stage: number; direction: string; phase: string }): string {
+  const phase = t4PhaseHuman(p.phase);
+  if (p.stage === 1) return "기준 한 장 그리는 중…";
+  const dirHuman = T4_DIRECTION_HUMAN[p.direction];
+  if (!dirHuman) return `${phase}…`;
+  const idx = T4_DIRECTION_ORDER.indexOf(p.direction as (typeof T4_DIRECTION_ORDER)[number]) + 1;
+  const n = idx > 0 ? idx : 1;
+  return `${dirHuman} ${n}/4 — ${phase}`;
 }
 
 // --- 내보내기 목록·콘솔 표시 ---------------------------------------------------

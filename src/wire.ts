@@ -60,25 +60,28 @@ export type ComfyProgress = {
   message: string | null;
 };
 
+/** 진행 한 줄 — 사람 말만 (용어 규칙 §9). 뒤단 식별자(노드 id·이벤트 종류)는
+ *  화면에 노출하지 않는다: 원문이 필요하면 콘솔 [자세히]에 남긴다. */
 export function progressLabel(p: ComfyProgress): string {
   switch (p.kind) {
     case "execution_start":
-      return "실행 시작";
+      return "준비 중…";
     case "executing":
-      return p.node ? `노드 ${p.node} 실행 중` : "실행 종료 대기";
+      return p.node ? "그리는 중…" : "마무리하는 중…";
     case "progress": {
       const pct =
         p.value != null && p.max ? Math.round((p.value / p.max) * 100) : null;
-      return `샘플링 ${p.value ?? "?"}/${p.max ?? "?"}${pct != null ? ` (${pct}%)` : ""}`;
+      return `그리는 중 ${p.value ?? "?"}/${p.max ?? "?"}${pct != null ? ` (${pct}%)` : ""}`;
     }
     case "execution_success":
-      return "완료 (execution_success)";
+      return "완료";
     case "execution_error":
-      return `실패 (execution_error)${p.message ? `: ${p.message}` : ""}`;
+      // 원문(백엔드 메시지)은 generate() 의 콘솔 기록이 남긴다 — 여기선 상태만.
+      return "실패 — 이유는 아래 콘솔 기록에 있다";
     case "ws_closed":
-      return `스트림 종료${p.message ? ` — ${p.message}` : ""}`;
+      return "연결이 닫혔다 — 결과를 기다리는 중";
     default:
-      return p.kind;
+      return "진행 중…";
   }
 }
 

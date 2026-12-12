@@ -14,6 +14,7 @@
   flex-direction: column;
   background: #14161a;
   outline: none;
+  position: relative; /* 배율 표시(.vp-zoom-badge)의 기준점 */
 }
 
 .vp-root:focus-visible {
@@ -45,6 +46,23 @@
   text-align: center;
   color: #8fa3c0;
   font-size: 0.9rem;
+}
+
+/* 현재 배율 표시 — 오른쪽 아래 조용한 배지. 휠 확대는 단추 프리셋 밖의 값이
+   되므로 숫자로 알린다(용어 정리 카드). */
+.vp-zoom-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  z-index: 1;
+  padding: 1px 8px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: #8fa3c0;
+  background: rgba(20, 22, 26, 0.78);
+  border: 1px solid #2a2e38;
+  border-radius: 999px;
+  pointer-events: none;
 }
 
 /* --- 컨트롤 바 --- */

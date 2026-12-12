@@ -176,6 +176,19 @@ export function Viewport({ image, sheet, playback, onPlayback, view, onView }: V
           </div>
         )}
       </div>
+      {/* 현재 배율 — 휠로 바꾸면 단추(1×·2×…) 어느 것도 켜지지 않아 지금 몇 배인지
+          알 방법이 없었다(용어 정리 카드 19:04 보강). '맞춤'일 때도 실제 배율을
+          함께 보인다. zoom 은 위 useMemo 의 실효값이다. */}
+      <span className="vp-zoom-badge" aria-live="off">
+        {view.zoom === "fit" ? "맞춤 " : ""}
+        {formatZoom(zoom)}
+      </span>
     </div>
   );
+}
+
+/** 배율 표시 — 1.234× 처럼 소수 둘째에서 반올림. 정수배는 붙임 없이. */
+function formatZoom(z: number): string {
+  const r = Math.round(z * 100) / 100;
+  return `${Number.isInteger(r) ? r : r.toFixed(2)}×`;
 }

@@ -46,6 +46,18 @@ export function seamVerdictHuman(verdict: string): string {
   return "참고용";
 }
 
+/** t6-progress 이벤트(stage·detail) 사람 말 — 뒤단 값(tile/g8/seamless/…)을
+ *  그대로 보여 주지 않는다(용어 정리 카드 19:21: 이벤트 문자열은 화면에서
+ *  사람 말로 바꾼다). 모르는 조합은 '진행 중'으로 뭉뚱그린다. */
+export function t6ProgressHuman(stage: string, detail: string): string {
+  if (stage === "tile" && detail === "generating") return "타일 그리는 중…";
+  if (stage === "g8") return "이음새 검사 중…";
+  if (stage === "seamless") return "가장자리 이어 붙이는 중…";
+  if (stage === "snap") return "크기 맞추는 중…";
+  if (stage === "blob") return "파생 타일 만드는 중…";
+  return "진행 중…";
+}
+
 // --- VFX 시트 규격 -----------------------------------------------------------
 
 /** T8 시트 규격 — 한 행 프레임들. 프레임·셀이 온전한 양수일 때만 만든다. */

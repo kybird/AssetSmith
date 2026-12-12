@@ -32,6 +32,7 @@ import {
   type KindSpec,
 } from "../../state/projectStore";
 import { useStudio } from "../CharacterStudio";
+import { logToConsole } from "../../state/consoleStore";
 import type { ComfyStatus, GpuInfo, RuntimeInfo } from "../../wire";
 import type { ScreenId } from "../../state/uiStore";
 import { humanBytes } from "../studioLogic";
@@ -149,6 +150,19 @@ export function isKindScreen(s: ScreenId): boolean {
 
 // --- Kenney 검색 훅 — 지워진 Library.tsx KenneySection 의 상태·invoke 그대로 ---
 
+/** DB 오류 사람 말 — 색인 부재("no such table: kenney_assets")는 환경 준비 안내로
+ *  바꾼다(용어 정리 카드 20:27: 내부 오류를 사람 말로). 원문은 콘솔 [자세히]에. */
+function kenneyErrorHuman(e: unknown): string {
+  const raw = String(e);
+  if (raw.includes("no such table")) {
+    return "소재 색인이 없다 — 먼저 색인을 만들어야 한다";
+  }
+  if (raw.includes("unable to open database file")) {
+    return "소재 색인 파일을 열 수 없다 — 앱 데이터 폴더를 확인한다";
+  }
+  return "문제가 생겼다 — 잠시 뒤 다시 시도한다";
+}
+
 function useKenney(): KenneyApi {
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
@@ -167,6 +181,7 @@ function useKenney(): KenneyApi {
     setSheet(null);
     setSelected(new Set());
     setMainCell(null);
+    logToConsole("소재", `검색 — "${query.trim() || "전체"}"`);
     try {
       const r = await invoke<ContactSheetWire>("kenney_contact_sheet", {
         query: query.trim() || null,
@@ -180,8 +195,10 @@ function useKenney(): KenneyApi {
         maxCells: 24,
       });
       setSheet(r);
+      logToConsole("소재", `검색 완료 — 격자에 ${r.cells.length}건`);
     } catch (e) {
-      setMessage(`검색 실패: ${e}`);
+      setMessage(kenneyErrorHuman(e));
+      logToConsole("소재", kenneyErrorHuman(e), String(e));
     } finally {
       setBusy(false);
     }
@@ -209,13 +226,16 @@ function useKenney(): KenneyApi {
       const copied = r.files.filter((f) => f.disposition === "copied").length;
       const unchanged = r.files.filter((f) => f.disposition === "unchanged").length;
       const refs = r.files.filter((f) => f.role === "reference").length;
-      setMessage(
+      const text =
         `채택 완료 — 복사 ${copied}건(${humanBytes(r.copiedBytes)})` +
-          (unchanged > 0 ? ` · 동일내용 스킵 ${unchanged}건` : "") +
-          ` · 참조에셋 ${refs}건 · manifest: ${r.manifestPath}`,
-      );
+        (unchanged > 0 ? ` · 동일내용 스킵 ${unchanged}건` : "") +
+        ` · 참조에셋 ${refs}건 · 목록: ${r.manifestPath}`;
+      setMessage(text);
+      logToConsole("소재", text);
     } catch (e) {
-      setMessage(`채택 실패: ${e}`);
+      const text = kenneyErrorHuman(e);
+      setMessage(`채택 실패 — ${text}`);
+      logToConsole("소재", `채택 실패 — ${text}`, String(e));
     }
   };
 

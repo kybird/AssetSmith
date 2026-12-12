@@ -37,6 +37,7 @@ import {
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   sheetSize,
+  t4ProgressText,
   treeClipStatus,
   TREE_STATUS_LABEL,
   verdictHuman,
@@ -190,6 +191,48 @@ describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", (
     expect(exportSummary(WALK_SHEET, 12).join(" ")).toContain("fps 12");
     expect(lines.join(" ")).toContain("셀 32×32");
     expect(lines.join(" ")).toContain("PPU 32");
+  });
+
+  it("규격 요약은 방향 묶음을 사람 말로 세는다 — '상태'·'프레임 N개 × 상태 M개' 금지 (용어 정리 카드)", () => {
+    const walk = exportSummary(WALK_SHEET, 8).join(" ");
+    expect(walk).toContain("방향 4장(앞·왼·오른·뒤)");
+    expect(walk).toContain("걷기 4장");
+    expect(walk).not.toContain("상태");
+    const directions = exportSummary(DIRECTIONS_SHEET, 8).join(" ");
+    expect(directions).toContain("방향 4장(앞·왼·오른·뒤)");
+    expect(directions).not.toContain("프레임");
+    expect(directions).not.toContain("상태");
+  });
+});
+
+describe("t4 진행 단계 글 — 뒤단 값(스테이지 번호·영문 방향)을 화면에서 사람 말로 (용어 정리 카드 19:21)", () => {
+  it("스테이지1 은 기준 한 장, 스테이지2 는 방향 n/4", () => {
+    expect(t4ProgressText({ stage: 1, direction: "front", phase: "generating" })).toBe(
+      "기준 한 장 그리는 중…",
+    );
+    expect(t4ProgressText({ stage: 2, direction: "front", phase: "generating" })).toBe(
+      "앞면 1/4 — 그리는 중",
+    );
+    expect(t4ProgressText({ stage: 2, direction: "back", phase: "generating" })).toBe(
+      "뒷면 4/4 — 그리는 중",
+    );
+    expect(t4ProgressText({ stage: 2, direction: "left", phase: "processing" })).toBe(
+      "왼쪽 2/4 — 다듬는 중",
+    );
+  });
+
+  it("방향 없는 뒷단(팔레트·조립)은 하는 일만 말한다", () => {
+    expect(t4ProgressText({ stage: 2, direction: "—", phase: "palette" })).toBe("색을 맞추는 중…");
+    expect(t4ProgressText({ stage: 2, direction: "—", phase: "assembling" })).toBe(
+      "한 장으로 모으는 중…",
+    );
+  });
+
+  it("알 수 없는 값이 와도 내부 용어를 그대로 노출하지 않는다", () => {
+    const out = t4ProgressText({ stage: 9, direction: "diag", phase: "quantize" });
+    expect(out).not.toContain("diag");
+    expect(out).not.toContain("quantize");
+    expect(out).not.toContain("스테이지");
   });
 });
 

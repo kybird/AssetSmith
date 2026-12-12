@@ -1,7 +1,9 @@
 // 캐릭터 스튜디오 결합 컨테이너 (결합 카드).
 //
-// 재생·보기 상태, 후보 띠, 콘솔 기록, 내보낸 파일 목록, 생성·승인·내보내기
-// 흐름을 이 컨테이너 하나가 갖는다(설계 §4 — "재생 상태는 하나"). Viewport·
+// 재생·보기 상태, 후보 띠, 내보낸 파일 목록, 생성·승인·내보내기
+// 흐름을 이 컨테이너 하나가 갖는다(설계 §4 — "재생 상태는 하나"). 콘솔 기록은
+// 예외 — 앱 수준 스토어(consoleStore)가 갖고 종류 화면과 같은 목록을 쓴다.
+// Viewport·
 // Timeline·ViewportControls·Inspector·ProjectTree·BottomPanel 은 여기서
 // 내려온 값을 보여주는 제어 컴포넌트다. 문자열 상태·invoke 인자·명령 이름은
 // 지워진 src/screens/Character.tsx 에서 인자 그대로 옮겼다 — 두 벌로 두지
@@ -58,10 +60,12 @@ import {
   regenApproveTransition,
   regenDenoise,
   regenPrompt,
+  t4ProgressText,
   verdictHuman,
   type ExportCell,
   type RegenStrength,
 } from "./studioLogic";
+import { useConsoleStore } from "../state/consoleStore";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { MethodsRow } from "../components/MethodCard";
@@ -117,13 +121,8 @@ type UnityOutWire = {
 
 // --- 화면 상태 타입 -----------------------------------------------------------
 
-export type ConsoleEntry = {
-  id: number;
-  at: number;
-  target: string;
-  result: string;
-  detail?: string;
-};
+/** 콘솔 한 줄 — 앱 수준 스토어(consoleStore)가 소유한다. 종류 화면과 같은 목록. */
+export type ConsoleEntry = import("../state/consoleStore").ConsoleEntry;
 export type Candidate = { id: string; dataUrl: string; label: string; seed: number | null };
 /** 내보내기 목록 한 줄 — path 는 납품 묶음 폴더(<출력>/<라벨>/curated), bytes 는
  *  3파일 합계, target 에 대상·파일 수를 사람 말로 실어 BottomPanel 이 그대로 보인다. */
@@ -270,9 +269,13 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   // 내보내기·콘솔.
   const [exportList, setExportList] = useState<ExportEntry[]>([]);
   // 마지막 내보내기 결과 한 줄 — 내보내기 단추 옆에 보인다. 콘솔에만 남기면 단추를
-  // 눌러도 아무 일도 없어 보인다(실앱 확인: 상대 경로 거절이 콘솔에만 있었다).
+  // 눌러도 아무 일이 없어 보인다(실앱 확인: 상대 경로 거절이 콘솔에만 있었다).
   const [exportNote, setExportNote] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [consoleList, setConsoleList] = useState<ConsoleEntry[]>([]);
+  // 콘솔은 앱 수준 스토어 — 종류 화면과 같은 목록, 화면을 바꿔도 남는다(§4.4).
+  const consoleList = useConsoleStore((s) => s.entries);
+  const log = useConsoleStore((s) => s.log);
+  const beginDirect = useConsoleStore((s) => s.beginDirect);
+  const endDirect = useConsoleStore((s) => s.endDirect);
   // 출력 폴더 — 비워 두면 앱 데이터 작업 폴더(save_unity_deliverable 기본 규칙).
   // 값은 앱을 꺼도 살아 있다(localStorage studio.export).
   const [exportDir, setExportDirState] = useState<string>(() => {
@@ -296,11 +299,6 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     if (st.selectedCharacterId) st.setClipFps(st.selectedCharacterId, st.selectedClipId, fps);
   }, []);
   const idRef = useRef(0);
-  const log = useCallback((target: string, result: string, detail?: string) => {
-    setConsoleList((list) =>
-      [{ id: ++idRef.current, at: Date.now(), target, result, detail }, ...list].slice(0, 200),
-    );
-  }, []);
 
   // 선택이 바뀌면 — 후보 선택 해제, 재생 초기화(동작 칸의 속도·반복), 기준 한 장 기본 채움.
   useEffect(() => {
@@ -385,11 +383,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   }, []);
   useEffect(() => {
     let un: UnlistenFn | undefined;
-    listen<T4Progress>("t4-progress", (e) =>
-      setStageText(
-        `[스테이지 ${e.payload.stage}] ${e.payload.direction} — ${phaseLabel(e.payload.phase)}`,
-      ),
-    ).then((u) => (un = u));
+    listen<T4Progress>("t4-progress", (e) => setStageText(t4ProgressText(e.payload))).then(
+      (u) => (un = u),
+    );
     return () => un?.();
   }, []);
 
@@ -442,6 +438,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       }
     }
     setGenBusy(true);
+    beginDirect(); // 툴바 '만드는 중' — 큐를 거치지 않는 직접 생성도 센다
     setProgress(null);
     setStageText(null);
     log(label, "생성 시작 — 잠시 걸린다 (첫 회는 모델 로드로 수십 초)");
@@ -458,7 +455,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         if (referencePath.trim() !== "") params.reference_image = referencePath.trim();
         const r = await invoke<GenResult>("comfy_generate", { template: "t3_master_still", params });
         await finishGenerate(r.image_data_url, r.seed, {
-          human: `생성 성공 — seed ${r.seed}`,
+          human: `생성 성공 — 시드 ${r.seed}`,
           detail: `파일 ${r.filename} · seed ${r.seed}`,
         });
       } else if (clipId === "directions") {
@@ -517,6 +514,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       }
     } finally {
       setGenBusy(false);
+      endDirect();
     }
   }
 
@@ -607,6 +605,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
     const seedNum = args.seedText.trim() !== "" ? Number(args.seedText) : null;
     setGenBusy(true);
+    beginDirect(); // 툴바 '만드는 중'
     setProgress(null);
     setStageText("부분을 다시 그리는 중…");
     log(
@@ -646,6 +645,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       log(REGEN_LABEL, `다시 그리기 실패: ${firstLine(String(err))}`, String(err));
     } finally {
       setGenBusy(false);
+      endDirect();
       setStageText(null);
     }
   }
@@ -1030,15 +1030,3 @@ export function StudioMethodsTab({ screen }: { screen: ScreenId }) {
 }
 
 // --- 내부 도우미 --------------------------------------------------------------
-
-function phaseLabel(p: string): string {
-  return p === "generating"
-    ? "생성"
-    : p === "processing"
-      ? "후처리"
-      : p === "palette"
-        ? "팔레트 통일"
-        : p === "assembling"
-          ? "조립"
-          : "완료";
-}

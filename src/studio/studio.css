@@ -66,6 +66,17 @@
   flex: 1;
 }
 
+/* 만드는 중 — 큐 밖 직접 생성 진행 표시(앱 수준 consoleStore.directBusy). */
+.toolbar-busy {
+  flex: none;
+  padding: 3px 10px;
+  font-size: 0.78rem;
+  color: #d8b24a;
+  background: rgba(216, 178, 74, 0.12);
+  border: 1px solid rgba(216, 178, 74, 0.4);
+  border-radius: 999px;
+}
+
 /* 4영역 — 좌(폭 가변) · 중앙(남는 공간) · 우(폭 가변) */
 .studio-main {
   display: flex;
@@ -167,36 +178,11 @@ body.resizer-active {
   border-radius: 6px 6px 0 0;
 }
 
-/* 인스펙터 자리표시 */
-.inspector-placeholder {
-  color: #77808f;
-  padding: 12px 6px;
-}
-
-
 /* 프로젝트 트리 행 — 기본 button 모양 대신 목록 행 (재작업 ②) */
 .tree {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.tree-row {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  width: 100%;
-  text-align: left;
-  border: none;
-  background: transparent;
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 0.9rem;
-  color: #c9d1dc;
-}
-
-.tree-row:hover {
-  background: #232833;
 }
 
 .tree-label {
@@ -267,6 +253,10 @@ body.resizer-active {
   gap: 6px;
   flex-wrap: nowrap;
   overflow-x: auto;
+  /* 가로 스크롤바가 썸네일 위로 얹혀 '정체 불명 표시'로 보이지 않게 — 얇게
+     두고 아래 여백을 준다(용어 정리 카드 실앱 확인 뒤 정리). */
+  scrollbar-width: thin;
+  padding-bottom: 4px;
 }
 
 .candidate-thumb {

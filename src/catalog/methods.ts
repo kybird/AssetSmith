@@ -54,7 +54,7 @@ export const METHODS: Method[] = [
       "초록 계열 의상·소품은 배경 제거가 일부 남을 수 있다",
       // 출처: Case 31 — 크로마 매트 한계(녹색 의상 회피 지시)
     ],
-    needs: "SDXL + pixel art LoRA",
+    needs: "없음 — 바로 만들 수 있다",
     defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("icon-single"),
     sampleSeed: 4201,
@@ -76,7 +76,7 @@ export const METHODS: Method[] = [
       "아이콘 크기는 16 또는 32만 지원",
       // 출처: batch.rs check_cell_fit — 프리셋 밖은 loud 실패
     ],
-    needs: "SDXL + pixel art LoRA",
+    needs: "없음 — 바로 만들 수 있다",
     defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("icon-batch"),
     sampleSeed: 4202,
@@ -97,7 +97,7 @@ export const METHODS: Method[] = [
       "참조를 비우면 프롬프트만으로 그려진다 — 생김새가 매번 달라진다",
       // 출처: comfy_generate — reference_image 유무로 방식 자동 전환
     ],
-    needs: "SDXL",
+    needs: "없음 — 바로 만들 수 있다",
     defaultDims: { width: 832, height: 1216 },
     sample: sampleUrl("character-still"),
     sampleSeed: 4203,
@@ -119,7 +119,7 @@ export const METHODS: Method[] = [
       "초록 계열 의상은 배경 제거 한계",
       // 출처: Case 31 — 크로마 매트 한계
     ],
-    needs: "klein 4B + 4walk LoRA",
+    needs: "없음 — 바로 만들 수 있다 (기본 한 장만 먼저)",
     defaultDims: { width: 512, height: 512 },
     sample: sampleUrl("character-directions"),
     sampleSeed: 4204,
@@ -142,7 +142,7 @@ export const METHODS: Method[] = [
       "기본 한 장(① 단계)이 먼저 필요하다",
       // 출처: M5 12시드 실측(Case 50) — walk_status best-effort 상한
     ],
-    needs: "klein 4B + 4walk LoRA",
+    needs: "없음 — 바로 만들 수 있다 (기본 한 장만 먼저)",
     defaultDims: { width: 512, height: 512 },
     sample: sampleUrl("character-walk"),
     sampleSeed: 4205,
@@ -164,7 +164,7 @@ export const METHODS: Method[] = [
       // 출처: Case 33 — seed B 고주파 한계, t7.rs 주석 "고주파 텍스처의 Warn은
       // 알려진 한계(Case 33 seed B)"
     ],
-    needs: "SDXL + pixel art LoRA",
+    needs: "없음 — 바로 만들 수 있다",
     defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("tiles-single"),
     sampleSeed: 4206,
@@ -187,7 +187,7 @@ export const METHODS: Method[] = [
       "고주파 질감은 이음새 등급이 참고용까지 떨어질 수 있다",
       // 출처: t7.rs loud reject + Case 33
     ],
-    needs: "SDXL + pixel art LoRA",
+    needs: "없음 — 바로 만들 수 있다",
     defaultDims: { width: 512, height: 512 },
     sample: sampleUrl("texture-single"),
     sampleSeed: 4207,
@@ -209,7 +209,7 @@ export const METHODS: Method[] = [
       "생성 모델을 쓰지 않으므로 자유로운 그림 스타일은 제한",
       // 출처: lib.rs t8 명령 "fire|smoke|water 중 하나다 (loud reject)"
     ],
-    needs: "ComfyUI 불필요",
+    needs: "없음 — ComfyUI를 켜지 않아도 만들 수 있다",
     defaultDims: null,
     sample: sampleUrl("vfx-single"),
     sampleSeed: 4208,

@@ -10,19 +10,6 @@
   box-sizing: border-box;
 }
 
-
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.topbar h1 {
-  margin: 0;
-  font-size: 1.5rem;
-  letter-spacing: 0.5px;
-}
-
 .badge {
   padding: 4px 14px;
   border-radius: 999px;
@@ -142,12 +129,6 @@ button:disabled {
   font-size: 0.9rem;
 }
 
-.gen-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -185,24 +166,6 @@ button:disabled {
 
 .field-row .field.small {
   width: 220px;
-}
-
-.result {
-  margin-top: 14px;
-}
-
-.result img {
-  max-width: 100%;
-  border-radius: 8px;
-  border: 1px solid #2a2e38;
-  image-rendering: pixelated;
-}
-
-.result-meta {
-  margin-top: 6px;
-  font-size: 0.8rem;
-  color: #8fa3c0;
-  font-family: Consolas, monospace;
 }
 
 .progress {
@@ -259,11 +222,6 @@ button:disabled {
 }
 
 /* ── Review 큐레이션 화면 ─────────────────────────────────────────── */
-
-.screen-tabs {
-  display: flex;
-  gap: 6px;
-}
 
 .review .state-tabs {
   display: flex;
@@ -598,120 +556,6 @@ button:disabled {
 
 .batch-results li.err {
   color: #fca5a5;
-}
-
-.sheet-preview {
-  image-rendering: pixelated;
-  max-width: 256px;
-  border-radius: 6px;
-}
-
-
-/* ── 화면 재구성: 앱 껍데기(사이드바 고정 200px)·2단·방법 카드 (2026-12-12) ── */
-
-/* 앱 껍데기 — 위 상단 바(52px) + 아래 [사이드바 200px · 내용] */
-.shell {
-  display: grid;
-  grid-template-columns: 200px 1fr;
-  grid-template-rows: 52px 1fr;
-  height: 100vh;
-}
-
-.appbar {
-  grid-column: 1 / 3;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 0 16px;
-  background: #191c22;
-  border-bottom: 1px solid #2a2e38;
-}
-
-.appbar .title {
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: #cfd8e6;
-}
-
-.appbar-btn {
-  padding: 6px 12px;
-  font-size: 0.85rem;
-}
-
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 8px;
-  background: #191c22;
-  border-right: 1px solid #2a2e38;
-  overflow-y: auto;
-}
-
-/* 메뉴 항목 — 전체 너비 줄, 선택 상태 표시 (설계 §3) */
-.menu {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 9px 12px;
-  border: none;
-  background: transparent;
-  border-radius: 8px;
-  font-size: 0.95rem;
-  color: #c9d1dc;
-}
-
-.menu:hover:not(:disabled) {
-  background: #232833;
-}
-
-.menu-active {
-  background: #2a3550;
-  color: #ffffff;
-  font-weight: 700;
-  box-shadow: inset 3px 0 0 #5b8def;
-}
-
-.menu-divider {
-  height: 1px;
-  background: #2a2e38;
-  margin: 8px 4px;
-}
-
-.content {
-  overflow-y: auto;
-  padding: 18px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-
-/* 2단 — 왼쪽 입력(380px) · 오른쪽 결과. 좁으면 1단으로 접힘(겹침 없음). */
-.two-col {
-  display: flex;
-  gap: 14px;
-  align-items: flex-start;
-}
-
-.two-col > .input-panel {
-  flex: 0 0 380px;
-  min-width: 0;
-}
-
-.two-col > .result-panel {
-  flex: 1;
-  min-width: 0;
-}
-
-@media (max-width: 900px) {
-  .two-col {
-    flex-direction: column;
-  }
-  .two-col > .input-panel {
-    flex: auto;
-  }
 }
 
 /* 방법 카드 — 예시 고정 높이(180px, contain, 바둑판)·카드 균일 높이·선택 테두리 */

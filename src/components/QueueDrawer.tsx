@@ -10,6 +10,20 @@ type Props = {
 /// 큐 패널 — 상단 요약을 누르면 오른쪽에서 슬라이드 인 (설계 §8).
 /// 대기·실행·완료 목록, 긴급·후순위, 직접 실행. 등록은 아이콘 화면의
 /// '큐에 추가' 폼(QueueEnqueueForm)이 담당한다.
+
+/** 큐 항목 상태 사람 말 — 영문 상태(queued·running·…)는 화면에 노출하지
+ *  않는다(용어 규칙 §9 — 상태 값은 코드 식별자로만 비교한다). */
+const QUEUE_STATUS_LABEL: Record<string, string> = {
+  queued: "대기",
+  running: "실행 중",
+  done: "완료",
+  failed: "실패",
+};
+
+function queueStatusLabel(status: string): string {
+  return QUEUE_STATUS_LABEL[status] ?? "진행 중";
+}
+
 export function QueueDrawer({ open, onClose }: Props) {
   const [items, setItems] = useState<QueueItemWire[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,7 +103,7 @@ export function QueueDrawer({ open, onClose }: Props) {
             key={it.id}
             className={it.status === "done" ? "ok" : it.status === "failed" ? "err" : ""}
           >
-            [{it.status}] {it.name}{" "}
+            [{queueStatusLabel(it.status)}] {it.name}{" "}
             {it.kind === "noop" && <span className="muted">(빈 작업)</span>} (우선순위{" "}
             {it.priority}
             {it.assigned_port ? ` · 포트 ${it.assigned_port}` : ""}
