@@ -19,6 +19,7 @@ milestone: 무소속
 ## Plan
 
 ## Notes
+- 2026-12-12T15:15+09:00 — UNPICKED: pick --claim 미리보기 가 대기열 순서상 이 카드를 잘못 집었다 — 미리보기 카드 작업자는 이 카드가 아니라 '미리보기 — image_preview·save_result 명령과 미리보기 부품' 카드를 집어야 한다
 
 ## Handoff
 
