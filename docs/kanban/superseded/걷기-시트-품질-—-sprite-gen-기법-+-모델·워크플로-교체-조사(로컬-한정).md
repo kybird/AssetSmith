@@ -1,9 +1,10 @@
 ---
 title: 걷기 시트 품질 — sprite-gen 기법 + 모델·워크플로 교체 조사(로컬 한정)
-status: todo
+status: superseded
 ordinal: 49000
 created: 2026-12-12
 milestone: 무소속
+superseded_by: ["걷기 프레임 고해상도 — 기존 시트 뼈대 추출 후 ControlNet 프레임별 재생성"]
 ---
 
 ## Goal
