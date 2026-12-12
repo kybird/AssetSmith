@@ -35,6 +35,9 @@ milestone: 캐릭터 스튜디오 구성
 **어디서 틀리기 쉬운가**
 - ComfyUI 정지 안내(`reachable`)를 잃지 않는다. 반복 미리보기는 캔버스·pixelated 로 가장자리 이어짐이 보이게. Kenney 격자를 인스펙터(340px)에 넣지 않는다.
 - 화면을 바꾼 커밋: tsc·vitest, 경로 한정 커밋, handoff 에 '캡처 필요'(설계 §10 ⑤⑥⑦).
+- 2026-12-12T19:40+09:00 — 보강(2026-12-12, 결합 카드를 앱에서 돌린 뒤).
+- 트리 항목 관리: 캐릭터를 **트리에서 지우는 화면이 없다**(스토어 액션 removeCharacter·renameCharacter 는 있다). 캐릭터 줄에서 이름 바꾸기·지우기를 할 수 있게 한다 — 지우기는 확인 한 번("되돌릴 수 없다 — 승인본 파일은 작업 폴더에 남는다"). 다른 종류(아이콘·타일·텍스처·VFX) 항목도 같은 방식으로 지울 수 있어야 한다.
+- 병행 작업 경계: 이 카드는 '뷰포트 마스크 도구' 카드와 동시에 진행될 수 있다. 이 카드는 `src/studio/CharacterStudio.tsx`·`Inspector.tsx`·`Viewport.tsx`·`ViewportControls.tsx`·`playback.ts` 를 건드리지 않는다(마스크 도구 카드의 영역). 캐릭터 트리의 이름 바꾸기·지우기는 `ProjectTree.tsx` 안에서만 구현하고, 그 액션은 이미 `projectStore` 에 있다.
 
 ## Handoff
 
