@@ -311,3 +311,5 @@
 {"ts":"2026-12-12T12:45:45.127Z","action":"created","title":"아이콘 배치 — assetId 누락으로 Tauri 거절"}
 {"ts":"2026-12-12T12:45:45.572Z","action":"claimed","title":"아이콘 배치 — assetId 누락으로 Tauri 거절","actor":"orch-batchfix"}
 {"ts":"2026-12-12T12:47:21.774Z","action":"done","title":"아이콘 배치 — assetId 누락으로 Tauri 거절"}
+{"ts":"2026-12-12T12:56:59.440Z","action":"done","title":"스튜디오 용어 정리·캡처 증거·사용자 확인"}
+{"ts":"2026-12-12T12:56:59.464Z","action":"milestone-done","title":"캐릭터 스튜디오 구성","detail":"멤버 6장 전원 종결 — 작업 완결·판정 별도(verdict)"}
