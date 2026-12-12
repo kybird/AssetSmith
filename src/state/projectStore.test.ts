@@ -1,0 +1,407 @@
+// 프로젝트 데이터 계약 테스트 — 캐릭터 추가·동작 상태 전이(없음→만듦→승인)·
+// 승인 경로 기록·'파일 없음' 판정·다음 동작 찾기·저장·복원 (카드 AC #1·#2·#3).
+// vitest 는 node 환경(localStorage 없음) — 저장 매체는 건드리지 않고 이 파일의
+// 순수 함수(serialize/parse)와 스토어 액션으로 계약을 증명한다.
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  applyApprove,
+  applyDiscard,
+  applyMarkGenerated,
+  approvedFilePath,
+  BASE_SHEET,
+  CLIP_CATALOG,
+  DEFAULT_CLIP_FPS,
+  DEFAULT_LOOP,
+  DIRECTIONS_SHEET,
+  emptyProjectSave,
+  isApprovedFileMissing,
+  isClipReady,
+  nextClipFor,
+  newCharacter,
+  parseProject,
+  PROJECT_SAVE_VERSION,
+  serializeProject,
+  useProjectStore,
+  WALK_SHEET,
+  type Character,
+  type Clip,
+  type ProjectSave,
+} from "./projectStore";
+
+const WALK_SHEET_FROM_T5 = { rows: 4, cols: 4, cell: 32 };
+const DIRECTIONS_SHEET_FROM_T4 = { rows: 4, cols: 1, cell: 32 };
+
+function characterWith(
+  clipId: "base" | "directions" | "walk",
+  patch: Partial<Clip>,
+): Character {
+  const c = newCharacter("기사", "a knight");
+  c.clips[clipId] = { ...c.clips[clipId], ...patch };
+  return c;
+}
+
+describe("동작 목록 — 기본·방향·걷기·죽기·앉기·눕기·자기·스킬 (AC #3)", () => {
+  it("8개 동작이 순서대로 있고 이름이 카드와 같다", () => {
+    expect(CLIP_CATALOG.map((c) => c.id)).toEqual([
+      "base",
+      "directions",
+      "walk",
+      "death",
+      "sit",
+      "lie",
+      "sleep",
+      "skill",
+    ]);
+    expect(CLIP_CATALOG.map((c) => c.label)).toEqual([
+      "기본",
+      "방향",
+      "걷기",
+      "죽기",
+      "앉기",
+      "눕기",
+      "자기",
+      "스킬",
+    ]);
+  });
+
+  it("앞의 셋만 준비됐고 뒤의 다섯은 '준비 중'(ready: false)이다", () => {
+    const ready = CLIP_CATALOG.map((c) => c.ready);
+    expect(ready).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(isClipReady("base")).toBe(true);
+    expect(isClipReady("walk")).toBe(true);
+    expect(isClipReady("death")).toBe(false);
+    expect(isClipReady("skill")).toBe(false);
+  });
+});
+
+describe("시트 규격 상수 — 백엔드 수치(t4.rs·t5.rs)와 일치", () => {
+  it("걷기 4행×4열·셀 32 (t5.rs 4×4 그리드)", () => {
+    expect(WALK_SHEET).toEqual(WALK_SHEET_FROM_T5);
+  });
+
+  it("방향 세로 4행×1열·셀 32 (t4.rs 32×128 시트)", () => {
+    expect(DIRECTIONS_SHEET).toEqual(DIRECTIONS_SHEET_FROM_T4);
+  });
+
+  it("기본 한 장은 시트가 아니므로 규격 null", () => {
+    expect(BASE_SHEET).toBeNull();
+  });
+});
+
+describe("캐릭터 추가·삭제·이름·프롬프트 (스토어 액션)", () => {
+  beforeEach(() => {
+    useProjectStore.setState({
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+    });
+  });
+
+  it("추가하면 8개 동작 칸이 모두 '없음'이고 새 캐릭터가 선택된다", () => {
+    const id = useProjectStore.getState().addCharacter("기사", "a knight");
+    const st = useProjectStore.getState();
+    expect(st.characters).toHaveLength(1);
+    expect(st.characters[0].name).toBe("기사");
+    expect(st.characters[0].prompt).toBe("a knight");
+    expect(Object.keys(st.characters[0].clips).sort()).toEqual(
+      [
+        "base",
+        "death",
+        "directions",
+        "lie",
+        "sit",
+        "skill",
+        "sleep",
+        "walk",
+      ].sort(),
+    );
+    for (const clip of Object.values(st.characters[0].clips)) {
+      expect(clip.status).toBe("none");
+    }
+    expect(st.selectedCharacterId).toBe(id);
+  });
+
+  it("이름·프롬프트를 바꾼다", () => {
+    const id = useProjectStore.getState().addCharacter("기사", "a knight");
+    useProjectStore.getState().renameCharacter(id, "검사");
+    useProjectStore.getState().setCharacterPrompt(id, "a swordswoman");
+    const c = useProjectStore.getState().characters[0];
+    expect(c.name).toBe("검사");
+    expect(c.prompt).toBe("a swordswoman");
+  });
+
+  it("삭제하면 목록에서 사라지고, 선택된 캐릭터를 지우면 선택이 풀린다", () => {
+    useProjectStore.getState().addCharacter("기사", "");
+    const b = useProjectStore.getState().addCharacter("궁수", ""); // 추가 시 b가 선택됨
+    expect(useProjectStore.getState().selectedCharacterId).toBe(b);
+    useProjectStore.getState().removeCharacter(b);
+    const st = useProjectStore.getState();
+    expect(st.characters.map((c) => c.name)).toEqual(["기사"]);
+    expect(st.selectedCharacterId).toBeNull();
+  });
+
+  it("선택되지 않은 캐릭터를 지우면 선택이 유지된다", () => {
+    const a = useProjectStore.getState().addCharacter("기사", "");
+    const b = useProjectStore.getState().addCharacter("궁수", ""); // b가 선택됨
+    useProjectStore.getState().removeCharacter(a);
+    const st = useProjectStore.getState();
+    expect(st.characters.map((c) => c.name)).toEqual(["궁수"]);
+    expect(st.selectedCharacterId).toBe(b);
+  });
+});
+
+describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)", () => {
+  it("만듦: 생성 결과 경로·시트 규격을 기록하고 상태가 만듦이 된다", () => {
+    const c = newCharacter("기사", "");
+    const made = applyMarkGenerated(c, "walk", "D:\\out\\walk_sheet.png", WALK_SHEET);
+    const clip = made.clips.walk;
+    expect(clip.status).toBe("generated");
+    expect(clip.generatedPath).toBe("D:\\out\\walk_sheet.png");
+    expect(clip.sheet).toEqual(WALK_SHEET_FROM_T5);
+  });
+
+  it("승인: 승인본 경로·시트 규격·fps·반복을 기록하고 상태가 승인이 된다", () => {
+    const c = characterWith("walk", {
+      status: "generated",
+      generatedPath: "D:\\out\\walk_sheet.png",
+      sheet: WALK_SHEET,
+    });
+    const approved = applyApprove(
+      c,
+      "walk",
+      "D:\\out\\walk_approved.png",
+      WALK_SHEET,
+      10,
+      "pingpong",
+    );
+    const clip = approved.clips.walk;
+    expect(clip.status).toBe("approved");
+    expect(clip.approvedPath).toBe("D:\\out\\walk_approved.png");
+    expect(clip.sheet).toEqual(WALK_SHEET_FROM_T5);
+    expect(clip.fps).toBe(10);
+    expect(clip.loop).toBe("pingpong");
+  });
+
+  it("버리기: 만듦·승인 모두 없음으로 내려가고 경로·규격이 지워진다", () => {
+    const approved = characterWith("walk", {
+      status: "approved",
+      generatedPath: "g.png",
+      approvedPath: "a.png",
+      sheet: WALK_SHEET,
+      fps: 10,
+      loop: "once",
+    });
+    const discarded = applyDiscard(approved, "walk");
+    expect(discarded.clips.walk).toEqual({
+      status: "none",
+      generatedPath: null,
+      approvedPath: null,
+      sheet: null,
+      fps: DEFAULT_CLIP_FPS,
+      loop: DEFAULT_LOOP,
+    });
+  });
+
+  it("되돌림 금지 — 승인된 동작을 만듦으로 되돌리지 않는다(버리기로만)", () => {
+    const approved = characterWith("base", {
+      status: "approved",
+      generatedPath: "g.png",
+      approvedPath: "a.png",
+    });
+    const same = applyMarkGenerated(approved, "base", "new.png", null);
+    expect(same).toBe(approved); // 아무 것도 바뀌지 않는다
+    expect(same.clips.base.status).toBe("approved");
+    expect(same.clips.base.approvedPath).toBe("a.png");
+  });
+
+  it("없음에서 바로 승인 금지 — 전이는 없음→만듦→승인 한 길이다", () => {
+    const c = newCharacter("기사", "");
+    const same = applyApprove(c, "base", "a.png", null, 8, "loop");
+    expect(same).toBe(c);
+    expect(same.clips.base.status).toBe("none");
+  });
+
+  it("'준비 중' 동작(뒤의 다섯)에는 만듦·승인 기록이 생기지 않는다", () => {
+    const c = newCharacter("기사", "");
+    for (const id of ["death", "sit", "lie", "sleep", "skill"] as const) {
+      const made = applyMarkGenerated(c, id, "x.png", null);
+      const approved = applyApprove(made, id, "y.png", null, 8, "loop");
+      expect(approved).toBe(c);
+      expect(approved.clips[id].status).toBe("none");
+    }
+  });
+});
+
+describe("승인 경로 기록 — 스토어 액션 경유 (AC #1)", () => {
+  beforeEach(() => {
+    useProjectStore.setState({
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+    });
+  });
+
+  it("만듦→승인→버리기가 스토어에서 같게 흘러간다", () => {
+    const id = useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().markGenerated(id, "directions", "D:\\out\\dir.png", DIRECTIONS_SHEET);
+    expect(approvedFilePath(useProjectStore.getState().characters[0], "directions")).toBeNull();
+    useProjectStore.getState().approveClip(id, "directions", "D:\\out\\dir_ok.png", DIRECTIONS_SHEET, 8, "loop");
+    const c = useProjectStore.getState().characters[0];
+    expect(approvedFilePath(c, "directions")).toBe("D:\\out\\dir_ok.png");
+    expect(c.clips.directions.status).toBe("approved");
+    useProjectStore.getState().discardClip(id, "directions");
+    expect(approvedFilePath(useProjectStore.getState().characters[0], "directions")).toBeNull();
+    expect(useProjectStore.getState().characters[0].clips.directions.status).toBe("none");
+  });
+
+  it("존재하지 않는 캐릭터 id로 액션을 눌러도 아무 일도 없다", () => {
+    useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().approveClip("없는-id", "base", "a.png", null, 8, "loop");
+    expect(useProjectStore.getState().characters).toHaveLength(1);
+    expect(useProjectStore.getState().characters[0].clips.base.status).toBe("none");
+  });
+});
+
+describe("'파일 없음' 판정 (AC #2)", () => {
+  const notExists = () => false;
+  const exists = () => true;
+
+  it("승인 상태인데 파일이 없으면 '파일 없음'이다", () => {
+    const clip: Clip = {
+      status: "approved",
+      generatedPath: null,
+      approvedPath: "D:\\gone.png",
+      sheet: null,
+      fps: 8,
+      loop: "loop",
+    };
+    expect(isApprovedFileMissing(clip, notExists)).toBe(true);
+    expect(isApprovedFileMissing(clip, exists)).toBe(false);
+  });
+
+  it("승인 전(없음·만듦)에는 판정 대상이 아니다", () => {
+    const none: Clip = { status: "none", generatedPath: null, approvedPath: null, sheet: null, fps: 8, loop: "loop" };
+    const generated: Clip = { ...none, status: "generated", generatedPath: "g.png" };
+    expect(isApprovedFileMissing(none, notExists)).toBe(false);
+    expect(isApprovedFileMissing(generated, notExists)).toBe(false);
+  });
+
+  it("승인 상태인데 경로가 아예 없는 망가진 칸도 '파일 없음'으로 본다", () => {
+    const broken: Clip = { status: "approved", generatedPath: null, approvedPath: null, sheet: null, fps: 8, loop: "loop" };
+    expect(isApprovedFileMissing(broken, exists)).toBe(true);
+  });
+});
+
+describe("다음 동작 찾기 — 승인본이 다음 동작의 기준 한 장이 된다", () => {
+  it("아무 것도 없으면 첫 동작(기본)이고 기준 한 장도 없다", () => {
+    const r = nextClipFor(newCharacter("기사", ""));
+    expect(r).toEqual({ clipId: "base", referencePath: null });
+  });
+
+  it("기본을 승인하면 다음은 방향이고 기준 한 장은 기본 승인본이다", () => {
+    const c = characterWith("base", { status: "approved", approvedPath: "D:\\base_ok.png" });
+    expect(nextClipFor(c)).toEqual({
+      clipId: "directions",
+      referencePath: "D:\\base_ok.png",
+    });
+  });
+
+  it("기본·방향을 승인하면 다음은 걷기이고 기준은 방향 승인본이다", () => {
+    const c = characterWith("base", { status: "approved", approvedPath: "base.png" });
+    c.clips.directions = { ...c.clips.directions, status: "approved", approvedPath: "dir.png" };
+    expect(nextClipFor(c)).toEqual({ clipId: "walk", referencePath: "dir.png" });
+  });
+
+  it("기본→방향→걷기 전부 승인하면 다음은 없다(null) — '준비 중'은 절대 안 나온다", () => {
+    const c = newCharacter("기사", "");
+    for (const id of ["base", "directions", "walk"] as const) {
+      c.clips[id] = { ...c.clips[id], status: "approved", approvedPath: `${id}.png` };
+    }
+    expect(nextClipFor(c)).toBeNull();
+  });
+});
+
+describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)", () => {
+  const aSave = (): ProjectSave => {
+    const characters = [
+      characterWith("walk", {
+        status: "approved",
+        approvedPath: "D:\\walk_ok.png",
+        sheet: WALK_SHEET,
+        fps: 10,
+        loop: "pingpong",
+      }),
+    ];
+    return {
+      version: PROJECT_SAVE_VERSION,
+      characters,
+      selectedCharacterId: characters[0].id,
+      selectedClipId: "walk",
+    };
+  };
+
+  it("serialize → parse 왕복으로 캐릭터·동작 상태·선택이 보존된다", () => {
+    const save = aSave(); // uuid는 호출마다 바뀌므로 한 번 만든 것을 그대로 쓴다
+    const restored = parseProject(serializeProject(save));
+    expect(restored.characters).toEqual(save.characters);
+    expect(restored.selectedCharacterId).toBe(save.selectedCharacterId);
+    expect(restored.selectedClipId).toBe("walk");
+    expect(approvedFilePath(restored.characters[0], "walk")).toBe("D:\\walk_ok.png");
+  });
+
+  it("저장에 버전이 찍힌다", () => {
+    const parsed = JSON.parse(serializeProject(aSave())) as { version: number };
+    expect(parsed.version).toBe(PROJECT_SAVE_VERSION);
+    expect(PROJECT_SAVE_VERSION).toBe(1);
+  });
+
+  it("깨진 JSON이면 throw 하지 않고 빈 상태로 시작한다", () => {
+    expect(parseProject("{{{{깨짐")).toEqual(emptyProjectSave());
+    expect(parseProject("").characters).toEqual([]);
+  });
+
+  it("모르는 저장 버전은 믿지 않고 빈 상태로 시작한다", () => {
+    const json = JSON.stringify({ ...aSave(), version: 999 });
+    expect(parseProject(json)).toEqual(emptyProjectSave());
+  });
+
+  it("동작 칸이 일부 누락된 옛 저장은 빈 칸('없음')으로 채워 복원한다", () => {
+    const saved = aSave();
+    const partial = {
+      version: PROJECT_SAVE_VERSION,
+      characters: [
+        {
+          id: saved.characters[0].id,
+          name: saved.characters[0].name,
+          prompt: saved.characters[0].prompt,
+          clips: { walk: saved.characters[0].clips.walk }, // 나머지 7개 누락
+        },
+      ],
+      selectedCharacterId: saved.characters[0].id,
+      selectedClipId: "walk",
+    };
+    const restored = parseProject(JSON.stringify(partial));
+    expect(restored.characters).toHaveLength(1);
+    expect(approvedFilePath(restored.characters[0], "walk")).toBe("D:\\walk_ok.png");
+    expect(restored.characters[0].clips.base.status).toBe("none");
+    expect(restored.characters[0].clips.skill.status).toBe("none");
+    expect(restored.characters[0].clips.base.fps).toBe(DEFAULT_CLIP_FPS);
+  });
+
+  it("선택이 저장에 없는 캐릭터를 가리키면 선택만 풀고 내용은 살린다", () => {
+    const saved = aSave();
+    const json = JSON.stringify({ ...saved, selectedCharacterId: "사라진-id" });
+    const restored = parseProject(json);
+    expect(restored.selectedCharacterId).toBeNull();
+    expect(restored.characters).toHaveLength(1);
+  });
+});
