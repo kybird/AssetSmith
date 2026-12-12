@@ -214,3 +214,13 @@ body.resizer-active {
   padding: 8px 10px 0;
   font-size: 0.75rem;
 }
+
+/* ComfyUI 배지 — 누르면 설정 화면으로 (키보드 접근 포함). App.css .badge 무변경. */
+.toolbar .badge[role="button"] {
+  cursor: pointer;
+}
+
+.toolbar .badge[role="button"]:focus-visible {
+  outline: 2px solid #5b8def;
+  outline-offset: 2px;
+}

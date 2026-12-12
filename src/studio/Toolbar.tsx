@@ -74,7 +74,20 @@ export function Toolbar({
         </button>
       </div>
       <span className="toolbar-divider" />
-      <span className={badge}>ComfyUI {badgeText}</span>
+      <span
+        className={badge}
+        role="button"
+        tabIndex={0}
+        onClick={() => onScreen("settings")}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onScreen("settings");
+          }
+        }}
+      >
+        ComfyUI {badgeText}
+      </span>
       <button type="button" className="toolbar-btn" onClick={onOpenQueue}>
         큐 ▸ 대기 {queued} · 실행 {running}
       </button>
