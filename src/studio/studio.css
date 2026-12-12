@@ -172,3 +172,45 @@ body.resizer-active {
   color: #77808f;
   padding: 12px 6px;
 }
+
+
+/* 프로젝트 트리 행 — 기본 button 모양 대신 목록 행 (재작업 ②) */
+.tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 0.9rem;
+  color: #c9d1dc;
+}
+
+.tree-row:hover {
+  background: #232833;
+}
+
+.tree-label {
+  font-weight: 600;
+  color: #e6e6e6;
+  font-size: 0.9rem;
+}
+
+.tree-note {
+  font-size: 0.75rem;
+  color: #77808f;
+}
+
+.tree-hint {
+  padding: 8px 10px 0;
+  font-size: 0.75rem;
+}

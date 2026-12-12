@@ -20,6 +20,12 @@ export function clampLayout(l: StudioLayout): StudioLayout {
   };
 }
 
+/// 상태 → 실제 패널 크기(px) — 화면 바인딩과 검증이 함께 쓰는 순수 함수.
+/// (재작업 ①: 상태가 바뀌어도 화면 폭이 안 바뀌던 결함 — 바인딩은 이 반환값을 쓴다.)
+export function panelSizes(l: StudioLayout): StudioLayout {
+  return clampLayout(l);
+}
+
 const KEY = "studio.layout";
 
 export function readLayout(): StudioLayout {
@@ -27,7 +33,7 @@ export function readLayout(): StudioLayout {
     const raw = localStorage.getItem(KEY);
     if (raw === null) return { ...LAYOUT_DEFAULTS };
     const parsed = JSON.parse(raw) as Partial<StudioLayout>;
-    return clampLayout({
+    return panelSizes({
       left: typeof parsed.left === "number" ? parsed.left : LAYOUT_DEFAULTS.left,
       right: typeof parsed.right === "number" ? parsed.right : LAYOUT_DEFAULTS.right,
       bottom: typeof parsed.bottom === "number" ? parsed.bottom : LAYOUT_DEFAULTS.bottom,
@@ -39,7 +45,7 @@ export function readLayout(): StudioLayout {
 
 export function saveLayout(l: StudioLayout) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(clampLayout(l)));
+    localStorage.setItem(KEY, JSON.stringify(panelSizes(l)));
   } catch {
     // 저장 실패는 메모리 상태로만 유지 — 화면 동작은 계속된다.
   }
@@ -50,7 +56,7 @@ export function useStudioLayout(): [StudioLayout, (patch: Partial<StudioLayout>)
   const [value, setValue] = useState<StudioLayout>(readLayout);
   const set = (patch: Partial<StudioLayout>) => {
     setValue((cur) => {
-      const next = clampLayout({ ...cur, ...patch });
+      const next = panelSizes({ ...cur, ...patch });
       saveLayout(next);
       return next;
     });

@@ -9,6 +9,7 @@ type Props = {
   queued: number;
   running: number;
   onOpenQueue: () => void;
+  onExportTab: () => void;
 };
 
 const KINDS: { id: ScreenId; label: string }[] = [
@@ -29,6 +30,7 @@ export function Toolbar({
   queued,
   running,
   onOpenQueue,
+  onExportTab,
 }: Props) {
   const badge = !status
     ? "badge unknown"
@@ -77,7 +79,7 @@ export function Toolbar({
         큐 ▸ 대기 {queued} · 실행 {running}
       </button>
       <span className="toolbar-flex" />
-      <button type="button" className="toolbar-btn" onClick={onOpenQueue}>
+      <button type="button" className="toolbar-btn" onClick={onExportTab}>
         내보내기
       </button>
     </div>

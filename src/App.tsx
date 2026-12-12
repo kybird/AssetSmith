@@ -78,9 +78,10 @@ export default function App() {
         queued={queued}
         running={running}
         onOpenQueue={() => setDrawerOpen(true)}
+        onExportTab={() => setBottomTab("export")}
       />
       <div className="studio-main">
-        <aside className="studio-left">
+        <aside className="studio-left" style={{ width: layout.left }}>
           <div className="panel-tabs">
             <button
               type="button"
@@ -100,11 +101,14 @@ export default function App() {
           {leftTab === "project" ? (
             <ProjectTree onScreen={setScreen} />
           ) : isMakeScreen ? (
-            <MethodsRow
-              screen={screen as "icons"}
-              selected={null}
-              onSelect={() => setScreen(screen)}
-            />
+            <>
+              <MethodsRow
+                screen={screen as "icons"}
+                selected={null}
+                onSelect={() => setScreen(screen)}
+              />
+              <p className="muted">방법 선택은 다음 단계에서 인스펙터와 연결됩니다.</p>
+            </>
           ) : (
             <p className="muted">이 화면에는 방법 카드가 없다.</p>
           )}
@@ -137,7 +141,7 @@ export default function App() {
           )}
         </main>
         <PanelResizer axis="x" onDelta={(d) => setLayout({ right: layout.right - d })} />
-        <aside className="studio-right">
+        <aside className="studio-right" style={{ width: layout.right }}>
           <p className="inspector-placeholder">인스펙터 — 다음 단계에서 채워집니다</p>
         </aside>
       </div>
