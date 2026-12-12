@@ -150,17 +150,44 @@ pub fn map_error_to_action(
 
 // ── 입력 보호 계약 ────────────────────────────────────────────────────
 
-/// 경로 비교 정규화 — verbatim 접두(`\\?\`) 제거. canonicalize 성공 결과는
-/// verbatim(`\\?\C:\...`)인데 폴백 원문 경로는 평문이라, starts_with 접두
-/// 비교가 접두 불일치로 **항상 실패했다**(출력이 아직 없어 canonicalize가
-/// 폴백하는 실사 공통 상황에서 겹침 검사가 조용히 통과 — Case 47, 구멍 테스트
-/// 케이스 2가 발견). 비교 전 양변을 평문으로 통일한다.
+/// 경로 비교 정규화 — verbatim 접두(`\\?\`) 제거 + Windows 대소문자 통일.
+///
+/// (1) 접두: canonicalize 성공 결과는 verbatim(`\\?\C:\...`)인데 폴백 원문 경로는
+/// 평문이라, starts_with 접두 비교가 접두 불일치로 **항상 실패했다**(출력이
+/// 아직 없어 canonicalize가 폴백하는 실사 공통 상황에서 겹침 검사가 조용히
+/// 통과 — Case 47, 구멍 테스트 케이스 2가 발견). 접두를 벗겨 비교한다.
+///
+/// (2) 대소문자(Windows만): Windows 경로는 대소문자 비구분 FS다 — 비교만
+/// 소문자로 통일한다. **거짓 음성(같은 파일 다른 표기 놓침)이 사라지고,
+/// 거짓 양성은 생기지 않는다** — 대소문자만 다른 두 경로는 Windows에서
+/// 같은 파일이므로 병합이 옳다. unix는 대소문자 구분 FS라 접지 않는다
+/// (결정: 비교 전용 소문자화 — 표시·저장 경로는 원문 유지).
 fn normalize_for_compare(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
+    let plain = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    };
+    #[cfg(windows)]
+    let plain = plain.to_lowercase();
+    PathBuf::from(plain)
+}
+
+/// 겹침 판정 공유 — 3분기(동일·출력이 입력 내부·입력을 포함) 중 걸리는 사유.
+fn overlap_reason(resolved_out: &Path, input_n: &Path) -> Option<String> {
+    if input_n == resolved_out {
+        return Some("입력과 겹친다 — 자기 복제 방지".into());
     }
-    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+    // 출력이 입력의 하위 디렉터리인 경우도 겹침.
+    if resolved_out.starts_with(input_n) {
+        return Some("입력 디렉터리 내부에 있다 — 자기 복제 방지".into());
+    }
+    // 입력이 출력의 하위 디렉터리인 경우(출력 디렉터리가 입력을 포함).
+    if input_n.starts_with(resolved_out) {
+        return Some("입력 파일을 포함한다 — 자기 복제 방지".into());
+    }
+    None
 }
 
 /// 복구 루프 입력 보호 — sha256 지문 선행 + 출력 겹침 거절 (조사 E 계약).
@@ -212,21 +239,37 @@ impl InputGuard {
         );
         for input in &self.resolved_paths {
             let input_n = normalize_for_compare(input);
-            if input_n == resolved_out {
+            if let Some(reason) = overlap_reason(&resolved_out, &input_n) {
                 return Err(format!(
-                    "출력 {output:?}이 입력 {input:?}과 겹친다 — 자기 복제 방지 (생성 전 거절)"
+                    "출력 {output:?} — {reason} (입력 {input:?}, 생성 전 거절)"
                 ));
             }
-            // 출력이 입력의 하위 디렉터리인 경우도 겹침.
-            if resolved_out.starts_with(&input_n) {
+        }
+        Ok(())
+    }
+
+    /// 출력 기록 직후 재검증 — **정션 경유 간접 겹침**의 마지막 방어선.
+    ///
+    /// 생성 전 비교([check_output_overlap])는 원문 경로만 본다: 출력 경로가
+    /// 나중에 정션을 경유해 입력과 같은 실경로로 이어지는 간접 겹침은 원문
+    /// 비교로 못 잡는다. 기록 직후 canonicalize하면 정션·심링크가 해소된
+    /// 실경로가 드러나므로 같은 3분기 비교로 잡는다.
+    ///
+    /// 호출 계약: 딜리버러블 기록 직후 호출. Err이면 **호출자가 이번에 쓴
+    /// 출력만 되돌린다** — 입력 파일은 절대 지우지 않는다(지문으로 무결성
+    /// 재확인 가능). 찾은 겹침은 조용히 넘기지 않고 보고한다.
+    pub fn verify_output_after_write(&self, output: &Path) -> Result<(), String> {
+        let resolved = output.canonicalize().map_err(|e| {
+            format!(
+                "재검증 대상 출력이 없다 — 기록 직후 호출 계약 위반: {output:?}: {e}"
+            )
+        })?;
+        let resolved_out = normalize_for_compare(&resolved);
+        for input in &self.resolved_paths {
+            let input_n = normalize_for_compare(input);
+            if let Some(reason) = overlap_reason(&resolved_out, &input_n) {
                 return Err(format!(
-                    "출력 {output:?}이 입력 디렉터리 {input:?} 내부에 있다 — 자기 복제 방지"
-                ));
-            }
-            // 입력이 출력의 하위 디렉터리인 경우(출력 디렉터리가 입력을 포함).
-            if input_n.starts_with(&resolved_out) {
-                return Err(format!(
-                    "출력 디렉터리 {output:?}이 입력 파일 {input:?}을 포함한다 — 자기 복제 방지"
+                    "출력 {output:?}(실경로 {resolved:?}) — {reason} (입력 {input:?}, 기록 후 재검증)"
                 ));
             }
         }
@@ -666,6 +709,100 @@ mod tests {
             .expect_err("입력 파일 경로 아래 출력은 거절");
         assert!(err2.contains("내부"), "{err2}");
 
+        // 대소문자(Windows) — 같은 파일 다른 표기는 Windows에서 같은 경로다.
+        // 접지 않으면 폴백 비교에서 거짓 음성(놓침)이 생긴다 (카드 ③ 결정).
+        #[cfg(windows)]
+        {
+            let case_variant = dir.join("IN.PNG").join("inner").join("out.png");
+            let err3 = guard
+                .check_output_overlap(&case_variant)
+                .expect_err("대소문자만 다른 입력 경로 아래 출력도 거절");
+            assert!(err3.contains("내부"), "{err3}");
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 정션 경유 간접 겹침(Windows) — 생성 전 원문 비교로 못 잡는 케이스.
+    /// 출력 경로가 정션을 통해 입력과 같은 실경로로 이어지면 기록 직후
+    /// 재검증(verify_output_after_write)이 canonicalize로 잡는다.
+    #[cfg(windows)]
+    #[test]
+    fn junction_indirect_overlap_caught_after_write() {
+        let dir = std::env::temp_dir().join(format!("asm-rec-jio-{}", std::process::id()));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let input = real.join("in.png");
+        std::fs::write(&input, b"precious input").unwrap();
+        let mut guard = InputGuard::new();
+        let input_hash = guard.fingerprint(&input).unwrap();
+
+        // 생성 전 — 정션이 아직 없으니 원문 비교로는 깨끗하다(간접 겹침의 함정).
+        let outj = dir.join("outj");
+        assert!(guard.check_output_overlap(&outj).is_ok());
+
+        // 정션 설치 — 출력 디렉터리가 입력 폴더를 가리킨다.
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &format!("\\\\?\\{}", outj.display()),
+                &format!("\\\\?\\{}", real.display()),
+            ])
+            .output()
+            .expect("mklink 실행");
+        assert!(out.status.success(), "정션 생성 실패: {}", String::from_utf8_lossy(&out.stderr));
+
+        // 케이스 1 — 출력이 정션을 통해 입력 파일 자체에 착지 → 자기 복제 거절.
+        let err = guard
+            .verify_output_after_write(&outj.join("in.png"))
+            .expect_err("정션 경유 자기 복제는 기록 직후 잡혀야 한다");
+        assert!(err.contains("기록 후 재검증"), "{err}");
+
+        // 케이스 2 — 출력 디렉터리가 입력을 포함하는 실경로 → 거절.
+        let err2 = guard
+            .verify_output_after_write(&outj)
+            .expect_err("정션 경유 입력 포함 디렉터리도 잡혀야 한다");
+        assert!(err2.contains("포함"), "{err2}");
+
+        // 롤백 계약 — 되돌리는 대상은 이번에 쓴 출력뿐. 입력은 절대 지우지 않는다:
+        // Err 수순 후 출력 제거 → 입력은 지문 그대로 살아있다.
+        // (테스트에선 정션이 출력이었으므로 rmdir로 정션만 제거 — 대상 내용물 무손상)
+        let rm = std::process::Command::new("cmd")
+            .args(["/C", "rmdir", &format!("\\\\?\\{}", outj.display())])
+            .output()
+            .expect("rmdir 실행");
+        assert!(rm.status.success(), "정션 제거 실패: {}", String::from_utf8_lossy(&rm.stderr));
+        assert!(!outj.exists(), "정션만 제거됐다");
+        assert!(input.exists(), "입력 파일은 절대 지워지지 않는다");
+        assert_eq!(
+            guard.fingerprint(&input).unwrap(),
+            input_hash,
+            "입력 무결성 유지"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 재검증 기본 — 겹침 없는 정상 출력은 Ok, 없는 출력은 계약 위반 loud.
+    #[test]
+    fn verify_after_write_normal_and_missing() {
+        let dir = std::env::temp_dir().join(format!("asm-rec-va-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.png");
+        std::fs::write(&input, b"data").unwrap();
+        let mut guard = InputGuard::new();
+        guard.fingerprint(&input).unwrap();
+
+        let output = dir.join("out").join("result.png");
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(&output, b"generated").unwrap();
+        assert!(guard.verify_output_after_write(&output).is_ok());
+
+        // 기록 직후 호출 계약 — 없는 경로는 loud(호출 순서 실수를 잡는다).
+        let missing = dir.join("out").join("never-written.png");
+        let err = guard.verify_output_after_write(&missing).unwrap_err();
+        assert!(err.contains("기록 직후 호출 계약"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
