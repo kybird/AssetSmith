@@ -186,6 +186,8 @@ type Character = {
 | 2 | 리그 편집기 — 뼈 배치·계층·파츠 연결 |
 | 3 | 키프레임 타임라인과 동작 템플릿 |
 | 4 | 굽기 — 프레임 렌더·픽셀 정합·시트·Unity 클립 |
+| 5 | 리깅 기본 자세 — A-포즈 생성(정자세·단색 배경) — 14절 |
+| 6 | 파츠 세트 — 관절 겹침 채움·부위별 묶음 내보내기 — 14절 (선택) |
 
 ## 13. 다시 그리기 — 부분 재생성과 포즈 조건 (2026-12-12 사용자: "controlnet 이런게 뼈대 아니었나?? 원하는 부분만 재생성하고 이런 기능도 필요해")
 
@@ -223,3 +225,49 @@ type Character = {
 | 2 | 뷰포트 마스크 도구 — 브러시·사각형·부위 선택 | 캐릭터 스튜디오 결합 |
 | 3 | 다시 그리기 — 뒤 단 명령·인스펙터 섹션·후보·승인 | 1, 2 |
 | 4 | 포즈 조건 재그림 — 뼈대 포즈 → 뼈대 그림 → ControlNet | 리그 편집기, 3, ControlNet 가중치 승인 |
+| 5 | 포즈 시퀀스 일괄 재그림 — 모션 뼈대 출처·참조 일관성·배치 — 14절 | 4, 참조 어댑터 가중치 승인 |
+
+## 14. 참고 파이프라인 반영 — 파츠 분리형·포즈 제어형 (2026-12-12 사용자 제공 자료)
+
+사용자가 준 자료는 ComfyUI 로 2D 뼈대 애니메이션을 만드는 두 갈래를 정리한 것이다. 요지: **ComfyUI 는 게임 엔진에 바로 올리는 뼈대 데이터(.json·.skel)를 구워 주지 않는다** — 리깅하기 좋은 정자세 원화와 파츠 분리(1번), 또는 포즈 뼈대로 프레임을 일괄 생성(2번)을 맡는다.
+
+### 14.1 대응표
+
+| 참고 자료 | 우리 계획 | 상태 |
+|---|---|---|
+| 1 — A-포즈 정자세 생성(팔다리가 몸통에서 떨어짐·단색 배경) | **신규** — 리깅 기본 자세 카드 | 반영 |
+| 1 — 파츠 분할(머리·몸·상완·하완·손·허벅지·종아리·발 투명 PNG) | 리그 재료 실증(12절) — 관절 좌표·파츠 분리 | 있음. 입력을 A-포즈로 바꿈 |
+| 1 — 관절 연결부 인페인트(꺾었을 때 구멍 방지) | **신규** — 파츠 세트 카드(13.2 부분 재생성 뒤) | 반영 |
+| 1 — 외부 툴 리깅(Spine·Unity 2D Animation·Godot·DragonBones) | 파츠 묶음 내보내기(Unity 2D Animation 용) — **선택**. 기본은 스튜디오 안에서 뼈대·키프레임(12절) | 반영(선택) |
+| 2 — 모션 뼈대 준비(Blender 마네킹 렌더 / 참고 영상 → DWPose) | 스튜디오 리그가 그 역할(12절) + **출처 2종 추가** | 반영 |
+| 2 — 일관성(원본 1장 참조 IP-Adapter·FLUX Redux + 프레임별 DWPose ControlNet 일괄) | 포즈 조건 재그림(13.3) + **포즈 시퀀스 일괄 재그림 카드** | 반영 |
+| 2 — 후처리·시트 패킹(RMBG·SpriteSheetMaker) | 기존 Rust 파이프라인(누끼·크기 정합·등록·시트·Unity 클립)이 그대로 맡는다 | 있음 — 워크플로 고정 |
+
+### 14.2 정한 것
+
+- **뼈대 편집은 스튜디오가 한다.** 참고 자료는 리깅을 외부 툴로 넘기지만, 우리는 뼈대 에디터·키프레임을 스튜디오 안에 둔다(12절). 2번 갈래의 '모션 뼈대 시퀀스'를 만들 도구가 어차피 필요하고, 1번 갈래도 뼈대 초안(관절 좌표)을 화면에서 고칠 곳이 필요하다.
+- **실시간 뼈대(Unity 2D Animation)는 선택 출력.** 기본 출력은 지금처럼 시트 + Unity 클립(워크플로 고정). 게임에 런타임 뼈대를 넣을 때는 파츠 묶음을 내보내 유니티에서 리깅한다.
+- **리깅 입력은 A-포즈.** 관절이 겹치는 자세(팔을 내린 기본 한 장)로는 뼈대·파츠 분리가 안 된다. 조사에서 만든 정면 기사(`docs/reference/rig-trial/input-illustration.png`)도 팔을 내리고 다리를 모아 A-포즈 생성이 따로 필요하다.
+- **파츠는 관절 여백을 두고 채운다.** 가려진 부분(겨드랑이·팔꿈치 안쪽·무릎 뒤)을 인페인트로 채워 뼈를 꺾어도 구멍이 안 보이게 한다.
+
+### 14.3 우리 환경 — 있는 것·없는 것 (2026-12-12 `/object_info` 1,837 노드·`models` 폴더 확인, 조사 문서 `docs/reference/research/2026-12-12-rig-materials-trial.md`)
+
+| 기능 | 노드 | 가중치 |
+|---|---|---|
+| 관절 좌표 | `DWPreprocessor` → `SavePoseKpsAsJsonFile` (comfyui_controlnet_aux) | **없음** — yolox_l.onnx 217MB + dw-ll_ucoco_384.onnx 134MB |
+| 부위 마스크 | `BodySegment` (comfyui-rmbg, 12클래스 — 팔·다리는 통째) | **없음** — deeplabv3p-resnet50-human.onnx 47MB (CC0) |
+| 부위 세분화(상완/전완·허벅지/종아리) | SAM3_Detect (comfyui-easy-sam3) | **없음** — sam3.pt 3.45GB (Meta 커스텀·gated) |
+| 투명 분리 생성 | `easy kSamplerLayerDiffusion` 등 (ComfyUI-Easy-Use) | 미확인 |
+| 누끼 | `RMBG`·`BiRefNetRMBG` (comfyui-rmbg), 핵심 `RemoveBackground` | `models/background_removal` 비어 있음 |
+| 포즈 조건 | `ControlNetLoader`·`ControlNetApplyAdvanced`·`SetUnionControlNetType` | **없음** — `models/controlnet` 비어 있음 |
+| 참조 일관성 | `easy ipadapterApply*` (Easy-Use 래퍼), `StyleModelLoader`·`StyleModelApply` | **없음** — `models/ipadapter` 폴더 없음, `clip_vision`·`style_models` 비어 있음 |
+| 부분 재생성 | `VAEEncodeForInpaint`·`InpaintModelConditioning`·마스크 노드·`InpaintCropImproved`/`InpaintStitchImproved` | **불필요** — 지금 그대로 가능 |
+| 시트 패킹 | `ImageConcatMulti` 등 | 우리 Rust 파이프라인을 쓴다 |
+
+- 가중치는 전부 **사용자 승인 뒤에만** 받는다. 리그 재료 최소 세트는 약 380MB(위 관절 좌표 2개 + 부위 마스크 1개).
+- ComfyUI-Magos-Nodes 는 검출이 아니라 **편집·리타게팅·렌더** 팩이고(WanAnimatePreprocess 가중치 전제), ComfyUI-See-through 는 일러스트 한 장을 의미 레이어(약 24층)로 분해하는 것으로 리그 파츠 단위가 아니다 — 둘 다 이번 계획에서 쓰지 않는다(README 근거, 코드 미확인).
+
+### 14.4 갱신된 만들 순서
+
+- **리그**: 1 재료 실증 → 2 리깅 기본 자세(A-포즈) → 3 편집기 → 4 키프레임·템플릿 → 5 굽기 · 파츠 세트는 재료 실증 + A-포즈 + 다시 그리기(3번) 뒤.
+- **다시 그리기**: 1 부분 재생성 실증 → 2 마스크 도구 → 3 뒤 단·인스펙터 → 4 포즈 조건 재그림 → 5 포즈 시퀀스 일괄 재그림.
