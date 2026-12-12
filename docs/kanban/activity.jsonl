@@ -253,3 +253,7 @@
 {"ts":"2026-12-12T08:03:08.442Z","action":"created","title":"리그 편집기 — 뼈 배치·계층·파츠 연결"}
 {"ts":"2026-12-12T08:03:08.666Z","action":"created","title":"키프레임 타임라인과 동작 템플릿"}
 {"ts":"2026-12-12T08:03:08.922Z","action":"created","title":"굽기 — 프레임 렌더·픽셀 정합·시트·Unity 클립"}
+{"ts":"2026-12-12T08:12:30.006Z","action":"claimed","title":"실전 투입","actor":"worker-rig"}
+{"ts":"2026-12-12T08:13:46.129Z","action":"unpicked","title":"실전 투입","detail":"오작업 방지 — worker-rig가 카드 지정 없이 pick 하여 이 카드를 집었다. 담당 카드는 '리그 재료 실증 — 관절 좌표·파츠 분리'이며 이 카드는 사용자 회신 대기 중이므로 즉시 todo로 되돌린다."}
+{"ts":"2026-12-12T08:13:48.330Z","action":"claimed","title":"리그 재료 실증 — 관절 좌표·파츠 분리","actor":"worker-rig"}
+{"ts":"2026-12-12T08:15:23.831Z","action":"claimed","title":"스튜디오 뼈대 — 툴바·4영역·패널 리사이즈·공통 스타일","actor":"worker"}
