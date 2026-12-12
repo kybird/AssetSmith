@@ -25,6 +25,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Viewport } from "./Viewport";
 import { ViewportControls } from "./ViewportControls";
+import { MaskTool } from "./MaskTool";
+import type { MaskResult } from "./mask";
 import {
   frameCount,
   initialPlayback,
@@ -136,6 +138,13 @@ type StudioApi = {
   image: string | null;
   spec: SheetSpec;
   statusLine: string;
+  // 마스크 도구 — '기본' 승인본 위에서 다시 그릴 부분을 고른다(설계 §13.2).
+  // 결과(maskPng·넓이 %)는 다음 카드('뒤 단 명령·인스펙터 섹션')가 쓴다.
+  maskOpen: boolean;
+  openMaskTool: () => void;
+  closeMaskTool: () => void;
+  maskResult: MaskResult | null;
+  setMaskResult: (r: MaskResult | null) => void;
   // 후보 띠 — 이번 작업에서 나온 결과(클릭하면 크게 본다)
   candidates: Candidate[];
   selectedCandidateId: string | null;
@@ -204,6 +213,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   // 재생·보기 상태 — 부모(이 컨테이너)만이 갖는다.
   const [playback, setPlayback] = useState<Playback>(initialPlayback(0));
   const [view, setView] = useState<ViewOptions>({ zoom: "fit", background: "checker", grid: null, onion: false });
+
+  // 마스크 도구 상태 — 일회성 도구라 캐릭터 데이터에 저장하지 않는다(지시서).
+  // 편집 결과(maskPng·넓이 %)만 컨텍스트에 남겨 다음 카드가 쓴다.
+  const [maskOpen, setMaskOpen] = useState(false);
+  const [maskResult, setMaskResult] = useState<MaskResult | null>(null);
 
   // 후보 — 이번 세션에서 만든 결과(클릭하면 크게 본다).
   const [candidatesMap, setCandidatesMap] = useState<Record<string, Candidate[]>>({});
@@ -278,6 +292,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setSelectedCandidateId(null);
     setProgress(null);
     setStageText(null);
+    setMaskOpen(false); // 마스크 편집도 대상이 바뀌면 닫는다 — 다른 그림 위에 겹쳐 두지 않게
+    setMaskResult(null);
     const ch = characters.find((c) => c.id === selectedCharacterId) ?? null;
     if (!ch) {
       setPlayback(initialPlayback(0));
@@ -700,6 +716,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     image,
     spec,
     statusLine,
+    maskOpen,
+    openMaskTool: () => setMaskOpen(true),
+    closeMaskTool: () => setMaskOpen(false),
+    maskResult,
+    setMaskResult,
     candidates,
     selectedCandidateId,
     selectCandidate: setSelectedCandidateId,
@@ -744,16 +765,49 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
 export function CharacterCenter() {
   const s = useStudio();
   const count = frameCount(s.spec);
+  // 마스크 도구는 '기본' 동작의 승인본이 살아 있을 때만 연다 — 부분 재생성은 항상
+  // 기본 한 장 위에서 한다(설계 §13.2·카드 설계 결정). 후보를 크게 보고 있을 때는
+  // 승인본이 아니므로 열지 않는다.
+  const baseApprovedPath = s.character?.clips.base.approvedPath ?? null;
+  const maskAvailable =
+    s.clipId === "base" &&
+    baseApprovedPath !== null &&
+    s.selectedCandidateId === null &&
+    s.verifiedExists(baseApprovedPath);
   return (
     <div className={s.genBusy ? "viewport-stack viewport-stack--gen" : "viewport-stack"}>
-      <Viewport
-        image={s.image}
-        sheet={s.spec}
-        playback={s.playback}
-        onPlayback={s.onPlayback}
-        view={s.view}
-        onView={s.onView}
-      />
+      {s.maskOpen && s.image ? (
+        <MaskTool
+          image={s.image}
+          spec={s.spec}
+          playback={s.playback}
+          onPlayback={s.onPlayback}
+          view={s.view}
+          onView={s.onView}
+          // 부위 데이터(리그 재료)는 아직 없다 — 리그 편집기 카드가 채운다. 지금은
+          // '없을 때'가 정답: 부위 목록·안내가 모두 보이지 않는다(AC#3).
+          parts={[]}
+          onApply={(r) => {
+            s.setMaskResult(r);
+            s.log(
+              "마스크",
+              r
+                ? `다시 그릴 부분을 골랐다 — 넓이 ${r.areaPercent.toFixed(1)}%`
+                : "고른 부분을 비우고 닫았다",
+            );
+          }}
+          onClose={s.closeMaskTool}
+        />
+      ) : (
+        <Viewport
+          image={s.image}
+          sheet={s.spec}
+          playback={s.playback}
+          onPlayback={s.onPlayback}
+          view={s.view}
+          onView={s.onView}
+        />
+      )}
       {/* 만드는 중 (정정 4건) — 빈 상태 글 대신 단계 글·진행 막대를 뷰포트 안
           위쪽 가운데에 얹는다. 이미 있는 시트는 가리지 않게 위쪽에만. */}
       {s.genBusy && (
@@ -762,13 +816,23 @@ export function CharacterCenter() {
           {s.progress && <ProgressBar p={s.progress} />}
         </div>
       )}
-      <ViewportControls
-        playback={s.playback}
-        onPlayback={s.onPlayback}
-        view={s.view}
-        onView={s.onView}
-        count={count}
-      />
+      {/* 마스크 열기 단추 — 뷰포트 컨트롤 위 한 줄(설계 §13.2). 편집 중에는 숨긴다. */}
+      {!s.maskOpen && maskAvailable && (
+        <div className="mask-open-row">
+          <button type="button" className="mask-btn" onClick={s.openMaskTool}>
+            다시 그릴 부분 고르기
+          </button>
+        </div>
+      )}
+      {!s.maskOpen && (
+        <ViewportControls
+          playback={s.playback}
+          onPlayback={s.onPlayback}
+          view={s.view}
+          onView={s.onView}
+          count={count}
+        />
+      )}
       {s.statusLine !== "" && <p className="muted vp-status">{s.statusLine}</p>}
       <div className="candidate-strip-wrap">
         <div className="candidate-head">

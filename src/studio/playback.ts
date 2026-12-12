@@ -176,6 +176,29 @@ export function fitZoom(
   return raw >= 1 ? Math.max(1, Math.floor(raw)) : raw;
 }
 
+/** 프레임 배치 — 캔버스 안에서 내용물이 그려지는 사각형(가운데 정렬·정수 반올림).
+ *  drawFrame 이 쓰는 계산을 그대로 내보낸 것 — 뷰포트 위에 겹쳐 그리는 부품
+ *  (마스크 도구 오버레이)이 같은 좌표계를 써야 흐림·어긋남이 없다(마스크 도구 카드).
+ *  drawFrame 의 동작·시그니처 변경은 없다 — 같은 식을 함수 하나로 묶었을 뿐이다. */
+export type FramePlacement = { dx: number; dy: number; dw: number; dh: number };
+
+export function framePlacement(
+  canvasW: number,
+  canvasH: number,
+  contentW: number,
+  contentH: number,
+  zoom: number,
+): FramePlacement {
+  const dw = Math.max(1, Math.round(contentW * zoom));
+  const dh = Math.max(1, Math.round(contentH * zoom));
+  return {
+    dx: Math.round((canvasW - dw) / 2),
+    dy: Math.round((canvasH - dh) / 2),
+    dw,
+    dh,
+  };
+}
+
 // --- 그리기 (context 주입 — vitest 는 가짜 context 로 단언한다) ---
 
 const CHECKER_TILE = 16;
@@ -222,10 +245,7 @@ export function drawFrame(
 
   const contentW = spec ? spec.cell : image.width;
   const contentH = spec ? spec.cell : image.height;
-  const dw = Math.max(1, Math.round(contentW * zoom));
-  const dh = Math.max(1, Math.round(contentH * zoom));
-  const dx = Math.round((canvasW - dw) / 2);
-  const dy = Math.round((canvasH - dh) / 2);
+  const { dx, dy, dw, dh } = framePlacement(canvasW, canvasH, contentW, contentH, zoom);
 
   if (view.onion && spec) {
     const prev = frameRect(spec, frame - 1, row);
