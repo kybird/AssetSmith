@@ -12,8 +12,9 @@
 //! - **walk/run은 experimental 어휘 원칙**: 모션 QA(gait) 통과 전까지
 //!   experimental로 보고하고 조용히 승격하지 않는다(2차 조사 ②, M5 연결).
 //! - QA 판정 어휘 3종 **pass / best-effort / experimental**.
-//! - gait(보폭) 검출: contact↔passing 차이 비율 **40% 미만이면 경고** —
-//!   걷기로 안 보이는 시트. 모션 presence 1% 미만이면 정지 시트나 다름없다.
+//! - gait(보폭) 검출: contact↔passing 차이 비율 **15% 미만이면 경보** —
+//!   걷기로 안 보이는 시트(32px 실측 보정 — M5, 구값 40은 오경보 9/9). 모션
+//!   presence 1% 미만이면 정지 시트나 다름없다.
 //! - 등록 오차 **≤1px**: register_row_frames(상체 65%·dx±8/dy±3, 1px 그래뉼러)
 //!   후 발(하부 25%) 무게중심 드리프트로 측정한다.
 //! - shared 팔레트는 시트 전체 16프레임이 하나 — T4의 컷별 독립과 반대.
@@ -43,9 +44,14 @@ impl Verdict {
     }
 }
 
-/// gait 경고 문턱 — contact↔passing 차이 비율 40% 미만이면 걷기로 안 보인다.
-pub const GAIT_DIFF_WARN: i64 = 40;
+/// gait 경보 문턱 — contact↔passing 차이 비율 15% 미만이면 걷기로 안 보인다.
+/// **32px 실측 보정 (M5, 2026-12-12)**: 구값 40은 걷기로 확인된 시트 9장 전부를
+/// 경고했다(오경보 9/9 — 최소행 gait 16~35). 걷기 시트 최소행 분포 16~35 vs
+/// 정지 시트 0 → 15로 보정(걷기 최저 16 아래 마진). 한계: 정지 표본 1장 —
+/// 분리력은 본 표본 안에서만 증명. 정지 표본이 쌓이면 재검증할 것 (Case 46).
+pub const GAIT_DIFF_WARN: i64 = 15;
 /// 모션 presence 최저 — 1% 미만이면 정지 시트나 다름없다 (카드 Notes).
+/// 32px 실측(M5): 걷기 시트 presence 8~24 vs 정지 시트 0 — 1%로 분리 확인, 유지.
 pub const MOTION_PRESENCE_MIN: i64 = 1;
 
 /// 프롬프트 걷기 접미사 — 4walk LoRA 학습 어휘 순서(down/left/right/up =
@@ -116,7 +122,7 @@ pub struct RowVerdict {
     pub max_pair_diff: i64,
     /// 프레임 간 변화 존재 비율(%) — 1% 미만이면 정지 시트.
     pub motion_presence: i64,
-    /// 40% 미만 경고 — 걷기로 안 보이는 시트.
+    /// 40%→15% 보정된 경보 — 걷기로 안 보이는 시트.
     pub gait_warn: bool,
     /// 정지 시트 경고 (presence < 1%).
     pub still_warn: bool,
@@ -165,6 +171,269 @@ pub struct T5Report {
 struct RegisteredRow {
     direction: Direction,
     frames: Vec<(usize, usize, Vec<u8>)>,
+}
+
+// ── M5 4walk 품질 한계 (카드 발령 2026-12-12) ──────────────────────────
+
+/// 시트 한 장이 **사용 가능**인 조건 5항목 (M5 카드 ① — 명문화):
+/// (a) 4행이 서로 다른 방향 — 육안
+/// (b) 행 안에서 프레임마다 다리·자세가 달라 걷기로 보임 — 육안
+/// (c) 16프레임 신원 일관 — 육안
+/// (d) 등록 오차 1px 이하 — 자동 (report.registration 최대 드리프트)
+/// (e) 배경 투명(녹색 잔존 0) — 자동 ([green_residue_px] == 0)
+/// 보수 규칙: (a)(b)(c)가 애매하면 사용 불가로 센다. 생성 실패·시트 아닌
+/// 출력도 사용 불가. 수율 = 사용 가능 장수 / 12.
+/// 판정: 수율 ≥ 50% → T5 유지, 미만 → T5 비활성 폴백 (오케스트레이터 지정값 —
+/// 다른 값이 합리적이라는 데이터가 나오면 제안·사유를 별도 기록).
+pub const M5_YIELD_KEEP_PCT: usize = 50;
+
+// ── T5 폴백 장치 (M5 카드 ⑤) ────────────────────────────────────────────
+
+/// M5 수율 판정 기본값 — 12시드 실측으로 확정 (Case 46).
+/// 실측: 사용 가능 9/12 = 75% ≥ 50% → **T5 유지**.
+pub const T5_DEFAULT_ENABLED: bool = true;
+/// M5 수율 판정 사유 — 카드 노트·Case 46과 일치.
+pub const T5_DEFAULT_REASON: &str =
+    "M5 12시드 실측 수율 9/12(75%) ≥ 50% — T5 유지 (불가 3: 클로즈업 스케일 결함 2·매트 실패 1)";
+/// walk_status 상한 — M5 수율 통과 시 best-effort까지만 (pass는 사용자 육안
+/// 확인 후). false면 experimental 유지 (조용한 승격 금지 원칙 유지).
+pub const T5_M5_YIELD_PASSED: bool = true;
+
+/// T5 게이트 상태 — 켜짐/꺼짐과 사유. <app_data_dir>/t5_enabled.json 으로
+/// 영속화하며 파일이 없으면 [T5_DEFAULT_ENABLED]를 따른다 (기본값 = M5 판정).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct T5Gate {
+    pub enabled: bool,
+    pub reason: String,
+    pub default_applied: bool,
+}
+
+fn gate_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("t5_enabled.json")
+}
+
+/// 게이트 상태 읽기 (디렉터리 주입 — 테스트가 임시 디렉터리를 쓴다).
+pub fn t5_gate_state_in(dir: &std::path::Path) -> T5Gate {
+    match std::fs::read_to_string(gate_file(dir)) {
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(v) => T5Gate {
+                enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(T5_DEFAULT_ENABLED),
+                reason: v
+                    .get("reason")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("(사유 미기록)")
+                    .to_string(),
+                default_applied: false,
+            },
+            Err(_) => T5Gate {
+                enabled: T5_DEFAULT_ENABLED,
+                reason: format!("{T5_DEFAULT_REASON} (게이트 파일 파싱 실패 — 기본값 적용)"),
+                default_applied: true,
+            },
+        },
+        Err(_) => T5Gate {
+            enabled: T5_DEFAULT_ENABLED,
+            reason: format!("{T5_DEFAULT_REASON} (게이트 파일 없음 — 기본값 적용)"),
+            default_applied: true,
+        },
+    }
+}
+
+/// 게이트 설정 (디렉터리 주입). 사유 필수 — 조용한 상태 변경 금지.
+pub fn set_t5_gate_in(dir: &std::path::Path, enabled: bool, reason: &str) -> Result<(), String> {
+    if reason.trim().is_empty() {
+        return Err("게이트 변경 사유가 비었다 — 조용한 상태 변경 금지 (loud reject)".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("게이트 디렉터리 생성 실패: {e}"))?;
+    let text = serde_json::json!({ "enabled": enabled, "reason": reason.trim() });
+    std::fs::write(gate_file(dir), text.to_string())
+        .map_err(|e| format!("게이트 파일 기록 실패: {e}"))
+}
+
+/// 게이트 확인 — 꺼져 있으면 loud reject (조용한 실패 금지, M5 카드 ⑤).
+pub fn ensure_t5_enabled_in(dir: &std::path::Path) -> Result<T5Gate, String> {
+    let gate = t5_gate_state_in(dir);
+    if gate.enabled {
+        Ok(gate)
+    } else {
+        Err(format!(
+            "T5 걷기시트는 품질 미달로 비활성 — 정지 4방향 T4만 허용 (사유: {})",
+            gate.reason
+        ))
+    }
+}
+
+/// 실앱 게이트 — app_data_dir 기준.
+pub fn t5_gate_state() -> T5Gate {
+    t5_gate_state_in(&crate::kenney_indexer::app_data_dir())
+}
+pub fn ensure_t5_enabled() -> Result<T5Gate, String> {
+    ensure_t5_enabled_in(&crate::kenney_indexer::app_data_dir())
+}
+
+/// 녹색 잔존 픽셀 수 — α>0 이면서 초록만 튀는 픽셀 (g > r+30 && g > b+30).
+/// 크로마 매트 잔존·녹색 의상 오매트 모두 잡는 보수 지표. 기준 (e): 0이어야 한다.
+pub fn green_residue_px(rgba: &[u8]) -> usize {
+    rgba.chunks_exact(4)
+        .filter(|p| p[3] > 0 && p[1] as i32 > p[0] as i32 + 30 && p[1] as i32 > p[2] as i32 + 30)
+        .count()
+}
+
+/// 3×5 비트맵 폰트 — M5 컨택트시트 라벨용 (외부 폰트 의존 없음).
+/// 각 글리프 5줄 × 3비트(좌=MSB). 지원: S G P D R 0-9 공백 '-'.
+fn glyph(ch: u8) -> [u8; 5] {
+    match ch {
+        b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        b'1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        b'2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        b'3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        b'4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        b'5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        b'6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        b'7' => [0b111, 0b001, 0b001, 0b010, 0b010],
+        b'8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        b'9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        b'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
+        b'G' => [0b111, 0b100, 0b101, 0b101, 0b111],
+        b'P' => [0b111, 0b101, 0b111, 0b100, 0b100],
+        b'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
+        b'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
+        b'-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        _ => [0b000; 5], // 미지원 문자는 공백
+    }
+}
+
+/// 컨택트시트 라벨 텍스트를 RGBA 버퍼에 그린다 (3×5 글리프 × scale).
+fn draw_label(rgba: &mut [u8], w: usize, h: usize, x0: usize, y0: usize, text: &str, scale: usize, color: [u8; 3]) {
+    let mut cx = x0;
+    for ch in text.bytes() {
+        let g = glyph(ch.to_ascii_uppercase());
+        for (ry, bits) in g.iter().enumerate() {
+            for col in 0..3usize {
+                if bits & (1 << (2 - col)) == 0 {
+                    continue;
+                }
+                for py in 0..scale {
+                    for px in 0..scale {
+                        let x = cx + col * scale + px;
+                        let y = y0 + ry * scale + py;
+                        if x < w && y < h {
+                            let i = (y * w + x) * 4;
+                            rgba[i] = color[0];
+                            rgba[i + 1] = color[1];
+                            rgba[i + 2] = color[2];
+                            rgba[i + 3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+        cx += 4 * scale; // 3px 글리프 + 1px 간격
+    }
+}
+
+/// M5 컨택트시트 타일 1장 — 시드·시트 RGBA·자동 지표.
+#[derive(Debug, Clone)]
+pub struct LimitTile {
+    pub seed: u64,
+    pub w: usize,
+    pub h: usize,
+    pub rgba: Vec<u8>,
+    /// 행별 (gait %, presence %) — front/left/right/back 순.
+    pub rows: [(i64, i64); 4],
+    /// 등록 오차 최대 (px) — 기준 (d).
+    pub reg_max_px: i64,
+    /// 녹색 잔존 (px) — 기준 (e).
+    pub residue: usize,
+}
+
+/// M5 증거물 — 12장을 한눈에 보는 확대 컨택트시트 (4배 NEAREST, 시드·지표 라벨).
+/// 격자 4열 × N행, 타일 아래 라벨: S<시드> G<gait> P<presence> D<등록> R<잔존> +
+/// 행별 3색 바(초록=걷기 신호·빨강=presence <1% 정지·노랑=gait 경고).
+/// 자동 지표만 반영한다 — 육안 라벨은 이미지에 넣지 않는다(라벨 전 고정 계약).
+pub fn build_limit_contact_sheet(tiles: &[LimitTile]) -> Result<Vec<u8>, String> {
+    if tiles.is_empty() {
+        return Err("타일이 없다 — 컨택트시트 불가 (loud reject)".into());
+    }
+    let scale = 4usize; // 4배 NEAREST — 지시서 ⑦
+    let tile_w = tiles.iter().map(|t| t.w).max().unwrap_or(0) * scale;
+    let tile_h = tiles.iter().map(|t| t.h).max().unwrap_or(0) * scale;
+    if tile_w == 0 || tile_h == 0 {
+        return Err("타일 크기 0 — 컨택트시트 불가 (loud reject)".into());
+    }
+    let cols = 4usize.min(tiles.len());
+    let rows = (tiles.len() + cols - 1) / cols;
+    let label_h = 16 * 5 * 2 / 2 + 12; // 라벨 2줄(글리프 scale 2 = 10px)+여백
+    let bar_h = 6usize;
+    let pad = 4usize;
+    let cell_h = tile_h + label_h + bar_h + pad;
+    let out_w = cols * (tile_w + pad) + pad;
+    let out_h = rows * (cell_h + pad) + pad;
+    let mut out = vec![0u8; out_w * out_h * 4];
+    for (idx, tile) in tiles.iter().enumerate() {
+        let gx = pad + (idx % cols) * (tile_w + pad);
+        let gy = pad + (idx / cols) * (cell_h + pad);
+        // 4배 NEAREST 타일.
+        for y in 0..tile.h * scale {
+            for x in 0..tile.w * scale {
+                let (sx, sy) = (x / scale, y / scale);
+                let si = (sy * tile.w + sx) * 4;
+                let di = ((gy + y) * out_w + gx + x) * 4;
+                out[di..di + 4].copy_from_slice(&tile.rgba[si..si + 4]);
+            }
+        }
+        // 행별 상태 바 — 자동 지표 색.
+        let bar_y = gy + tile_h;
+        for (r, &(gait, presence)) in tile.rows.iter().enumerate() {
+            let color: [u8; 3] = if presence < MOTION_PRESENCE_MIN {
+                [220, 40, 40] // 정지 — 빨강
+            } else if gait < GAIT_DIFF_WARN {
+                [230, 190, 40] // gait 경고 — 노랑
+            } else {
+                [40, 180, 60] // 걷기 신호 — 초록
+            };
+            let bx = gx + r * (tile_w / 4);
+            let bw = tile_w / 4 - 2;
+            for y in 0..bar_h {
+                for x in 0..bw {
+                    let di = ((bar_y + y) * out_w + bx + x) * 4;
+                    out[di] = color[0];
+                    out[di + 1] = color[1];
+                    out[di + 2] = color[2];
+                    out[di + 3] = 255;
+                }
+            }
+        }
+        // 라벨 1줄: S<시드> G<최소행 gait> P<최소행 presence>
+        let min_gait = tile.rows.iter().map(|r| r.0).min().unwrap_or(0);
+        let min_pres = tile.rows.iter().map(|r| r.1).min().unwrap_or(0);
+        let label1 = format!(
+            "S{} G{} P{}",
+            tile.seed, min_gait, min_pres
+        );
+        draw_label(&mut out, out_w, out_h, gx, bar_y + bar_h + 2, &label1, 2, [20, 20, 20]);
+        // 라벨 2줄: D<등록> R<잔존>
+        let label2 = format!("D{} R{}", tile.reg_max_px, tile.residue);
+        draw_label(
+            &mut out,
+            out_w,
+            out_h,
+            gx,
+            bar_y + bar_h + 2 + 12,
+            &label2,
+            2,
+            [20, 20, 20],
+        );
+    }
+    let img = image::RgbaImage::from_fn(out_w as u32, out_h as u32, |x, y| {
+        let i = (y as usize * out_w + x as usize) * 4;
+        image::Rgba([out[i], out[i + 1], out[i + 2], out[i + 3]])
+    });
+    let mut buf = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+        .map_err(|e| format!("컨택트시트 PNG 인코딩 실패: {e}"))?;
+    Ok(buf)
 }
 
 /// 프레임 하나의 α≥128 가시 픽셀 마스크 (gait diff 계산용).
@@ -550,9 +819,13 @@ where
     Ok(T5Report {
         rows: rows_qa,
         registration,
-        // walk/run experimental 어휘 원칙 — 모션 QA 통과 여부와 무관하게
-        // M5 확인 전까지 experimental로 보고한다 (조용한 승격 금지).
-        walk_status: "experimental".into(),
+        // walk/run 어휘 원칙 — M5 수율 실측 통과 시에도 best-effort까지만
+        // 승격한다. pass는 사용자가 눈으로 확인한 뒤에만 (조용한 승격 금지).
+        walk_status: if T5_M5_YIELD_PASSED {
+            "best-effort".into()
+        } else {
+            "experimental".into()
+        },
         overall: overall.as_str().to_string(),
         shared_palette_size: palette.len(),
         frames_generated: cells.len(),
@@ -814,7 +1087,7 @@ mod tests {
     }
 
     /// gait 검사 — contact↔passing 교대는 통과, 정지 시트는 experimental,
-    /// 미약한 차이는 best-effort + gait_warn (40% 규칙).
+    /// 미약한 차이는 best-effort + gait_warn (15% 경보 — 32px 실측 보정).
     #[tokio::test]
     async fn t5_gait_verdicts_follow_motion() {
         // 정지 시트 — presence < 1% → experimental.
@@ -859,14 +1132,19 @@ mod tests {
         .unwrap();
         for r in &walking.rows {
             assert!(!r.still_warn, "걷기 픽스처는 모션이 있다: {:?}", r);
-            assert_eq!(r.verdict, "pass", "큰 스윙 픽스처는 40%를 넘는다: {:?}", r);
+            assert_eq!(r.verdict, "pass", "큰 스윙 픽스처는 15%를 넘는다: {:?}", r);
         }
-        // **walk experimental 어휘 원칙** — 행 판정과 무관하게 M5 전까지 유지.
-        assert_eq!(walking.walk_status, "experimental");
+        // **walk 어휘 상한 원칙** — 행 판정과 무관하게 walk_status는 pass가
+        // 아니라 M5 상수를 따른다(수율 통과 → best-effort, 사용자 육안 확인 전).
+        assert_eq!(
+            walking.walk_status,
+            if T5_M5_YIELD_PASSED { "best-effort" } else { "experimental" }
+        );
         assert_eq!(walking.overall, "pass");
     }
 
-    /// 40% 규칙의 경계 판정 — judge_row 직접 단위 테스트 (다운스케일 무관).
+    /// 15% 경보의 경계 판정 — judge_row 직접 단위 테스트 (다운스케일 무관).
+    /// 15는 M5 32px 실측 보정값(걷기 최소행 16~35 vs 정지 0 — Case 46).
     #[test]
     fn judge_row_gait_thresholds() {
         let mk = |on: bool| {
@@ -889,8 +1167,7 @@ mod tests {
         assert_eq!(v.max_pair_diff, 100);
         assert!(!v.gait_warn);
         assert_eq!(v.verdict, "pass");
-        // 20% 미약 차이 — best-effort + gait_warn (40% 미만 경고).
-        // 100칸 중 20칸만 끈 프레임: pair diff = 20% → max_pair < 40 → gait_warn.
+        // 20% 차이 — 경보 밖 (15% 이상 — 32px 실측에서 걷기 최소행 16과 정합).
         let mut slight = vec![mk(true), mk(true)];
         slight.push({
             let (w, h, mut b) = mk(true);
@@ -900,7 +1177,22 @@ mod tests {
             (w, h, b)
         });
         let v = judge_row(Direction::Front, &slight);
-        assert!(v.gait_warn, "40% 미만은 경고: max_pair={}", v.max_pair_diff);
+        assert_eq!(v.max_pair_diff, 20);
+        assert!(!v.gait_warn, "20%는 15% 경보 밖: max_pair={}", v.max_pair_diff);
+        assert!(!v.still_warn);
+        assert_eq!(v.verdict, "pass");
+        // 10% 미약 차이 — best-effort + gait_warn (15% 미만 경보).
+        let mut faint = vec![mk(true), mk(true)];
+        faint.push({
+            let (w, h, mut b) = mk(true);
+            for i in 90..100 {
+                b[i * 4 + 3] = 0;
+            }
+            (w, h, b)
+        });
+        let v = judge_row(Direction::Front, &faint);
+        assert_eq!(v.max_pair_diff, 10);
+        assert!(v.gait_warn, "15% 미만은 경보: max_pair={}", v.max_pair_diff);
         assert!(!v.still_warn);
         assert_eq!(v.verdict, "best-effort");
     }
@@ -951,6 +1243,146 @@ mod tests {
         )
         .await;
         assert!(result.unwrap_err().contains("행당 4 기본"));
+    }
+
+    // ── M5 폴백 장치·자동 지표·컨택트시트 (카드 발령 2026-12-12) ──────
+
+    /// 임시 디렉터리 — 게이트 테스트는 파일 시스템을 임시 디렉터리로 격리한다.
+    fn gate_tempdir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "t5-gate-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// 게이트 기본값 — 파일이 없으면 [T5_DEFAULT_ENABLED]를 따르고 기본 적용이 표시된다.
+    #[test]
+    fn gate_missing_file_falls_back_to_default() {
+        let dir = gate_tempdir("missing");
+        let g = t5_gate_state_in(&dir);
+        assert_eq!(g.enabled, T5_DEFAULT_ENABLED);
+        assert!(g.default_applied, "파일 없음 → 기본 적용 표시");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 꺼짐 — ensure이 loud reject하고 안내 문구를 반드시 담는다 (M5 ⑤).
+    #[test]
+    fn gate_disabled_is_loud_reject_with_t4_guidance() {
+        let dir = gate_tempdir("off");
+        set_t5_gate_in(&dir, false, "M5 수율 미달 실측").unwrap();
+        let g = t5_gate_state_in(&dir);
+        assert!(!g.enabled);
+        assert!(!g.default_applied);
+        let err = ensure_t5_enabled_in(&dir).unwrap_err();
+        assert!(err.contains("정지 4방향 T4만 허용"), "{err}");
+        assert!(err.contains("M5 수율 미달 실측"), "사유 포함 — {err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 켜짐 — ensure이 Ok를 돌려준다 (M5 ⑤ 두 상태 테스트).
+    #[test]
+    fn gate_enabled_allows_t5() {
+        let dir = gate_tempdir("on");
+        set_t5_gate_in(&dir, true, "M5 수율 실측 통과").unwrap();
+        assert!(ensure_t5_enabled_in(&dir).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 사유 없는 게이트 변경은 금지 — 조용한 상태 변경 방지.
+    #[test]
+    fn gate_change_without_reason_is_loud() {
+        let dir = gate_tempdir("noreason");
+        assert!(set_t5_gate_in(&dir, false, "  ").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// walk_status — M5 계약: pass는 사용자 육안 확인 전까지 나오지 않는다.
+    /// 통과 시에도 best-effort가 상한이다.
+    #[tokio::test]
+    async fn walk_status_never_passes_before_human_review() {
+        let report = run_t5(
+            vec![128u8; 32 * 32 * 4],
+            32,
+            32,
+            "a knight",
+            test_directions(),
+            4,
+            32,
+            "t5-walkstatus",
+            "keyboard",
+            true,
+            |_a, _b| {},
+            |_prompt, _reference| async move { Ok(ok_sheet(synth_sheet(0, false, [200, 40, 40]))) },
+        )
+        .await
+        .unwrap();
+        assert!(
+            report.walk_status == "best-effort" || report.walk_status == "experimental",
+            "walk_status {} — pass는 사용자 육안 확인 전까지 금지",
+            report.walk_status
+        );
+        assert_eq!(
+            report.walk_status,
+            if T5_M5_YIELD_PASSED { "best-effort" } else { "experimental" }
+        );
+    }
+
+    /// 녹색 잔존 — 초록 픽셀만 센다(투명·일반색 제외). 기준 (e)의 자동 지표.
+    #[test]
+    fn green_residue_counts_only_chroma_green() {
+        let px = |r: u8, g: u8, b: u8, a: u8| vec![r, g, b, a];
+        let mut rgba = Vec::new();
+        rgba.extend(px(0, 200, 0, 255)); // 크로마 초록 — 센다
+        rgba.extend(px(30, 220, 30, 255)); // 경계 초록 — 센다 (g > r+30, g > b+30)
+        rgba.extend(px(200, 40, 40, 255)); // 빨강 의상 — 안 셈
+        rgba.extend(px(0, 200, 0, 0)); // 투명 — 안 셈
+        rgba.extend(px(40, 200, 180, 255)); // 청록 — 안 셈 (g < b+30 아님? g=200 < b+30=210 → 안 셈)
+        assert_eq!(green_residue_px(&rgba), 2);
+    }
+
+    /// M5 컨택트시트 — 4열 격자·라벨·행별 바가 그려진다 (합성 타일).
+    #[test]
+    fn limit_contact_sheet_renders_tiles_and_labels() {
+        let tiles: Vec<LimitTile> = (1..=5u64)
+            .map(|s| {
+                let mut rgba = Vec::new();
+                for _ in 0..8 * 8 {
+                    rgba.extend_from_slice(&[160, 160, 170, 255]);
+                }
+                LimitTile {
+                    seed: s,
+                    w: 8,
+                    h: 8,
+                    rgba,
+                    rows: [(30, 10), (25, 8), (35, 12), (18, 6)],
+                    reg_max_px: 1,
+                    residue: 0,
+                }
+            })
+            .collect();
+        let png = build_limit_contact_sheet(&tiles).unwrap();
+        let img = image::load_from_memory(&png).unwrap();
+        // 5장 4열 — 라벨 영역까지 포함한 최소 크기 검증.
+        assert!(img.width() >= 4 * 32, "width {}", img.width());
+        assert!(img.height() > img.width() / 4, "2행 이상 — height {}", img.height());
+        // 라벨이 실제로 그려졌는지 — 검은 글자 픽셀이 존재해야 한다.
+        let rgba = img.to_rgba8();
+        let dark = rgba
+            .pixels()
+            .filter(|p| p[0] < 40 && p[1] < 40 && p[2] < 40 && p[3] == 255)
+            .count();
+        assert!(dark > 100, "라벨 글자 픽셀 {dark} — 라벨 미출력 의심");
+    }
+
+    /// 빈 타입 — loud reject.
+    #[test]
+    fn limit_contact_sheet_empty_is_loud() {
+        assert!(build_limit_contact_sheet(&[]).unwrap_err().contains("loud"));
     }
 
     /// 실생성 경로 (ignored — ComfyUI 8188 + klein base + 4walk LoRA).
@@ -1067,6 +1499,223 @@ mod tests {
             let img = image::load_from_memory(&bytes).unwrap();
             img.height()
         });
+    }
+}
+
+/// M5 4walk 품질 한계 — 시드 12개 T5 실측 (카드 발령 2026-12-12).
+#[cfg(test)]
+mod live_limit_tests {
+    use super::*;
+    use crate::batch::Generated;
+    use crate::t4::CutReference;
+
+    fn test_directions() -> &'static [Direction] {
+        &[
+            Direction::Front,
+            Direction::Left,
+            Direction::Right,
+            Direction::Back,
+        ]
+    }
+
+    /// 시드 12개로 T5 실생성 → 장마다 자동 지표 산출·기록 → 확대 컨택트시트.
+    ///
+    /// 계약: **자동 지표는 육안 라벨을 보기 전에 계산해 고정한다** — 이 테스트가
+    /// 남기는 metrics.jsonl·컨택트시트 라벨은 자동 지표만 담는다. 육안 라벨
+    /// (걷기/정지/애매)은 실행 후 이미지를 보고 별도 표로 기록한다(카드 노트).
+    ///
+    /// 실행: cargo test live_t5_quality_limit_12seeds -- --ignored --nocapture
+    /// 소요: 약 12분 (장당 ~1분 + klein base 콜드 로드 수 분)
+    #[tokio::test]
+    #[ignore = "requires ComfyUI on 8188 — 12 sheets × ~1min (M5 품질 한계 실측)"]
+    async fn live_t5_quality_limit_12seeds() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = std::rc::Rc::new(crate::comfy::ComfyManager::default());
+        let fixture = std::env::temp_dir().join("asm-chroma-exp").join("master-fixture.png");
+        let master_bytes = std::fs::read(&fixture).expect("master fixture — live_t4 먼저");
+        let master_img = image::load_from_memory(&master_bytes).unwrap().to_rgba8();
+        let (mw, mh) = (master_img.width() as usize, master_img.height() as usize);
+        let master_rgba = master_img.into_raw();
+
+        let out_dir = std::env::temp_dir().join("asm-t5-limit");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let metrics_path = out_dir.join("metrics.jsonl");
+        std::fs::write(&metrics_path, b"").unwrap(); // 재실행 시 초기화
+
+        let seeds: Vec<u64> = (1..=12).collect();
+        let mut tiles: Vec<LimitTile> = Vec::new();
+        let started_all = std::time::Instant::now();
+        for seed in &seeds {
+            eprintln!("[limit] === seed {seed} 생성 시작 ===");
+            let started = std::time::Instant::now();
+            let report = run_t5(
+                master_rgba.clone(),
+                mw,
+                mh,
+                "a knight in armor with a red plume",
+                test_directions(),
+                4,
+                32,
+                "t5-limit",
+                "keyboard",
+                true,
+                |stage, detail| eprintln!("[t5 s{seed}] {stage} — {detail}"),
+                |prompt, reference| {
+                    let manager = manager.clone();
+                    let app = handle.clone();
+                    let seed = *seed;
+                    async move {
+                        let reference_name = match reference {
+                            CutReference::Anchor(b64) => {
+                                let bytes = base64::engine::general_purpose::STANDARD
+                                    .decode(&b64)
+                                    .map_err(|e| ItemFail::Process {
+                                        message: format!("가이드 base64 디코딩 실패: {e}"),
+                                    })?;
+                                manager
+                                    .upload_reference_bytes(&bytes, "png")
+                                    .await
+                                    .map_err(|e| ItemFail::Generate {
+                                        attempts: 1,
+                                        message: e.message().to_string(),
+                                        seeds: vec![],
+                                    })?
+                            }
+                            CutReference::Master(n) => n,
+                        };
+                        let mut params = serde_json::Map::new();
+                        params.insert("prompt".into(), serde_json::json!(prompt));
+                        params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                        params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+                        params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+                        params.insert("lora_strength".into(), serde_json::json!(1.0));
+                        params.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+                        params.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+                        params.insert("reference_image".into(), serde_json::json!(reference_name));
+                        // **고정 시드** — 장마다 시드 갱신(12종), 노드 캐시 재사용 방지.
+                        params.insert("seed".into(), serde_json::json!(seed));
+                        let generated = manager
+                            .generate(crate::template::TemplateKind::T4Direction, params, app, None)
+                            .await
+                            .map_err(|e| ItemFail::Generate {
+                                attempts: e.attempts,
+                                message: e.message,
+                                seeds: e.seeds,
+                            })?;
+                        let png = generated
+                            .image_data_url
+                            .split(',')
+                            .nth(1)
+                            .map(|s| s.to_string())
+                            .ok_or_else(|| ItemFail::Process {
+                                message: "생성 결과가 data URL이 아니다".into(),
+                            })?;
+                        Ok(Generated {
+                            png_base64: png,
+                            seed: generated.seed,
+                            attempts: 1,
+                            params: generated.params,
+                        })
+                    }
+                },
+            )
+            .await;
+            let report = match report {
+                Ok(r) => r,
+                Err(e) => {
+                    // 생성 실패도 결과다 — 보수 규칙: 사용 불가로 센다.
+                    eprintln!("[limit] seed {seed} 생성 실패 (사용 불가): {e}");
+                    use std::io::Write;
+                    let mut mf = std::fs::OpenOptions::new().append(true).open(&metrics_path).unwrap();
+                    writeln!(
+                        mf,
+                        "{}",
+                        serde_json::json!({"seed": seed, "error": e, "usable": false})
+                    );
+                    continue;
+                }
+            };
+            let gen_s = started.elapsed().as_secs();
+            eprintln!(
+                "[limit] seed {seed} 완료 {gen_s}s — overall={} walk={} rows={:?}",
+                report.overall,
+                report.walk_status,
+                report
+                    .rows
+                    .iter()
+                    .map(|r| (r.direction.as_str(), r.max_pair_diff, r.motion_presence))
+                    .collect::<Vec<_>>()
+            );
+            let sheet_bytes = base64::engine::general_purpose::STANDARD
+                .decode(report.sheet_png_base64.as_ref().unwrap())
+                .unwrap();
+            std::fs::write(out_dir.join(format!("sheet-{seed}.png")), &sheet_bytes).unwrap();
+            let img = image::load_from_memory(&sheet_bytes).unwrap().to_rgba8();
+            let (sw, sh) = (img.width() as usize, img.height() as usize);
+            let rgba = img.into_raw();
+            let residue = green_residue_px(&rgba);
+            let mut row_pairs = [(0i64, 0i64); 4];
+            for (i, r) in report.rows.iter().enumerate().take(4) {
+                row_pairs[i] = (r.max_pair_diff, r.motion_presence);
+            }
+            let reg_max = report
+                .registration
+                .iter()
+                .map(|r| r.max_upper_drift_px)
+                .max()
+                .unwrap_or(0);
+            // 자동 지표 기록 — 육안 라벨 전에 고정 (라벨 전 계산 계약).
+            {
+                use std::io::Write;
+                let mut mf = std::fs::OpenOptions::new().append(true).open(&metrics_path).unwrap();
+                let line = serde_json::json!({
+                    "seed": seed,
+                    "rows": report.rows.iter().map(|r| serde_json::json!({
+                        "dir": r.direction, "gait": r.max_pair_diff,
+                        "presence": r.motion_presence,
+                        "gait_warn": r.gait_warn, "still_warn": r.still_warn,
+                    })).collect::<Vec<_>>(),
+                    "reg_max_px": reg_max,
+                    "residue_px": residue,
+                    "overall": report.overall,
+                    "walk_status": report.walk_status,
+                    "palette": report.shared_palette_size,
+                    "generation_ms": report.generation_ms,
+                    "gen_secs": gen_s,
+                });
+                writeln!(mf, "{line}").unwrap();
+            }
+            tiles.push(LimitTile {
+                seed: *seed,
+                w: sw,
+                h: sh,
+                rgba,
+                rows: row_pairs,
+                reg_max_px: reg_max,
+                residue,
+            });
+        }
+        eprintln!("[limit] 전체 소요 {}s — 타일 {}장", started_all.elapsed().as_secs(), tiles.len());
+        // 증거물 — 12장 확대 컨택트시트 (자동 지표 라벨만).
+        let cs = build_limit_contact_sheet(&tiles).expect("컨택트시트 빌드");
+        let cs_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("docs/reference/4walk-limit-contact-sheet.png");
+        std::fs::create_dir_all(cs_path.parent().unwrap()).unwrap();
+        std::fs::write(&cs_path, &cs).unwrap();
+        eprintln!("[limit] 컨택트시트: {}", cs_path.display());
+        // 자동 지표 표 (육안 라벨 전) — 노트·Case로 전사한다.
+        eprintln!("[limit] === 자동 지표 (라벨 전 고정) ===");
+        for t in &tiles {
+            eprintln!(
+                "[limit] seed {:>2} — gait {:>2}/{:>2}/{:>2}/{:>2} presence {:>2}/{:>2}/{:>2}/{:>2} reg {}px residue {}",
+                t.seed, t.rows[0].0, t.rows[1].0, t.rows[2].0, t.rows[3].0,
+                t.rows[0].1, t.rows[1].1, t.rows[2].1, t.rows[3].1,
+                t.reg_max_px, t.residue
+            );
+        }
     }
 }
 

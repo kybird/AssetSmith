@@ -352,9 +352,23 @@ async fn batch_generate_icons(
 
 // ── T5 4방향 걷기시트 (M3 — 시트 통생성·행 분할·정렬·gait QA) ─────────
 
+/// T5 게이트 조회 — 켜짐/꺼짐·사유·기본값 적용 여부.
+#[tauri::command]
+fn t5_gate_get() -> t5::T5Gate {
+    t5::t5_gate_state()
+}
+
+/// T5 게이트 설정 — 사유 필수(조용한 상태 변경 금지). M5 판정 후 폴백·복구에 쓴다.
+#[tauri::command]
+fn t5_gate_set(enabled: bool, reason: String) -> Result<t5::T5Gate, String> {
+    let dir = kenney_indexer::app_data_dir();
+    t5::set_t5_gate_in(&dir, enabled, &reason)?;
+    Ok(t5::t5_gate_state_in(&dir))
+}
+
 /// 승인된 마스터 스틸 → 4walk LoRA 네이티브 4×4 시트 통생성 → 매트(크로마
 /// 홍수) → 행별 프리셋 스냅(32px 트랙) → register_row_frames 정렬(AC#2 ≤1px)
-/// → shared 팔레트(16프레임 하나) → gait QA(40% 규칙·3종 어휘) → 4×4 시트.
+/// → shared 팔레트(16프레임 하나) → gait QA(15% 경보·3종 어휘) → 4×4 시트.
 /// walk 상태는 M5 모션 QA 확인 전까지 experimental로 보고된다.
 #[tauri::command]
 async fn t5_generate_walksheet(
@@ -369,6 +383,8 @@ async fn t5_generate_walksheet(
     detail_bias: Option<bool>,
     output_dir: Option<String>,
 ) -> Result<t5::T5Report, String> {
+    // M5 폴백 장치 — T5가 꺼져 있으면 조용히 실패하지 않고 이유를 드러낸다.
+    t5::ensure_t5_enabled()?;
     use base64::Engine;
     use tauri::Emitter;
     let master_path = master_still_path.trim().to_string();
@@ -1421,6 +1437,8 @@ pub fn run() {
             batch_generate_icons,
             t4_generate_sheet,
             t5_generate_walksheet,
+            t5_gate_get,
+            t5_gate_set,
             t6_generate_tileset,
             t7_generate_texture,
             t8_generate_vfx,
