@@ -510,3 +510,326 @@ mod live_t1_to_t8 {
         );
     }
 }
+
+/// 방법 카드 예시 이미지 수집 — 각 방법을 1회 실생성해
+/// src/assets/method-samples/<id>.png(긴 변 512px 이하)로 저장.
+/// 시드를 고정해 재현 가능 — 카탈로그에 시드를 기록한다.
+#[cfg(test)]
+mod live_method_samples_tests {
+    use crate::batch::{Generated, ItemFail};
+    use crate::t4::CutReference;
+    use base64::Engine as _;
+    use std::rc::Rc;
+
+    fn save_sample(id: &str, bytes: &[u8]) -> String {
+        // 설계 §5·§11 — 예시 이미지는 프론트엔드 src/assets(Vite import 대상).
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("매니페스트 상위")
+            .join("src/assets/method-samples");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::load_from_memory(bytes).expect("디코딩").to_rgba8();
+        // 긴 변 512px 이하로 축소.
+        let (w, h) = (img.width(), img.height());
+        let long = w.max(h);
+        let scale = if long > 512 { 512.0 / long as f64 } else { 1.0 };
+        let (nw, nh) = ((w as f64 * scale) as u32, (h as f64 * scale) as u32);
+        let resized = image::DynamicImage::ImageRgba8(img)
+            .resize_exact(
+                nw.max(1),
+                nh.max(1),
+                image::imageops::FilterType::Lanczos3,
+            )
+            .to_rgba8();
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(resized)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(dir.join(format!("{id}.png")), &out).unwrap();
+        format!("{id}.png {}B {}x{}", out.len(), nw, nh)
+    }
+
+    async fn generate(
+        manager: &Rc<crate::comfy::ComfyManager>,
+        handle: &tauri::AppHandle<tauri::test::MockRuntime>,
+        kind: crate::template::TemplateKind,
+        params: serde_json::Map<String, serde_json::Value>,
+        guide_b64: Option<String>,
+    ) -> Result<Generated, String> {
+        let reference_name = if let Some(b64) = guide_b64 {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&b64)
+                .map_err(|e| format!("가이드 디코딩 실패: {e}"))?;
+            Some(
+                manager
+                    .upload_reference_bytes(&bytes, "png")
+                    .await
+                    .map_err(|e| e.message().to_string())?,
+            )
+        } else {
+            None
+        };
+        let mut params = params;
+        if let Some(name) = reference_name {
+            params.insert("reference_image".into(), serde_json::json!(name));
+        }
+        manager
+            .generate(kind, params, handle.clone(), None)
+            .await
+            .map(|g| Generated {
+                png_base64: g
+                    .image_data_url
+                    .split(',')
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string(),
+                seed: g.seed,
+                attempts: 1,
+                params: g.params,
+            })
+            .map_err(|e| e.message)
+    }
+
+    fn decode_png(data_url_png_base64: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(data_url_png_base64)
+            .expect("png base64")
+    }
+
+    /// 8방법 1회 실생성 — 예시 이미지 수집 (ComfyUI 8188 필요).
+    /// 실행: cargo test live_collect_method_samples --release -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires ComfyUI — 8방법 1회 실생성(예시 이미지 수집)"]
+    async fn live_collect_method_samples() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let manager = Rc::new(crate::comfy::ComfyManager::default());
+
+        // ── icon-single (t1_icon, 시드 4201) ────────────────────────────
+        {
+            let mut p = serde_json::Map::new();
+            p.insert("prompt".into(), serde_json::json!("a red potion bottle, game item icon, crisp pixel art"));
+            p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+            p.insert("width".into(), serde_json::json!(1024));
+            p.insert("height".into(), serde_json::json!(1024));
+            p.insert("seed".into(), serde_json::json!(4201u64));
+            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA));
+            p.insert("lora_strength_model".into(), serde_json::json!(0.8));
+            p.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+            let g = generate(&manager, &handle, crate::template::TemplateKind::T1Icon, p, None)
+                .await
+                .expect("icon-single");
+            let bytes = decode_png(&g.png_base64);
+            eprintln!("[samples] icon-single: {}", save_sample("icon-single", &bytes));
+        }
+
+        // ── icon-batch (batch_generate_icons, 시드 4202·3건 중 1건) ─────
+        {
+            let items = vec![
+                crate::batch::BatchItem {
+                    name: "sample-blue".into(),
+                    prompt: "a blue mana crystal, game item icon, crisp pixel art".into(),
+                },
+                crate::batch::BatchItem {
+                    name: "sample-sword".into(),
+                    prompt: "a small bronze sword, game item icon, crisp pixel art".into(),
+                },
+                crate::batch::BatchItem {
+                    name: "sample-herb".into(),
+                    prompt: "a green healing herb, game item icon, crisp pixel art".into(),
+                },
+            ];
+            let report = crate::batch::run_batch(
+                &items,
+                32,
+                "method-samples",
+                "keyboard",
+                true,
+                |i, total, name, phase| eprintln!("[samples] batch {i}/{total} {name} — {phase}"),
+                |_i, item| {
+                    let manager = manager.clone();
+                    let handle = handle.clone();
+                    let prompt = item.prompt.clone();
+                    Box::pin(async move {
+                        let mut params = serde_json::Map::new();
+                        params.insert("prompt".into(), serde_json::json!(prompt));
+                        params.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+                        params.insert("width".into(), serde_json::json!(1024));
+                        params.insert("height".into(), serde_json::json!(1024));
+                        params.insert("seed".into(), serde_json::json!(4202u64));
+                        params.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+                        params.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA));
+                        params.insert("lora_strength_model".into(), serde_json::json!(0.8));
+                        params.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+                        let generated = manager
+                            .generate(crate::template::TemplateKind::T1Icon, params, handle, None)
+                            .await
+                            .map_err(|e| ItemFail::Generate {
+                                attempts: e.attempts,
+                                message: e.message,
+                                seeds: e.seeds,
+                            })?;
+                        let png = generated
+                            .image_data_url
+                            .split(',')
+                            .nth(1)
+                            .map(|s| s.to_string())
+                            .ok_or_else(|| ItemFail::Process {
+                                message: "data URL 아님".into(),
+                            })?;
+                        Ok(Generated {
+                            png_base64: png,
+                            seed: generated.seed,
+                            attempts: 1,
+                            params: generated.params,
+                        })
+                    })
+                },
+            )
+            .await
+            .expect("icon-batch");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(report.sheet_png_base64.as_ref().expect("배치 시트"))
+                .unwrap();
+            eprintln!("[samples] icon-batch: {}", save_sample("icon-batch", &bytes));
+        }
+
+        // ── character-still (t3_master_still, 시드 4203) ────────────────
+        {
+            let mut p = serde_json::Map::new();
+            p.insert("prompt".into(), serde_json::json!("a chibi knight in silver armor, full body, master still, game character"));
+            p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+            p.insert("seed".into(), serde_json::json!(4203u64));
+            p.insert("width".into(), serde_json::json!(832));
+            p.insert("height".into(), serde_json::json!(1216));
+            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+            let g = generate(&manager, &handle, crate::template::TemplateKind::T3MasterStill, p, None)
+                .await
+                .expect("character-still");
+            let bytes = decode_png(&g.png_base64);
+            eprintln!("[samples] character-still: {}", save_sample("character-still", &bytes));
+        }
+
+        // ── character-directions (t4_direction, 시드 4204) ──────────────
+        // 4방향 드라이버 전체 대신 1컷(앵커)만 — 예시용 단일 컷.
+        {
+            let master = std::path::PathBuf::from(
+                r"D:\Project\ToySurvival_walktest\Assets\_Project\Resources\Textures\knight.png",
+            );
+            let master_bytes = std::fs::read(&master).expect("기사 시트 읽기");
+            let ref_name = manager
+                .upload_reference_bytes(&master_bytes, "png")
+                .await
+                .expect("마스터 업로드");
+            let mut p = serde_json::Map::new();
+            p.insert("prompt".into(), serde_json::json!("a chibi knight in silver armor with a red plume, front view, standing, full body"));
+            p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+            p.insert("lora_strength".into(), serde_json::json!(1.0));
+            p.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+            p.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+            p.insert("reference_image".into(), serde_json::json!(ref_name));
+            p.insert("seed".into(), serde_json::json!(4204u64));
+            let g = generate(&manager, &handle, crate::template::TemplateKind::T4Direction, p, None)
+                .await
+                .expect("character-directions");
+            let bytes = decode_png(&g.png_base64);
+            eprintln!("[samples] character-directions: {}", save_sample("character-directions", &bytes));
+        }
+
+        // ── character-walk (t5, 시드 4205) — 회색 마스터로 텍스트 전용 ──
+        {
+            let (mw, mh, master) = {
+                let img = image::RgbaImage::from_pixel(512, 512, image::Rgba([128, 128, 132, 255]));
+                (512usize, 512usize, img.into_raw())
+            };
+            let guide = crate::t5::compose_layout_guide(&master, mw, mh, 4, 4);
+            let guide_b64 = {
+                let img = image::RgbaImage::from_fn(mw as u32, mh as u32, |x, y| {
+                    let i = (y as usize * mw + x as usize) * 4;
+                    image::Rgba([guide[i], guide[i + 1], guide[i + 2], guide[i + 3]])
+                });
+                let mut buf = Vec::new();
+                image::DynamicImage::ImageRgba8(img)
+                    .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                    .unwrap();
+                base64::engine::general_purpose::STANDARD.encode(&buf)
+            };
+            let mut p = serde_json::Map::new();
+            p.insert("prompt".into(), serde_json::json!("A pixel art spritesheet of a single game warrior. The spritesheet is a 4 by 4 grid of 4 rows of 4 frames — row 1 is 4 walking frames facing down, row 2 is 4 walking frames facing left, row 3 is 4 walking frames facing right, row 4 is 4 walking frames back view facing up. Do not draw guide grid lines or cell borders. pure green screen background, flat solid background, pixel art warrior"));
+            p.insert("negative".into(), serde_json::json!(crate::DEFAULT_NEGATIVE));
+            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_KLEIN_BASE));
+            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA_4WALK));
+            p.insert("lora_strength".into(), serde_json::json!(1.0));
+            p.insert("clip_name".into(), serde_json::json!(crate::comfy::DEFAULT_CLIP_QWEN));
+            p.insert("vae_name".into(), serde_json::json!(crate::comfy::DEFAULT_VAE_FLUX2));
+            p.insert("seed".into(), serde_json::json!(4205u64));
+            // 가이드는 gen 헬퍼의 업로드 경로로 전달한다 — raw base64를 파일명
+            // 자리에 넣으면 서버 검증이 거절한다(실측: custom_validation_failed).
+            let g = generate(
+                &manager,
+                &handle,
+                crate::template::TemplateKind::T4Direction,
+                p,
+                Some(guide_b64),
+            )
+            .await
+            .expect("character-walk");
+            let bytes = decode_png(&g.png_base64);
+            eprintln!("[samples] character-walk: {}", save_sample("character-walk", &bytes));
+        }
+
+        // ── tiles-single (t6_tile, 시드 4206) ───────────────────────────
+        {
+            let mut p = serde_json::Map::new();
+            p.insert("prompt".into(), serde_json::json!("seamless grass texture for a 2d game, dense uniform pixel art grass, top-down view, no objects"));
+            p.insert("negative".into(), serde_json::json!("borders, frame, objects, characters, text"));
+            p.insert("width".into(), serde_json::json!(1024));
+            p.insert("height".into(), serde_json::json!(1024));
+            p.insert("seed".into(), serde_json::json!(4206u64));
+            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA));
+            p.insert("lora_strength_model".into(), serde_json::json!(0.8));
+            p.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+            let g = generate(&manager, &handle, crate::template::TemplateKind::T6Tile, p, None)
+                .await
+                .expect("tiles-single");
+            let bytes = decode_png(&g.png_base64);
+            eprintln!("[samples] tiles-single: {}", save_sample("tiles-single", &bytes));
+        }
+
+        // ── texture-single (t7, 시드 4207) — tile.rs live 하네스 재사용 ─
+        {
+            let mut p = serde_json::Map::new();
+            p.insert("prompt".into(), serde_json::json!("seamless stone floor texture, pixel art, top-down, uniform"));
+            p.insert("negative".into(), serde_json::json!("borders, frame, objects, characters, text"));
+            p.insert("width".into(), serde_json::json!(512));
+            p.insert("height".into(), serde_json::json!(512));
+            p.insert("seed".into(), serde_json::json!(4207u64));
+            p.insert("ckpt_name".into(), serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT));
+            p.insert("lora_name".into(), serde_json::json!(crate::comfy::DEFAULT_LORA));
+            p.insert("lora_strength_model".into(), serde_json::json!(0.8));
+            p.insert("lora_strength_clip".into(), serde_json::json!(1.0));
+            let g = generate(&manager, &handle, crate::template::TemplateKind::T6Tile, p, None)
+                .await
+                .expect("texture-single");
+            let bytes = decode_png(&g.png_base64);
+            eprintln!("[samples] texture-single: {}", save_sample("texture-single", &bytes));
+        }
+
+        // ── vfx-single (t8 절차 — ComfyUI 불필요, 시드 4208) ────────────
+        {
+            let params = crate::vfx::VfxParams::default_for(crate::vfx::VfxKind::Fire, 4208);
+            let frames = crate::vfx::render_frames(&params, 32, 32);
+            let deliverable = crate::vfx::assemble_vfx_sheet(&frames, 32, "method-samples").expect("vfx 시트");
+            eprintln!(
+                "[samples] vfx-single: {}",
+                save_sample("vfx-single", &deliverable.sheet_png)
+            );
+        }
+
+        eprintln!("[samples] === 수집 완료 ===");
+    }
+}
