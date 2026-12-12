@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { MethodsRow } from "../components/MethodCard";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { QueueEnqueueForm } from "../components/QueueEnqueueForm";
 import { BrowseField } from "../components/BrowseField";
@@ -296,8 +297,11 @@ function QueueSection({ reachable }: { reachable: boolean }) {
 
 
 export default function IconsScreen({ reachable }: { reachable: boolean }) {
-  return (
+  const [method, setMethod] = useState<string | null>(null);
+
+    return (
     <>
+      <MethodsRow screen="icons" selected={method} onSelect={setMethod} />
       <BatchSection reachable={reachable} />
       <QueueSection reachable={reachable} />
     </>

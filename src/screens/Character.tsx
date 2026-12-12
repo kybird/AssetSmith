@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { MethodsRow } from "../components/MethodCard";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ComfyProgress, GenError, GenResult, TemplateInfo } from "../wire";
 import { useGenerationSettings } from "../components/GenerationSettings";
@@ -449,8 +450,11 @@ function T5Section({ reachable }: { reachable: boolean }) {
 
 
 export default function CharacterScreen({ reachable }: { reachable: boolean }) {
-  return (
+  const [method, setMethod] = useState<string | null>(null);
+
+    return (
     <>
+      <MethodsRow screen="character" selected={method} onSelect={setMethod} />
       <GenerateSection reachable={reachable} />
       <T4Section reachable={reachable} />
       <T5Section reachable={reachable} />

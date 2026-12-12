@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MethodsRow } from "../components/MethodCard";
 import { invoke } from "@tauri-apps/api/core";
 
 type T7Wire = {
@@ -101,5 +102,11 @@ function T7Section({ reachable }: { reachable: boolean }) {
 
 
 export default function TexturesScreen({ reachable }: { reachable: boolean }) {
-  return <T7Section reachable={reachable} />;
+  const [method, setMethod] = useState<string | null>(null);
+  return (
+    <>
+      <MethodsRow screen="textures" selected={method} onSelect={setMethod} />
+      <T7Section reachable={reachable} />
+    </>
+  );
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MethodsRow } from "../components/MethodCard";
 import { invoke } from "@tauri-apps/api/core";
 
 type T8Wire = {
@@ -128,5 +129,11 @@ function T8Section({ reachable }: { reachable: boolean }) {
 
 
 export default function VfxScreen({ reachable }: { reachable: boolean }) {
-  return <T8Section reachable={reachable} />;
+  const [method, setMethod] = useState<string | null>(null);
+  return (
+    <>
+      <MethodsRow screen="vfx" selected={method} onSelect={setMethod} />
+      <T8Section reachable={reachable} />
+    </>
+  );
 }
