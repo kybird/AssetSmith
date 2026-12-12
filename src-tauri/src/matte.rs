@@ -1406,6 +1406,12 @@ fn encode_png(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
 /// 배경과 함께 제거될 수 있다(근원=테두리 방식의 본질적 한계).
 /// 순서 계약: 매트(알파 분리) → prune_detached_blobs → 조립 — 매트가 배경을
 /// 알파 0으로 분리해야 유령이 분리 성분이 되어 프루닝이 작동한다.
+/// [존치 — 3차 판정 전환 2026-12-12] HD 생성 단계에서는 매트를 전부 생략한다
+/// (원본 보존 — 홍수 술어가 냉회색 갑옷까지 먹은 3차 실측). 본 기계·단위 시험은
+/// 내보내기 축소 단계(카드 '내보내기 축소 규격')가 실제 최종 물건 기준으로
+/// 재사용·튜닝한다 — **삭제 금지**. 2회 실측 교훈(술어 완화가 갑옷을 먹음·
+/// Δ²≤400 과도)도 그쪽 카드 지시서에 반영되어 있다.
+#[allow(dead_code)]
 pub fn remove_background_flood(png_bytes: &[u8]) -> Result<(Vec<u8>, MatteStats), String> {
     let img = image::load_from_memory(png_bytes).map_err(|e| format!("decode failed: {e}"))?;
     let rgba = img.to_rgba8();
@@ -1463,6 +1469,8 @@ pub fn remove_background_flood(png_bytes: &[u8]) -> Result<(Vec<u8>, MatteStats)
 }
 
 /// 명령 보고 변형 — remove_background_report와 같은 모양(IPC 브리지용).
+/// [존치] remove_background_flood와 함께 내보내기 축소 단계 몫 — 삭제 금지.
+#[allow(dead_code)]
 pub fn remove_background_flood_report(png_bytes: &[u8]) -> Result<MatteReport, String> {
     use base64::Engine;
     let (png, stats) = remove_background_flood(png_bytes)?;

@@ -17,13 +17,17 @@
 //!   픽셀 트랙(16|32 폴백)은 기존 계약 유지 — 4컷은 같은 캐릭터다: pixel.rs의
 //!   build_shared_palette/apply_palette/binarize_alpha/enforce_outline_adjacent
 //!   (전부 pub)를 컷 후 패스로 조합한다.
-//! - **유령 스프라이트 삼중 방어(결함 1, 라이브 실측 정정 1·2차)** — ① 프롬프트
-//!   금지 조항 SPRITE_FORBID_CLAUSE(템플릿 {{sprite_forbid}}) ② 홍수 매트
-//!   matte::remove_background_flood(2차 정정: 세이지 그린 그라데이션 배경을
-//!   엄격 키 대신 근원=테두리 홍수로 제거 — 알파 분리가 되어야 프루닝이 산다)
-//!   ③ 후처리 안전망 pixel::prune_detached_blobs(주 피사체와 동떨어진 셀 면적
-//!   5% 미만 성분 제거). 배경 제거 비율이 비정상적으로 낮으면
-//!   key_unsafe_warning·콘솔 기록을 남긴다(조용한 누락 금지).
+//! - **유령 스프라이트·배경 — HD 트랙은 원본 보존(3차 판정 전환 2026-12-12)** —
+//!   HD 단계의 매트·프루닝을 전부 제외한다. 1차 정정(양자화 띠짐 제거)은 유지,
+//!   2차 정정(홍수 매트)은 철회: 홍수 술어가 냉회색 갑옷 음영까지 먹었다(세이지
+//!   배경과 갑옷이 색 공간에서 가까워 색 유사성 분리는 신뢰 불가). 생성 원본을
+//!   배경·유령 포함 그대로 승인 시트에 남긴다(정보 최대 보존 — 마일스톤 원칙
+//!   "원본은 최고 품질·가공은 내보낼 때"의 정합적 귀결). 배경 제거·유령
+//!   잘라내기·팔레트·축소는 전부 내보내기 단계(카드 '내보내기 축소 규격') 몫이며,
+//!   생략은 manifest generation에 명시 기록된다(matte="deferred-to-export"·
+//!   blob_pruned=null — 조용한 누락 금지). 홍수 매트·프루닝 기계는 존치(삭제
+//!   금지 — 내보내기 카드가 재사용·튜닝한다). 프롬프트 금지 조항
+//!   SPRITE_FORBID_CLAUSE만 생성 단계 개선으로 유지.
 //! - 엔진(2026-12-12 개정): 방향 본대는 hassaku XL Illustrious(SDXL 계열)
 //!   **1024² 정사각 방향별 생성** — 캐릭터가 32px 실제 픽셀로 굳는 klein 512²
 //!   트랙을 기본 한 장급 해상도로 교체(카드 지시). 승인 단위는 여전히 '시트 한
@@ -369,12 +373,15 @@ where
         return Err("생존 컷이 0개다 — 빈 시트를 만들 이유가 없다 (No Silent Fallback)".into());
     }
 
-    // **유령 스프라이트 안전망(결함 1, 라이브 실측 정정 2026-12-12)** — 주
-    // 피사체와 동떨어진 작은 분리 덩어리를 잘라낸다. 프롬프트 금지 조항
-    // (SPRITE_FORBID_CLAUSE)과 두 겹 방어. 전 트랙 공통.
-    on_progress(2, "—", "prune");
-    for cut in cuts.iter_mut() {
-        cut.pruned = crate::pixel::prune_detached_blobs(&mut cut.rgba, cut.w, cut.h, cell_size);
+    // **유령 스프라이트 안전망(결함 1)** — 분리 덩어리 프루닝은 **픽셀 트랙
+    // (16|32) 전용**이다. [3차 실측 판정 전환 2026-12-12] HD(1024) 트랙은 매트가
+    // 없어 알파가 없고(배경 불투명), 프루닝 자체가 무의미하다 — 원본 보존이
+    // 우선이며 제거는 내보내기 단계(카드 '내보내기 축소 규격') 몫이다.
+    if cell_size != 1024 {
+        on_progress(2, "—", "prune");
+        for cut in cuts.iter_mut() {
+            cut.pruned = crate::pixel::prune_detached_blobs(&mut cut.rgba, cut.w, cut.h, cell_size);
+        }
     }
 
     // [라이브 실측 정정 2026-12-12, 결함 3 — 오케스트레이터 판정] shared 팔레트
@@ -431,15 +438,29 @@ where
             instances: vec![crate::unity_meta::CellKey::at(i, 0.0)],
         })
         .collect();
+    // [3차 실측 판정 전환 2026-12-12] HD 트랙의 매트·프루닝 생략은 **명시 기록**
+    // 한다(조용한 누락 금지) — "deferred-to-export"·null은 값 없음이 아니라
+    // '내보내기 축소 단계(카드 '내보내기 축소 규격')로 이관됨'의 증거다.
+    let entries: Vec<serde_json::Value> = gated_cuts
+        .iter()
+        .map(|c| {
+            let (matte_record, blob_record) = if cell_size == 1024 {
+                (serde_json::json!("deferred-to-export"), serde_json::Value::Null)
+            } else {
+                (serde_json::json!("chroma-key"), serde_json::json!(c.pruned))
+            };
+            serde_json::json!({
+                "direction": c.direction.as_str(),
+                "seed": c.seed,
+                "attempts": c.attempts,
+                "reference": if c.direction == directions[0] { "master" } else { "anchor" },
+                "matte": matte_record,
+                "blob_pruned": blob_record,
+            })
+        })
+        .collect();
     let generation_params = serde_json::json!({
-        "t4": gated_cuts.iter().map(|c| serde_json::json!({
-            "direction": c.direction.as_str(),
-            "seed": c.seed,
-            "attempts": c.attempts,
-            "reference": if c.direction == directions[0] { "master" } else { "anchor" },
-            // 유령 스프라이트 안전망 증거 — 잘라낸 분리 덩어리 수(결함 1).
-            "blob_pruned": c.pruned,
-        })).collect::<Vec<_>>(),
+        "t4": entries,
         "shared_palette_size": palette.len(),
     });
     let req = crate::unity_meta::DeliverableRequest {
@@ -479,9 +500,9 @@ fn item_name(direction: Direction) -> String {
     format!("cut-{}", direction.as_str())
 }
 
-/// 컷 후처리 디스패치 — HD(1024)는 양자화 3종 생략(batch::process_cut_hd,
-/// 결함 3 정정 2026-12-12), 픽셀 트랙(16|32)은 기존 계약(batch::process_icon:
-/// 독립 팔레트+binarize+아웃라인).
+/// 컷 후처리 디스패치 — HD(1024)는 **원본 통과**(batch::process_cut_hd — 매트·
+/// 프루닝·스냅 전부 생략, 3차 판정 전환 2026-12-12), 픽셀 트랙(16|32)은 기존
+/// 계약(batch::process_icon: 크로마키+독립 팔레트+binarize+아웃라인).
 fn process_cut(
     name: &str,
     png_base64: &str,
@@ -572,44 +593,9 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(buf.into_inner())
     }
 
-    /// 셀 영역의 8연결 성분 수 (알파≥128) — 유령 스프라이트 프루닝 판정용.
-    fn count_components(sheet: &image::RgbaImage, x0: u32, y0: u32, cell: u32) -> usize {
-        let n = (cell * cell) as usize;
-        let at = |x: u32, y: u32| -> bool { sheet.get_pixel(x0 + x, y0 + y)[3] >= 128 };
-        let mut visited = vec![false; n];
-        let mut components = 0usize;
-        for sy in 0..cell {
-            for sx in 0..cell {
-                let idx = (sy * cell + sx) as usize;
-                if visited[idx] || !at(sx, sy) {
-                    continue;
-                }
-                components += 1;
-                let mut stack = vec![(sx, sy)];
-                visited[idx] = true;
-                while let Some((px, py)) = stack.pop() {
-                    for dy in -1i32..=1 {
-                        for dx in -1i32..=1 {
-                            if dx == 0 && dy == 0 {
-                                continue;
-                            }
-                            let nx = px as i32 + dx;
-                            let ny = py as i32 + dy;
-                            if nx < 0 || ny < 0 || nx >= cell as i32 || ny >= cell as i32 {
-                                continue;
-                            }
-                            let (nx, ny) = (nx as u32, ny as u32);
-                            let q = (ny * cell + nx) as usize;
-                            if !visited[q] && at(nx, ny) {
-                                visited[q] = true;
-                                stack.push((nx, ny));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        components
+    /// 셀 영역 알파 판독 — 원본 보존 단언용(배경·유령 픽셀이 불투명으로 남는다).
+    fn alpha_at(sheet: &image::RgbaImage, x: u32, y: u32) -> u8 {
+        sheet.get_pixel(x, y)[3]
     }
 
     /// 2단계 앵커 흐름 — 스테이지1은 마스터 참조, 스테이지2는 전부 **앵커**
@@ -851,19 +837,18 @@ mod tests {
         );
     }
 
-    /// [결함 1 — 유령 스프라이트 방어] 세이지 그린 그라데이션 배경에서 홍수 매트가
-    /// 배경을 알파 0으로 분리하고(2차 실측 정정 — 엄격 키는 못 건다), 프루닝이
-    /// 구석 유령 2기를 잘라낸다(셀당 8연결 성분 1개). 증거는 manifest generation의
-    /// blob_pruned. 금지 조항(SPRITE_FORBID_CLAUSE)·홍수 매트·프루닝 삼중 방어의
-    /// 뒤 두 층을 이 테스트가 단언한다.
+    /// [3차 실측 판정 전환 — 원본 보존] HD 트랙은 매트·프루닝을 하지 않는다 —
+    /// 생성 원본이 세이지 배경·유령 스프라이트까지 그대로 시트에 남는다(정보
+    /// 최대 보존; 제거는 내보내기 단계 몫). 생략은 manifest에 명시 기록된다
+    /// (matte="deferred-to-export"·blob_pruned=null — 조용한 누락 금지).
     #[tokio::test]
-    async fn t4_hd_prunes_ghost_sprites() {
+    async fn t4_hd_preserves_raw_generation() {
         let report = run_t4(
             "master.png",
             "a knight",
             &DIRECTIONS_ALL,
             1024,
-            "t4-ghost",
+            "t4-raw",
             "keyboard",
             true,
             |_s, _d, _p| {},
@@ -872,23 +857,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(report.success_count, 4);
+        assert_eq!(report.shared_palette_size, 0, "HD 트랙은 양자화하지 않는다");
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(report.sheet_png_base64.as_ref().unwrap())
             .unwrap();
         let sheet = image::load_from_memory(&bytes).unwrap().to_rgba8();
-        for (row, d) in [(0usize, "front"), (1, "left"), (2, "right"), (3, "back")] {
-            let components = count_components(&sheet, 0, row as u32 * 1024, 1024);
-            assert_eq!(
-                components, 1,
-                "방향 {d}: 유령이 잘려나가 주 피사체 하나만 남는다 (성분 {components})"
-            );
-        }
+        // 1행(앞) 셀 — 배경·유령·주 피사체가 **전부 불투명**으로 남는다: 원본 보존
+        // (배경·유령은 이 단계에서 정상이다 — 제거는 내보내기 단계 몫). 픽스처
+        // 256² 컷은 셀에서 정수배 4로 확대되어 붙는다(fit_cell NEAREST).
+        assert_eq!(alpha_at(&sheet, 512, 100), 255, "배경(세이지) 보존");
+        assert_eq!(alpha_at(&sheet, 960, 72), 255, "유령 1기 보존 — 원본 그대로");
+        assert_eq!(alpha_at(&sheet, 72, 960), 255, "유령 2기 보존 — 원본 그대로");
+        assert_eq!(alpha_at(&sheet, 512, 512), 255, "주 피사체 보존");
+        // manifest — 생략이 조용히 사라지지 않고 명시 기록된다.
         let manifest: serde_json::Value =
             serde_json::from_str(report.manifest_json.as_ref().unwrap()).unwrap();
         for entry in manifest["generation"]["t4"].as_array().unwrap() {
             assert_eq!(
-                entry["blob_pruned"], 2,
-                "컷마다 유령 2기가 잘렸다는 증거: {entry}"
+                entry["matte"], "deferred-to-export",
+                "HD 매트 생략의 명시 기록: {entry}"
+            );
+            assert!(
+                entry["blob_pruned"].is_null(),
+                "HD 프루닝 생략의 명시 기록(null): {entry}"
             );
         }
     }
