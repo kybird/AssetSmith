@@ -123,13 +123,33 @@ where
     };
     let after = record(&after_inspect);
 
+    // 딜리버러블 인코딩 — 필드 계약(texture_png_base64)대로 **PNG**로 실어 보낸다.
+    // 구현은 raw RGBA를 base64로 실어 보냈고, 소비자 전부(App img src·
+    // t7-texture-*.png 파일 기록)는 PNG을 기대해 조용히 깨졌다 — 통합 회귀
+    // 스위트가 발견 (Case 48).
+    let mut png = Vec::new();
+    {
+        let img = image::RgbaImage::from_fn(size as u32, size as u32, |x, y| {
+            let i = (y as usize * size as usize + x as usize) * 4;
+            image::Rgba([
+                final_rgba[i],
+                final_rgba[i + 1],
+                final_rgba[i + 2],
+                final_rgba[i + 3],
+            ])
+        });
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|e| format!("텍스처 PNG 인코딩 실패: {e}"))?;
+    }
+
     Ok(T7Report {
         size,
         seed: generated.seed,
         before,
         after,
         blend_applied,
-        texture_png_base64: base64::engine::general_purpose::STANDARD.encode(&final_rgba),
+        texture_png_base64: base64::engine::general_purpose::STANDARD.encode(&png),
     })
 }
 
@@ -192,10 +212,16 @@ mod tests {
         })
         .await
         .unwrap();
+        // 필드 계약(texture_png_base64)대로 **PNG**가 온다 — Case 48 수정.
+        // (구현이 raw RGBA를 실어 보내 App img·파일 기록이 조용히 깨졌었다.)
         let out = base64::engine::general_purpose::STANDARD
             .decode(report.texture_png_base64.as_bytes())
             .unwrap();
-        assert_eq!(out.len(), 512 * 512 * 4);
+        let img = image::load_from_memory(&out)
+            .expect("texture_png_base64는 디코딩 가능한 PNG이어야 한다")
+            .to_rgba8();
+        assert_eq!((img.width(), img.height()), (512, 512), "PNG 크기 512²");
+        let out = img.into_raw();
         // 알파 없는 원본 계약 — 전 픽셀 불투명 (매트·반투명 없음).
         assert!(
             out.chunks_exact(4).all(|p| p[3] == 255),
