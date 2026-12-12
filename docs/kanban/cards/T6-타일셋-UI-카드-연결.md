@@ -1,9 +1,11 @@
 ---
 title: T6 타일셋 UI 카드 연결
-status: todo
+status: doing
 ordinal: 52000
 created: 2026-12-12
 milestone: 무소속
+claimed_by: worker
+claimed_at: 2026-12-12T14:57+09:00
 ---
 
 ## Goal

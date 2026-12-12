@@ -191,3 +191,5 @@
 {"ts":"2026-12-12T05:48:28.683Z","action":"created","title":"파일·폴더 선택 대화상자 전면 적용"}
 {"ts":"2026-12-12T05:48:29.208Z","action":"created","title":"T6 타일셋 UI 카드 연결"}
 {"ts":"2026-12-12T05:48:29.671Z","action":"created","title":"큐 자동 드레인 토글"}
+{"ts":"2026-12-12T05:49:17.494Z","action":"claimed","title":"파일·폴더 선택 대화상자 전면 적용","actor":"worker"}
+{"ts":"2026-12-12T05:57:07.701Z","action":"claimed","title":"T6 타일셋 UI 카드 연결","actor":"worker"}
