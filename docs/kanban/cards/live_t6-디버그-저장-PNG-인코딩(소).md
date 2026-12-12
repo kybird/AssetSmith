@@ -1,9 +1,11 @@
 ---
 title: live_t6 디버그 저장 PNG 인코딩(소)
-status: todo
+status: doing
 ordinal: 49000
 created: 2026-12-12
 milestone: 무소속
+claimed_by: worker
+claimed_at: 2026-12-12T13:26+09:00
 ---
 
 ## Goal
