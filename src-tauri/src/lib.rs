@@ -1163,6 +1163,31 @@ fn save_result(data_url: String, kind: String, label: String) -> Result<serde_js
     preview::save_result_into(&kenney_indexer::app_data_dir(), &data_url, &kind, &label)
 }
 
+/// Unity 납품 3종 저장 — unity_generate_deliverable 결과(시트 PNG·meta·manifest)를
+/// 한 묶음으로 기록한다. 실제 기록은 unity_meta::write_deliverable 을 재사용
+/// (<base>/curated/ 아래 sheet.png·sheet.png.meta·manifest.json). target_dir 가
+/// 있으면 <target_dir>/<label>/curated/, 없으면 앱 데이터 작업 폴더
+/// 작업/<kind>/<label>-<시각>/curated/ (save_result 이름 규칙).
+#[tauri::command]
+fn save_unity_deliverable(
+    target_dir: Option<String>,
+    kind: String,
+    label: String,
+    sheet_png_base64: String,
+    sheet_meta_yaml: String,
+    manifest_json: String,
+) -> Result<serde_json::Value, String> {
+    preview::save_unity_deliverable_into(
+        &kenney_indexer::app_data_dir(),
+        target_dir.as_deref(),
+        &kind,
+        &label,
+        &sheet_png_base64,
+        &sheet_meta_yaml,
+        &manifest_json,
+    )
+}
+
 // ── Review 큐레이션 (M2 — 사이드카·지문·409 계약) ─────────────────────
 
 fn resolve_run(run_dir: &str) -> Result<(std::path::PathBuf, curation::RunManifest, curation::FramesManifest), String> {
@@ -1605,6 +1630,7 @@ pub fn run() {
             kenney_stats,
             image_preview,
             save_result,
+            save_unity_deliverable,
             queue_gpu_plan,
             queue_list,
             queue_enqueue,

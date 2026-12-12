@@ -157,14 +157,30 @@ function withClip(character: Character, clipId: ClipId, clip: Clip): Character {
 /// 가드: '준비 중' 동작은 기록을 만들지 않는다. 승인된 동작을 만듦으로 되돌리는
 /// 것도 금지 — 되돌림은 버리기로만 간다 (카드 지시서).
 /// 만듦 상태에서 다시 만들면(재생성) 경로·규격을 덮어쓴다 — 아직 승인 전이라 허용.
+/// 예외(정정 4건): 승인 상태여도 승인본 파일이 실제로 없으면('파일 없음') 보호할
+/// 승인본이 없으므로 다시 만들 수 있다 — fileExists 술어를 넘긴 호출부만 이
+/// 예외를 얻는다(미주입은 보수적으로 잠근다 — 기존 계약 유지).
 export function applyMarkGenerated(
   character: Character,
   clipId: ClipId,
   generatedPath: string,
   sheet: SheetSpec | null,
+  fileExists?: (path: string) => boolean,
 ): Character {
   const clip = clipOf(character, clipId);
-  if (!clip || !isClipReady(clipId) || clip.status === "approved") return character;
+  if (!clip || !isClipReady(clipId)) return character;
+  if (clip.status === "approved") {
+    const missing = fileExists ? isApprovedFileMissing(clip, fileExists) : false;
+    if (!missing) return character;
+    // 옛 승인 경로는 흔적을 남기지 않는다 — 다음 승인이 새 경로로 기록한다.
+    return withClip(character, clipId, {
+      ...clip,
+      status: "generated",
+      generatedPath,
+      sheet: sheet ?? defaultSheetFor(clipId),
+      approvedPath: null,
+    });
+  }
   return withClip(character, clipId, {
     ...clip,
     status: "generated",
@@ -174,6 +190,8 @@ export function applyMarkGenerated(
 }
 
 /// 승인 — 만듦→승인. 승인본 경로·시트 규격·fps·반복을 기록한다.
+/// fps·loop 에는 **동작 칸의 값**을 넘긴다(정정 3건) — 뷰포트 재생 상태는
+/// 미리보기 전용이라 승인 순간 값으로 기록하면 안 된다.
 /// 가드: 없음에서 바로 승인 금지(전이는 없음→만듦→승인), '준비 중' 동작 금지.
 export function applyApprove(
   character: Character,
@@ -203,6 +221,22 @@ export function applyDiscard(character: Character, clipId: ClipId): Character {
   return withClip(character, clipId, emptyClip());
 }
 
+/// 동작 속도 기록 (정정 3건) — 결과물(meta·manifest·승인 기록)에 박히는 속도의
+/// 유일한 출처는 이 동작 칸이다. 뷰포트·타임라인의 재생 속도는 미리보기 전용이라
+/// 승인에 들어가지 않는다. 계약: 정수·최소 1 — 그 밖의 입력(0·음수·소수·NaN)은
+/// 클램프하지 않고 무시한다(현재 값 유지, loud reject는 화면 안내가 담당).
+export function applySetClipFps(
+  character: Character,
+  clipId: ClipId,
+  fps: number,
+): Character {
+  const clip = clipOf(character, clipId);
+  if (!clip || !Number.isFinite(fps) || !Number.isInteger(fps) || fps < 1) {
+    return character;
+  }
+  return withClip(character, clipId, { ...clip, fps });
+}
+
 /// 승인본 파일 경로 — 승인 전이면 null (workStore.masterPathFor 와 같은 역할).
 export function approvedFilePath(
   character: Character,
@@ -224,20 +258,22 @@ export function isApprovedFileMissing(
   return !fileExists(clip.approvedPath);
 }
 
-/// 다음 동작 찾기 (카드 지시서) — 승인한 동작의 승인본을 다음 동작의 기준 한 장으로.
-/// 기본→방향→걷기 순서에서 아직 승인 안 된 첫 동작을 돌리고, 바로 앞 동작의
-/// 승인본 경로를 referencePath 로 실어준다(기본 한 장). 전부 승인됐으면 null.
-/// '준비 중' 동작은 절대 돌려주지 않는다.
+/// 다음 동작 찾기 (카드 지시서) — 아직 승인 안 된 첫 동작을 기본→방향→걷기
+/// 순서로 돌려주고, 기준 한 장(referencePath)은 **항상 '기본' 승인본 경로**다
+/// (정정 1건 — 설계 §4.3): 방향·걷기 만들기는 둘 다 기본 한 장을 받는 구조라
+///(t4·t5 의 마스터 스틸 입력), 바로 앞 동작(방향 시트 등)의 승인본을 넘기면
+/// 잘못된 결과가 나온다. 기본이 아직 승인되지 않았으면 기준은 비워 둔다 —
+/// canRunSteps 안내가 생성을 막는다. 전부 승인됐으면 null. '준비 중' 동작은
+/// 절대 돌려주지 않는다.
 export function nextClipFor(
   character: Character,
 ): { clipId: ClipId; referencePath: string | null } | null {
-  for (let i = 0; i < READY_CLIP_ORDER.length; i++) {
-    const id = READY_CLIP_ORDER[i];
+  const base = character.clips.base;
+  const baseReference =
+    base && base.status === "approved" ? base.approvedPath : null;
+  for (const id of READY_CLIP_ORDER) {
     if (character.clips[id].status !== "approved") {
-      const prev = i > 0 ? character.clips[READY_CLIP_ORDER[i - 1]] : null;
-      const referencePath =
-        prev && prev.status === "approved" ? prev.approvedPath : null;
-      return { clipId: id, referencePath };
+      return { clipId: id, referencePath: baseReference };
     }
   }
   return null;
@@ -375,6 +411,7 @@ type ProjectState = {
     clipId: ClipId,
     generatedPath: string,
     sheet: SheetSpec | null,
+    fileExists?: (path: string) => boolean,
   ) => void;
   approveClip: (
     characterId: string,
@@ -384,6 +421,7 @@ type ProjectState = {
     fps: number,
     loop: LoopMode,
   ) => void;
+  setClipFps: (characterId: string, clipId: ClipId, fps: number) => void;
   discardClip: (characterId: string, clipId: ClipId) => void;
   selectCharacter: (id: string | null) => void;
   selectClip: (clipId: ClipId) => void;
@@ -421,11 +459,11 @@ export const useProjectStore = create<ProjectState>()(
             c.id === id ? { ...c, prompt } : c,
           ),
         })),
-      markGenerated: (characterId, clipId, generatedPath, sheet) =>
+      markGenerated: (characterId, clipId, generatedPath, sheet, fileExists) =>
         set((st) => ({
           characters: st.characters.map((c) =>
             c.id === characterId
-              ? applyMarkGenerated(c, clipId, generatedPath, sheet)
+              ? applyMarkGenerated(c, clipId, generatedPath, sheet, fileExists)
               : c,
           ),
         })),
@@ -435,6 +473,12 @@ export const useProjectStore = create<ProjectState>()(
             c.id === characterId
               ? applyApprove(c, clipId, approvedPath, sheet, fps, loop)
               : c,
+          ),
+        })),
+      setClipFps: (characterId, clipId, fps) =>
+        set((st) => ({
+          characters: st.characters.map((c) =>
+            c.id === characterId ? applySetClipFps(c, clipId, fps) : c,
           ),
         })),
       discardClip: (characterId, clipId) =>

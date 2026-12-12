@@ -15,7 +15,6 @@ import {
   type Character,
   type Clip,
   type ClipId,
-  type LoopMode,
 } from "../state/projectStore";
 import {
   initialPlayback,
@@ -65,17 +64,26 @@ export const READY_COUNT = 3;
 // --- 승인 전이 (AC#2) -------------------------------------------------------
 
 /** 승인 전이 — applyApprove(승인 기록) + nextClipFor(다음 동작·기준 한 장).
- *  next 가 null 이면 준비된 동작을 모두 승인한 것이다. '준비 중' 동작·전이
- *  가드에 걸리면 character 가 그대로 돌아온다(projectStore 계약). */
+ *  재생 상태(fps·loop)를 인자로 받지 않는다(정정 3건) — 승인 기록 속도·반복은
+ *  **동작 칸의 값**이고, 뷰포트 재생 상태는 미리보기 전용이라 여기에 들어오는
+ *  길이 구조적으로 없다. next 가 null 이면 준비된 동작을 모두 승인한 것이다.
+ *  '준비 중' 동작·전이 가드에 걸리면 character 가 그대로 돌아온다(projectStore
+ *  계약). */
 export function approvalTransition(
   character: Character,
   clipId: ClipId,
   approvedPath: string,
   sheet: SheetSpec | null,
-  fps: number,
-  loop: LoopMode,
 ): { character: Character; next: { clipId: ClipId; referencePath: string | null } | null } {
-  const updated = applyApprove(character, clipId, approvedPath, sheet, fps, loop);
+  const clip = character.clips[clipId];
+  const updated = applyApprove(
+    character,
+    clipId,
+    approvedPath,
+    sheet,
+    clip.fps,
+    clip.loop,
+  );
   return { character: updated, next: nextClipFor(updated) };
 }
 
@@ -86,6 +94,17 @@ export function referenceFillMessage(next: { clipId: ClipId; referencePath: stri
 }
 
 // --- 만들기 ↔ 방법 연결 ------------------------------------------------------
+
+/** 빈 프롬프트 판정 (정정 2건) — trim 뒤 비었으면 생성을 막는다. 새 캐릭터의
+ *  프롬프트는 빈 문자열이고 인스펙터 회색 글은 예시일 뿐이라, 빈 프롬프트로
+ *  그리면 엉뚱한 그림이 나온다(ComfyUI 기록: 긍정 프롬프트가 빈 문자열).
+ *  기본·방향·걷기 세 동작 모두 이 판정 하나를 쓴다(캐릭터 프롬프트는 공유). */
+export function promptReady(prompt: string): boolean {
+  return prompt.trim() !== "";
+}
+
+/** 빈 프롬프트일 때 [생성] 아래의 한 줄 안내. */
+export const PROMPT_REQUIRED_MESSAGE = "먼저 이 캐릭터를 묘사하는 프롬프트를 쓴다";
 
 /** 기본 한 장(①)의 기본 해상도 — 기존 캐릭터 화면 계약(832×1216)을 이어받는다.
  *  출처: 지워진 src/screens/Character.tsx CHARACTER_STEPS[0].dims, 방법 카탈로그

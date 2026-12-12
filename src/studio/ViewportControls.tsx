@@ -73,7 +73,7 @@ export function ViewportControls({ playback, onPlayback, view, onView, count }: 
       </button>
 
       <label className="vpc-field">
-        <span className="vpc-label">속도</span>
+        <span className="vpc-label">미리보기</span>
         <input
           type="number"
           className="vpc-input"
@@ -82,6 +82,7 @@ export function ViewportControls({ playback, onPlayback, view, onView, count }: 
           step={1}
           value={playback.fps}
           onChange={(e) => onPlayback(setFps(playback, Number(e.target.value)))}
+          title="미리보기 전용 속도 — 결과물에 기록되는 동작 속도는 인스펙터 내보내기 섹션에서 고친다"
         />
         <span className="vpc-label">fps</span>
       </label>

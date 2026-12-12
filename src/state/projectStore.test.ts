@@ -7,6 +7,7 @@ import {
   applyApprove,
   applyDiscard,
   applyMarkGenerated,
+  applySetClipFps,
   approvedFilePath,
   BASE_SHEET,
   CLIP_CATALOG,
@@ -223,6 +224,37 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
     expect(same.clips.base.approvedPath).toBe("a.png");
   });
 
+  it("승인본 파일이 없으면(파일 없음) 다시 만들 수 있다 — 보호할 승인본이 없기 때문 (정정 4건)", () => {
+    const approved = characterWith("walk", {
+      status: "approved",
+      generatedPath: "g.png",
+      approvedPath: "gone.png",
+      sheet: WALK_SHEET,
+    });
+    const regenerated = applyMarkGenerated(approved, "walk", "new.png", WALK_SHEET, () => false);
+    expect(regenerated.clips.walk.status).toBe("generated");
+    expect(regenerated.clips.walk.generatedPath).toBe("new.png");
+    // 옛 승인 경로는 흔적을 남기지 않는다 — 다음 승인이 새 경로로 쓴다.
+    expect(regenerated.clips.walk.approvedPath).toBeNull();
+    // 되돌아온 상태는 다시 승인할 수 있는(만듦) 상태다 — applyApprove 가드 통과.
+    const reapproved = applyApprove(regenerated, "walk", "new-ok.png", WALK_SHEET, 8, "loop");
+    expect(reapproved.clips.walk.status).toBe("approved");
+    expect(reapproved.clips.walk.approvedPath).toBe("new-ok.png");
+  });
+
+  it("승인본 파일이 있으면 여전히 잠겨 있다 — 잠금은 있던 승인본을 지킬 때만 작동한다", () => {
+    const approved = characterWith("base", {
+      status: "approved",
+      generatedPath: "g.png",
+      approvedPath: "alive.png",
+    });
+    const locked = applyMarkGenerated(approved, "base", "new.png", null, () => true);
+    expect(locked).toBe(approved);
+    // 술어를 안 넘기면(기존 호출부) 보수적으로 잠근다 — 기존 계약 유지.
+    const lockedDefault = applyMarkGenerated(approved, "base", "new.png", null);
+    expect(lockedDefault).toBe(approved);
+  });
+
   it("없음에서 바로 승인 금지 — 전이는 없음→만듦→승인 한 길이다", () => {
     const c = newCharacter("기사", "");
     const same = applyApprove(c, "base", "a.png", null, 8, "loop");
@@ -238,6 +270,36 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
       expect(approved).toBe(c);
       expect(approved.clips[id].status).toBe("none");
     }
+  });
+});
+
+describe("동작 속도 기록 — setClipFps (정정 3건)", () => {
+  it("정수 fps 를 동작 칸에 기록한다 — 승인 여부와 무관하게 고칠 수 있다", () => {
+    const c = newCharacter("기사", "p");
+    const c12 = applySetClipFps(c, "walk", 12);
+    expect(c12.clips.walk.fps).toBe(12);
+    expect(c12.clips.walk.loop).toBe("loop"); // 반복은 그대로 — 속도만 고친다
+    // 승인된 칸도 내보내기 섹션에서 고친 값이 기록된다(결과물 속도의 유일한 출처).
+    const approved = characterWith("walk", { status: "approved", approvedPath: "a.png" });
+    expect(applySetClipFps(approved, "walk", 10).clips.walk.fps).toBe(10);
+  });
+
+  it("최소 1 미만·정수 아닌 입력은 현재 값을 유지한다 (클램프가 아니라 무시)", () => {
+    const c = newCharacter("기사", "p");
+    expect(applySetClipFps(c, "base", 0)).toBe(c);
+    expect(applySetClipFps(c, "base", -3)).toBe(c);
+    expect(applySetClipFps(c, "base", 2.5)).toBe(c); // 정수가 아니면 무시
+    expect(applySetClipFps(c, "base", Number.NaN)).toBe(c);
+    // 정상 입력은 소수를 버리고 정수로 기록하지 않는다 — 위 계약과 일관(무시).
+  });
+
+  it("스토어 액션 — 없는 캐릭터 id로 누르면 아무 일도 없다", () => {
+    useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().setClipFps("없는-id", "walk", 20);
+    expect(useProjectStore.getState().characters[0].clips.walk.fps).toBe(DEFAULT_CLIP_FPS);
+    const id = useProjectStore.getState().characters[0].id;
+    useProjectStore.getState().setClipFps(id, "walk", 20);
+    expect(useProjectStore.getState().characters[0].clips.walk.fps).toBe(20);
   });
 });
 
@@ -315,10 +377,28 @@ describe("다음 동작 찾기 — 승인본이 다음 동작의 기준 한 장�
     });
   });
 
-  it("기본·방향을 승인하면 다음은 걷기이고 기준은 방향 승인본이다", () => {
+  it("기본·방향을 승인하면 다음은 걷기이고 기준은 (방향이 아니라) 기본 승인본이다 — 정정 1건", () => {
     const c = characterWith("base", { status: "approved", approvedPath: "base.png" });
     c.clips.directions = { ...c.clips.directions, status: "approved", approvedPath: "dir.png" };
-    expect(nextClipFor(c)).toEqual({ clipId: "walk", referencePath: "dir.png" });
+    expect(nextClipFor(c)).toEqual({ clipId: "walk", referencePath: "base.png" });
+  });
+
+  it("방향 승인본(세로 시트) 경로는 어떤 동작의 기준으로도 들어가지 않는다", () => {
+    const c = characterWith("base", { status: "approved", approvedPath: "base.png" });
+    c.clips.directions = { ...c.clips.directions, status: "approved", approvedPath: "dir-sheet.png" };
+    // 걷기의 기준도, 그 이후의 어떤 기준으로도 방향 시트 경로는 쓰이지 않는다.
+    expect(nextClipFor(c)?.referencePath).toBe("base.png");
+    c.clips.walk = { ...c.clips.walk, status: "approved", approvedPath: "walk.png" };
+    expect(nextClipFor(c)).toBeNull(); // 전부 승인 — 기준을 꺼낼 다음 동작이 없다
+  });
+
+  it("기본 승인본이 없으면 기준 한 장은 비워 둔다 — canRunSteps 안내가 막는다", () => {
+    // 기본 미승인(방향만 승인) — 다음은 순서대로 기본이고, 기준은 빈 값이다.
+    const c = characterWith("directions", { status: "approved", approvedPath: "dir.png" });
+    expect(nextClipFor(c)).toEqual({ clipId: "base", referencePath: null });
+    // 기본 칸이 승인 상태인데 경로가 없는 망가진 칸이어도 기준은 빈 값이다.
+    const broken = characterWith("base", { status: "approved", approvedPath: null });
+    expect(nextClipFor(broken)).toEqual({ clipId: "directions", referencePath: null });
   });
 
   it("기본→방향→걷기 전부 승인하면 다음은 없다(null) — '준비 중'은 절대 안 나온다", () => {

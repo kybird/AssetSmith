@@ -15,7 +15,7 @@ import { VerdictSummary } from "../components/VerdictSummary";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { canRunSteps } from "../state/workStore";
 import { CLIP_CATALOG, isApprovedFileMissing, type ClipId } from "../state/projectStore";
-import { BASE_DIMS, exportSummary } from "./studioLogic";
+import { BASE_DIMS, exportSummary, PROMPT_REQUIRED_MESSAGE, promptReady } from "./studioLogic";
 
 const METHODS = methodsForScreen("character");
 
@@ -49,7 +49,11 @@ export function Inspector() {
   const fileMissing = isApprovedFileMissing(clip, s.verifiedExists);
   // 승인된 동작은 기록이 얼어 있다(projectStore 가드 — 되돌림은 버리기로만).
   // 다시 만들려면 먼저 버리게 안내한다 — 승인 뒤 무의미한 재생성·재승인 막기.
-  const approved = clip.status === "approved";
+  // 예외(정정 4건): 승인본 파일이 실제로 없으면('파일 없음') 보호할 승인본이
+  // 없으므로 [생성]을 다시 누를 수 있다.
+  const approved = clip.status === "approved" && !fileMissing;
+  // 빈 프롬프트 차단 (정정 2건) — 공백만 있어도 막는다(trim 뒤 기준).
+  const promptOk = promptReady(character.prompt);
 
   const dimsOk =
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
@@ -187,10 +191,11 @@ export function Inspector() {
         <button
           type="button"
           onClick={() => s.generate({ negative, seedText, cellSize })}
-          disabled={!s.reachable || s.genBusy || approved || (s.clipId !== "base" && !gate.ok) || (s.clipId === "base" && !dimsOk)}
+          disabled={!s.reachable || s.genBusy || !promptOk || approved || (s.clipId !== "base" && !gate.ok) || (s.clipId === "base" && !dimsOk)}
         >
           {s.genBusy ? "생성 중…" : "생성"}
         </button>
+        {!promptOk && <p className="message">{PROMPT_REQUIRED_MESSAGE}</p>}
         {approved && <p className="muted">승인된 동작이다 — 다시 만들려면 먼저 버리기로 비운다.</p>}
         {s.progress && s.genBusy && <ProgressBar p={s.progress} />}
         {s.stageText && s.genBusy && <p className="message">{s.stageText}</p>}
@@ -221,7 +226,7 @@ export function Inspector() {
             className="insp-approve"
             onClick={s.approve}
             disabled={!s.lastResult || s.approveBusy || s.genBusy || approved}
-            title="승인하면 현재 재생 속도와 반복도 이 동작에 기록된다"
+            title="승인 기록 속도·반복은 동작 칸의 값(아래 내보내기 섹션에서 고친다) — 뷰포트 재생 속도는 미리보기 전용"
           >
             {s.approveBusy ? "승인 중…" : "승인 →"}
           </button>
@@ -244,6 +249,31 @@ export function Inspector() {
       {/* --- 내보내기 --- */}
       <section className="insp-section">
         <div className="insp-title">내보내기</div>
+        <BrowseField
+          label="출력 폴더 (비워 두면 앱 데이터 작업 폴더)"
+          directory
+          value={s.exportDir}
+          onChange={s.setExportDir}
+          placeholder="D:\game\assets"
+          disabled={s.exportBusy}
+        />
+        {/* 동작 속도 (정정 3건) — 결과물에 기록되는 값은 이 동작 칸의 것. 뷰포트
+            속도는 미리보기 전용이라 여기에 반영되지 않는다. */}
+        <label className="field small">
+          <span>동작 속도 (이 값이 meta·manifest와 승인 기록에 들어간다)</span>
+          <span className="size-pair">
+            <input
+              type="number"
+              min={1}
+              step={1}
+              inputMode="numeric"
+              value={clip.fps}
+              onChange={(e) => s.setClipFps(Number(e.currentTarget.value))}
+              disabled={s.exportBusy}
+            />
+            <span className="muted">fps</span>
+          </span>
+        </label>
         <pre className="muted insp-spec">{exportSummary(clip.sheet, clip.fps).join("\n")}</pre>
         {clip.sheet ? (
           clip.approvedPath ? (
@@ -256,7 +286,9 @@ export function Inspector() {
         ) : (
           <p className="muted">기본 한 장은 시트가 아니어서 내보내지 않는다 — 방향·걷기를 고른다.</p>
         )}
-        <p className="muted">기록 위치는 앱 데이터 작업 폴더 — 내보낸 파일은 하단 '내보내기' 탭 목록에.</p>
+        <p className="muted">
+          내보내면 납품 3종(시트·Unity 메타·목록)이 한 폴더에 묶인다 — 내보낸 묶음은 하단 '내보내기' 탭 목록에.
+        </p>
       </section>
     </div>
   );

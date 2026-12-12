@@ -229,6 +229,96 @@ pub fn save_result_into(
     }
 }
 
+/// save_unity_deliverable 본체 — Unity 납품 3종(시트·meta·manifest)을 한 묶음으로
+/// 기록한다 (재작업 5건: 시트 PNG만 따로 저장하고 meta·manifest를 버리던 흐름을
+/// 대체한다 — Unity 에서 시트 자르기·PPU·피벗이 든 .meta가 핵심 납품물이다).
+///
+/// - **실제 기록은 기존 [crate::unity_meta::write_deliverable] 재사용** — 새 기록
+///   로직은 두지 않는다. write_deliverable 이 `<base>/curated/` 아래 sheet.png·
+///   sheet.png.meta·manifest.json 세 파일을 쓰는 계약을 그대로 얻는다(파생 캐시
+///   `cache/` 밑으로의 납품 거절도 포함). `layout` 은 이미 조립된 문자열의
+///   통과(pass-through) 자리라 최소값을 채운다 — 기록에 쓰이지 않는다.
+/// - base: `target_dir`가 빈 문자열·공백이 아니면 `<target_dir>/<label>`, 그 외에는
+///   save_result_into 의 이름 규칙(`<root>/작업/<kind>/<label>-<밀리초>`).
+/// - 검증은 save_result_into 와 같은 수준: kind 화이트리스트·PNG base64 디코딩
+///   (data URL 접두는 있어도 없어도 받는다 — unity_generate_deliverable 결과는
+///   접두 없는 본문)·PNG 시그니처(내용 판정)·빈 입력 loud reject.
+/// - label 은 폴더명으로 쓰이므로 sanitize_label 로 살균한다 — `\ / : * ? " < > |`
+///   등 파일명에 못 쓰는 문자는 전부 `_`.
+pub fn save_unity_deliverable_into(
+    root: &Path,
+    target_dir: Option<&str>,
+    kind: &str,
+    label: &str,
+    sheet_png_base64: &str,
+    sheet_meta_yaml: &str,
+    manifest_json: &str,
+) -> Result<serde_json::Value, String> {
+    let kind = kind.trim();
+    if !RESULT_KINDS.contains(&kind) {
+        return Err(format!(
+            "모르는 결과 종류 '{kind}' — {} 중 하나다 (loud reject)",
+            RESULT_KINDS.join("|")
+        ));
+    }
+    const PNG_PREFIX: &str = "data:image/png;base64,";
+    let body = sheet_png_base64.trim();
+    let body = body.strip_prefix(PNG_PREFIX).unwrap_or(body);
+    if body.is_empty() {
+        return Err("시트 PNG 본문이 비어 있다 — 저장할 납품물이 없다 (loud reject)".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body.as_bytes())
+        .map_err(|e| format!("시트 PNG base64 디코딩 실패: {e}"))?;
+    // PNG 시그니처 확인 — 접두·확장자가 아니라 내용으로 판정 (save_result_into 동일).
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Err(
+            "본문이 PNG가 아니다 — 시트는 실제 PNG 내용이어야 한다 (loud reject)".into(),
+        );
+    }
+    if sheet_meta_yaml.trim().is_empty() || manifest_json.trim().is_empty() {
+        return Err("meta·manifest가 비어 있다 — 납품 3종은 한 묶음이어야 한다 (loud reject)".into());
+    }
+    let label = sanitize_label(label);
+    let base = match target_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => Path::new(dir).join(&label),
+        None => {
+            let dir = root.join("작업").join(kind);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("작업 폴더 생성 실패 {}: {e}", dir.display()))?;
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            dir.join(format!("{label}-{millis}"))
+        }
+    };
+    let deliverable = crate::unity_meta::UnityDeliverable {
+        sheet_png: bytes,
+        sheet_meta_yaml: sheet_meta_yaml.to_string(),
+        manifest_json: manifest_json.to_string(),
+        layout: crate::unity_meta::SheetLayout {
+            sheet_width: 0,
+            sheet_height: 0,
+            cell_width: 0,
+            cell_height: 0,
+            cols: 0,
+            rows: 0,
+            cells: Vec::new(),
+            cell_states: Vec::new(),
+            states: Vec::new(),
+        },
+    };
+    let dir = crate::unity_meta::write_deliverable(&base, &deliverable, None)?;
+    let bytes_total =
+        deliverable.sheet_png.len() as u64 + deliverable.sheet_meta_yaml.len() as u64 + deliverable.manifest_json.len() as u64;
+    Ok(serde_json::json!({
+        "dir": dir.display().to_string(),
+        "files": ["sheet.png", "sheet.png.meta", "manifest.json"],
+        "bytes": bytes_total,
+    }))
+}
+
 // ── 테스트 ───────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -516,6 +606,138 @@ mod tests {
             .to_string_lossy()
             .to_string();
         assert!(name4.len() <= format!("a").repeat(64).len() + "-9999999999999".len(), "{name4}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // ── save_unity_deliverable (재작업 5건 — 납품 3종 저장) ──────────
+
+    /// raw base64 PNG 픽스처 — data URL 접두 없는 본문(unity_generate_deliverable
+    /// 결과와 같은 모양).
+    fn png_base64(w: u32, h: u32) -> String {
+        let url = png_data_url(w, h);
+        url.split(',').nth(1).unwrap().to_string()
+    }
+
+    /// 저장 — 지정 출력 폴더: `<target>/<label>/curated/` 에 3종이 쓰이고
+    /// dir·files·bytes 로 돌아온다. 내용 일치까지 단언한다.
+    #[test]
+    fn unity_deliverable_writes_three_files_into_target_curated() {
+        let root = tempdir("unity-target");
+        let target = root.join("out");
+        let png = png_base64(32, 16);
+        let meta = "meta: yaml-content";
+        let manifest = r#"{"a":1}"#;
+        let r = save_unity_deliverable_into(
+            &root,
+            Some(target.to_str().unwrap()),
+            "character_walk",
+            "기사-걷기",
+            &png,
+            meta,
+            manifest,
+        )
+        .unwrap();
+        let dir = PathBuf::from(r["dir"].as_str().unwrap());
+        assert_eq!(dir, target.join("기사-걷기").join("curated"), "{r}");
+        let files = r["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3, "{r}");
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(png.as_bytes())
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("sheet.png")).unwrap(), png_bytes);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sheet.png.meta")).unwrap(),
+            meta
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("manifest.json")).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            r["bytes"].as_u64().unwrap() as usize,
+            png_bytes.len() + meta.len() + manifest.len(),
+            "bytes는 3파일 합계다: {r}"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 저장 — 출력 폴더 미지정(빈 문자열·공백 포함): save_result_into 의 이름
+    /// 규칙(작업/<kind>/<label>-<밀리초>)을 따른다.
+    #[test]
+    fn unity_deliverable_default_naming_follows_save_result_rule() {
+        let root = tempdir("unity-default");
+        for empty in [None, Some(""), Some("   ")] {
+            let r = save_unity_deliverable_into(
+                &root,
+                empty,
+                "character_master",
+                "물약",
+                &png_base64(8, 8),
+                "m",
+                "{}",
+            )
+            .unwrap();
+            let dir = PathBuf::from(r["dir"].as_str().unwrap());
+            let bundle = dir.parent().unwrap(); // <label>-<밀리초>
+            assert_eq!(
+                bundle.parent().unwrap(),
+                root.join("작업").join("character_master"),
+                "{r}"
+            );
+            assert!(
+                bundle
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("물약-"),
+                "기본 이름 규칙 <label>-<밀리초>: {r}"
+            );
+            for name in ["sheet.png", "sheet.png.meta", "manifest.json"] {
+                assert!(dir.join(name).is_file(), "{name} — {r}");
+            }
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 잘못된 입력 loud reject — 빈 PNG·base64 아님·PNG 서명 위장·모르는 kind·
+    /// 위험 문자 label 살균. save_result_into 와 같은 수준의 검증.
+    #[test]
+    fn unity_deliverable_rejects_bad_input_like_save_result() {
+        let root = tempdir("unity-reject");
+        let target = root.join("out");
+        // 빈 본문.
+        let e = save_unity_deliverable_into(&root, Some(target.to_str().unwrap()), "icon", "x", "   ", "m", "{}").unwrap_err();
+        assert!(e.contains("비어"), "{e}");
+        // base64가 아닌 본문.
+        let e = save_unity_deliverable_into(&root, Some(target.to_str().unwrap()), "icon", "x", "not-base64!!", "m", "{}").unwrap_err();
+        assert!(e.contains("디코딩"), "{e}");
+        // PNG 서명 위장 — 접두가 붙어도 본문이 PNG가 아니면 거절.
+        let fake = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"not-a-png")
+        );
+        let e = save_unity_deliverable_into(&root, Some(target.to_str().unwrap()), "icon", "x", &fake, "m", "{}").unwrap_err();
+        assert!(e.contains("PNG가 아니다"), "{e}");
+        // 모르는 kind — kind가 경로 컴포넌트가 되므로 목록 밖은 거절.
+        let e = save_unity_deliverable_into(&root, Some(target.to_str().unwrap()), "enemy", "x", &png_base64(4, 4), "m", "{}").unwrap_err();
+        assert!(e.contains("loud reject"), "{e}");
+        // 위험 문자 label — 폴더명으로 쓰이므로 살균된다(탈출 없음).
+        let r = save_unity_deliverable_into(
+            &root,
+            Some(target.to_str().unwrap()),
+            "icon",
+            r#"a/b:c*?"<>|"#,
+            &png_base64(4, 4),
+            "m",
+            "{}",
+        )
+        .unwrap();
+        let dir = PathBuf::from(r["dir"].as_str().unwrap());
+        assert_eq!(
+            dir.parent().unwrap().file_name().unwrap().to_string_lossy(),
+            "a_b_c______",
+            "위험 문자는 _ 치환: {r}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 }

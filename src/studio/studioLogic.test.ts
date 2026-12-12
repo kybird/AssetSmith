@@ -8,6 +8,7 @@ import {
   DIRECTIONS_SHEET,
   newCharacter,
   applyMarkGenerated,
+  applySetClipFps,
 } from "../state/projectStore";
 import {
   approvalTransition,
@@ -24,6 +25,8 @@ import {
   initialPlaybackFor,
   kindForClip,
   METHOD_CLIP,
+  PROMPT_REQUIRED_MESSAGE,
+  promptReady,
   sheetSize,
   treeClipStatus,
   TREE_STATUS_LABEL,
@@ -38,7 +41,7 @@ const charWithGenerated = (clipId: "base" | "directions" | "walk", path: string)
 describe("승인 전이 — 승인 → 트리 ✓ → 다음 동작의 기준 한 장 자동 채움 (AC#2)", () => {
   it("기본 승인 → 다음은 방향, 기준 한 장은 기본 승인본 경로", () => {
     const c0 = charWithGenerated("base", "D:\\작업\\character_master\\a.png");
-    const t = approvalTransition(c0, "base", "D:\\승인\\base.png", null, 8, "loop");
+    const t = approvalTransition(c0, "base", "D:\\승인\\base.png", null);
     expect(t.character.clips.base.status).toBe("approved");
     expect(t.character.clips.base.approvedPath).toBe("D:\\승인\\base.png");
     expect(t.next).not.toBeNull();
@@ -46,40 +49,74 @@ describe("승인 전이 — 승인 → 트리 ✓ → 다음 동작의 기준 �
     expect(t.next?.referencePath).toBe("D:\\승인\\base.png");
   });
 
-  it("방향 승인 → 다음은 걷기, 기준은 방향 승인본 경로", () => {
+  it("방향 승인 → 다음은 걷기, 기준은 (방향이 아니라) 기본 승인본 경로 — 정정 1건", () => {
     const c1 = charWithGenerated("base", "m.png");
-    const t1 = approvalTransition(c1, "base", "base-approved.png", null, 8, "loop");
+    const t1 = approvalTransition(c1, "base", "base-approved.png", null);
     const c2 = applyMarkGenerated(t1.character, "directions", "d.png", DIRECTIONS_SHEET);
-    const t2 = approvalTransition(c2, "directions", "dir-approved.png", DIRECTIONS_SHEET, 8, "loop");
+    const t2 = approvalTransition(c2, "directions", "dir-approved.png", DIRECTIONS_SHEET);
     expect(t2.character.clips.directions.status).toBe("approved");
     expect(t2.next?.clipId).toBe("walk");
-    expect(t2.next?.referencePath).toBe("dir-approved.png");
+    expect(t2.next?.referencePath).toBe("base-approved.png");
+  });
+
+  it("방향 시트 경로는 어떤 동작의 기준으로도 들어가지 않는다 — t4·t5 는 둘 다 기본 한 장을 받는다", () => {
+    const c1 = charWithGenerated("base", "m.png");
+    const t1 = approvalTransition(c1, "base", "base-approved.png", null);
+    const c2 = applyMarkGenerated(t1.character, "directions", "d.png", DIRECTIONS_SHEET);
+    const t2 = approvalTransition(c2, "directions", "dir-approved.png", DIRECTIONS_SHEET);
+    // 방향·걷기 · 이후 어떤 전이에서도 기준 경로가 시트 경로(dir-approved)가 아니다.
+    expect(t2.next?.referencePath).not.toBe("dir-approved.png");
+    const c3 = applyMarkGenerated(t2.character, "walk", "w.png", WALK_SHEET);
+    const t3 = approvalTransition(c3, "walk", "w-ok.png", WALK_SHEET);
+    if (t3.next) expect(t3.next.referencePath).not.toBe("dir-approved.png");
+    expect(t2.next?.referencePath).toBe("base-approved.png");
+  });
+
+  it("기본 승인본이 없으면 기준 한 장은 비워 둔다 — canRunSteps 안내가 막는다", () => {
+    // 기본 미승인 — 방향을 승인해도 다음은 건너뛰지 않고 기본이며 기준은 빈 값.
+    const c = charWithGenerated("directions", "d.png");
+    const t = approvalTransition(c, "directions", "dir-approved.png", DIRECTIONS_SHEET);
+    expect(t.next?.clipId).toBe("base");
+    expect(t.next?.referencePath).toBeNull();
+    // 기본 칸이 망가져(승인 상태, 경로 없음) 기준이 없어도 빈 값으로 채운다.
+    const broken = charWithGenerated("base", "m.png");
+    broken.clips.base = { ...broken.clips.base, status: "approved", approvedPath: null };
+    const cd = applyMarkGenerated(broken, "directions", "d.png", DIRECTIONS_SHEET);
+    const t2 = approvalTransition(cd, "directions", "dir-ok.png", DIRECTIONS_SHEET);
+    expect(t2.next?.clipId).toBe("walk");
+    expect(t2.next?.referencePath).toBeNull();
   });
 
   it("걷기까지 승인하면 다음 동작은 없다(null)", () => {
     const c1 = charWithGenerated("base", "m.png");
-    const t1 = approvalTransition(c1, "base", "b.png", null, 8, "loop");
+    const t1 = approvalTransition(c1, "base", "b.png", null);
     const c2 = applyMarkGenerated(t1.character, "directions", "d.png", DIRECTIONS_SHEET);
-    const t2 = approvalTransition(c2, "directions", "d-ok.png", DIRECTIONS_SHEET, 8, "loop");
+    const t2 = approvalTransition(c2, "directions", "d-ok.png", DIRECTIONS_SHEET);
     const c3 = applyMarkGenerated(t2.character, "walk", "w.png", WALK_SHEET);
-    const t3 = approvalTransition(c3, "walk", "w-ok.png", WALK_SHEET, 8, "loop");
+    const t3 = approvalTransition(c3, "walk", "w-ok.png", WALK_SHEET);
     expect(t3.character.clips.walk.status).toBe("approved");
     expect(t3.next).toBeNull();
   });
 
   it("없음 상태에서 승인하면 가드에 걸려 기록은 바뀌지 않는다", () => {
     const c = newCharacter("기사", "p");
-    const t = approvalTransition(c, "base", "x.png", null, 8, "loop");
+    const t = approvalTransition(c, "base", "x.png", null);
     expect(t.character).toBe(c); // applyApprove 가드 — 승인 기록 없음
     // 다음 미승인 동작은 여전히 기본 — 승인이 실패해도 '다음에 할 일'은 유효하다.
     expect(t.next).toEqual({ clipId: "base", referencePath: null });
   });
 
-  it("승인 시 넘긴 속도·반복이 동작 칸에 기록된다", () => {
+  it("승인 기록 속도·반복은 동작 칸의 값이다 — 미리보기 재생 상태는 승인에 안 들어간다 (정정 3건)", () => {
+    // 칸 기본값(8·반복)인 채 승인 — 승인 인자에 재생 상태가 아예 없음이 계약이다.
     const c = charWithGenerated("base", "m.png");
-    const t = approvalTransition(c, "base", "b.png", null, 12, "pingpong");
-    expect(t.character.clips.base.fps).toBe(12);
-    expect(t.character.clips.base.loop).toBe("pingpong");
+    const t = approvalTransition(c, "base", "b.png", null);
+    expect(t.character.clips.base.fps).toBe(8);
+    expect(t.character.clips.base.loop).toBe("loop");
+    // 사용자가 내보내기 섹션에서 칸 속도를 12로 고친 뒤 승인하면 12가 기록된다.
+    const c12 = applySetClipFps(charWithGenerated("base", "m.png"), "base", 12);
+    const t12 = approvalTransition(c12, "base", "b.png", null);
+    expect(t12.character.clips.base.fps).toBe(12);
+    expect(t12.character.clips.base.loop).toBe("loop");
   });
 });
 
@@ -103,7 +140,7 @@ describe("트리 상태 표시 — 없음·만듦·승인 ✓·파일 없음", (
   it("캐릭터 줄의 승인 수", () => {
     let c = charWithGenerated("base", "m.png");
     expect(approvedCount(c)).toBe(0);
-    const t = approvalTransition(c, "base", "b.png", null, 8, "loop");
+    const t = approvalTransition(c, "base", "b.png", null);
     expect(approvedCount(t.character)).toBe(1);
   });
 });
@@ -144,6 +181,21 @@ describe("Unity 내보내기 계획 — 시트 규격은 projectStore 상수", (
     expect(exportSummary(WALK_SHEET, 12).join(" ")).toContain("fps 12");
     expect(lines.join(" ")).toContain("셀 32×32");
     expect(lines.join(" ")).toContain("PPU 32");
+  });
+});
+
+describe("빈 프롬프트 판정 — 공백만 있으면 생성을 막는다 (정정 2건)", () => {
+  it("trim 뒤 기준 — 빈 문자열·공백만은 막고, 내용이 있으면 통과한다", () => {
+    expect(promptReady("")).toBe(false);
+    expect(promptReady("   \n\t  ")).toBe(false);
+    expect(promptReady("a chibi knight")).toBe(true);
+    // 공백이 섞여도 내용이 있으면 통과 — trim 뒤 기준이다.
+    expect(promptReady("  knight  ")).toBe(true);
+    // 기본·방향·걷기 세 동작 모두 같은 판정을 쓴다(캐릭터 프롬프트는 공유).
+    for (const clipId of ["base", "directions", "walk"] as const) {
+      expect(CLIP_METHOD[clipId]).toBeTruthy(); // 세 동작 모두 이 판정의 소비자다
+    }
+    expect(PROMPT_REQUIRED_MESSAGE).toBe("먼저 이 캐릭터를 묘사하는 프롬프트를 쓴다");
   });
 });
 

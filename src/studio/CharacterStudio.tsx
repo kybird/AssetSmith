@@ -42,12 +42,14 @@ import {
 } from "../state/projectStore";
 import {
   approvalTransition,
-  base64Bytes,
   exportPlan,
   firstLine,
   g7VerdictHuman,
+  humanBytes,
   initialPlaybackFor,
   kindForClip,
+  PROMPT_REQUIRED_MESSAGE,
+  promptReady,
   referenceFillMessage,
   verdictHuman,
   type ExportCell,
@@ -55,6 +57,7 @@ import {
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { MethodsRow } from "../components/MethodCard";
+import { ProgressBar } from "../components/ProgressBar";
 import { BASE_DIMS, CLIP_METHOD, METHOD_CLIP } from "./studioLogic";
 import type { ComfyProgress, GenResult } from "../wire";
 import type { ScreenId } from "../state/uiStore";
@@ -114,6 +117,8 @@ export type ConsoleEntry = {
   detail?: string;
 };
 export type Candidate = { id: string; dataUrl: string; label: string; seed: number | null };
+/** 내보내기 목록 한 줄 — path 는 납품 묶음 폴더(<출력>/<라벨>/curated), bytes 는
+ *  3파일 합계, target 에 대상·파일 수를 사람 말로 실어 BottomPanel 이 그대로 보인다. */
 export type ExportEntry = { id: number; path: string; bytes: number; at: number; target: string };
 type Verdict = { human: string; detail: string };
 
@@ -158,7 +163,10 @@ type StudioApi = {
   generate: (args: { negative: string; seedText: string; cellSize: number }) => void;
   approve: () => void;
   discard: () => void;
-  // 내보내기
+  // 내보내기 — 출력 폴더(비우면 앱 데이터 작업 폴더)·동작 속도(동작 칸 기록값)
+  exportDir: string;
+  setExportDir: (v: string) => void;
+  setClipFps: (fps: number) => void;
   exportBusy: boolean;
   exportUnity: () => void;
   exportList: ExportEntry[];
@@ -230,6 +238,28 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   // 내보내기·콘솔.
   const [exportList, setExportList] = useState<ExportEntry[]>([]);
   const [consoleList, setConsoleList] = useState<ConsoleEntry[]>([]);
+  // 출력 폴더 — 비워 두면 앱 데이터 작업 폴더(save_unity_deliverable 기본 규칙).
+  // 값은 앱을 꺼도 살아 있다(localStorage studio.export).
+  const [exportDir, setExportDirState] = useState<string>(() => {
+    try {
+      return localStorage.getItem("studio.export") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const setExportDir = useCallback((v: string) => {
+    setExportDirState(v);
+    try {
+      localStorage.setItem("studio.export", v);
+    } catch {
+      // localStorage 막힘(사생활 모드 등) — 세션 안에서만 유지된다.
+    }
+  }, []);
+  // 동작 속도 (정정 3건) — 결과물에 기록되는 유일한 속도 출처(동작 칸)를 고친다.
+  const setClipFps = useCallback((fps: number) => {
+    const st = useProjectStore.getState();
+    if (st.selectedCharacterId) st.setClipFps(st.selectedCharacterId, st.selectedClipId, fps);
+  }, []);
   const idRef = useRef(0);
   const log = useCallback((target: string, result: string, detail?: string) => {
     setConsoleList((list) =>
@@ -342,7 +372,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         kind: kindForClip(clipId),
         label,
       });
-      useProjectStore.getState().markGenerated(ch.id, clipId, r.path, sheetForClip(clipId));
+      // fileExists 술어 전달 — 승인본 파일이 없던 칸('파일 없음')은 다시 만들 수
+      // 있다(정정 4건). 살아 있는 승인본은 여전히 잠긴다.
+      useProjectStore.getState().markGenerated(ch.id, clipId, r.path, sheetForClip(clipId), fileExists);
       log(label, `생성 성공 — 저장: ${r.path}`);
     } catch (e) {
       log(label, `생성 성공 — 후보 저장은 실패: ${firstLine(String(e))}`, String(e));
@@ -357,6 +389,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     const label = clipLabel(clipId);
     if (!reachable) {
       log(label, "생성을 막았다 — ComfyUI 가 꺼져 있다", "설정 화면에서 기동한 뒤 다시 누른다.");
+      return;
+    }
+    // 빈 프롬프트 차단 (정정 2건) — 기본·방향·걷기 세 동작 모두 같은 판정.
+    if (!promptReady(character.prompt)) {
+      log(label, PROMPT_REQUIRED_MESSAGE);
       return;
     }
     if (clipId === "directions" || clipId === "walk") {
@@ -457,8 +494,12 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     try {
       const r = await invoke<{ path: string }>("save_result", { dataUrl, kind: kindForClip(clipId), label });
       const ch = characters.find((c) => c.id === character.id) ?? character;
-      const t = approvalTransition(ch, clipId, r.path, spec, playback.fps, playback.loop);
-      useProjectStore.getState().approveClip(character.id, clipId, r.path, spec, playback.fps, playback.loop);
+      // 승인 기록 속도·반복은 동작 칸의 값이다 (정정 3건) — 뷰포트 재생 상태
+      // (playback)는 미리보기 전용이라 승인에 들어가지 않는다. 칸 값을 두 호출에
+      // 그대로 넘긴다(approvalTransition 내부도 칸 값을 쓴다).
+      const cur = ch.clips[clipId];
+      const t = approvalTransition(ch, clipId, r.path, spec);
+      useProjectStore.getState().approveClip(character.id, clipId, r.path, spec, cur.fps, cur.loop);
       log(label, `승인 — 저장: ${r.path} (원본은 버전으로 남는다)`);
       if (t.next) {
         const st = useProjectStore.getState();
@@ -549,26 +590,35 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         frameVariant: "pixel",
         curationApplied: false,
       });
-      const r = await invoke<{ path: string }>("save_result", {
-        dataUrl: `data:image/png;base64,${out.sheet_png_base64}`,
-        kind: kindForClip(clipId),
-        label: "Unity 시트",
-      });
+      // 납품 3종 저장 (정정 5건) — 시트만 따로 save_result 하던 일은 없앤다.
+      // sheet.png·sheet.png.meta(시트 자르기·PPU·피벗)·manifest.json이 한 묶음으로
+      // 기록된다. 출력 폴더가 비면 앱 데이터 작업 폴더가 기본이다.
+      const saved = await invoke<{ dir: string; files: string[]; bytes: number }>(
+        "save_unity_deliverable",
+        {
+          targetDir: exportDir.trim() !== "" ? exportDir.trim() : null,
+          kind: kindForClip(clipId),
+          label: `${character.name}-${label}`,
+          sheetPngBase64: out.sheet_png_base64,
+          sheetMetaYaml: out.sheet_meta_yaml,
+          manifestJson: out.manifest_json,
+        },
+      );
       setExportList((list) =>
         [
           {
             id: ++idRef.current,
-            path: r.path,
-            bytes: base64Bytes(out.sheet_png_base64),
+            path: saved.dir,
+            bytes: saved.bytes,
             at: Date.now(),
-            target: `${character.name} · ${label}`,
+            target: `${character.name} · ${label} · 파일 ${saved.files.length}개`,
           },
           ...list,
         ].slice(0, 100),
       );
       log(
         label,
-        `Unity 내보내기 — 판정 ${g7VerdictHuman(out.g7?.verdict)} · 시트 저장: ${r.path}`,
+        `Unity 내보내기 — 판정 ${g7VerdictHuman(out.g7?.verdict)} · 납품 3종 저장: ${saved.dir} (파일 ${saved.files.length}개 · ${humanBytes(saved.bytes)})`,
         out.manifest_json,
       );
     } catch (e) {
@@ -656,6 +706,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     generate: (args) => void generate(args),
     approve: () => void approve(),
     discard,
+    exportDir,
+    setExportDir,
+    setClipFps,
     exportBusy,
     exportUnity: () => void exportUnity(),
     exportList,
@@ -673,7 +726,7 @@ export function CharacterCenter() {
   const s = useStudio();
   const count = frameCount(s.spec);
   return (
-    <div className="viewport-stack">
+    <div className={s.genBusy ? "viewport-stack viewport-stack--gen" : "viewport-stack"}>
       <Viewport
         image={s.image}
         sheet={s.spec}
@@ -682,6 +735,14 @@ export function CharacterCenter() {
         view={s.view}
         onView={s.onView}
       />
+      {/* 만드는 중 (정정 4건) — 빈 상태 글 대신 단계 글·진행 막대를 뷰포트 안
+          위쪽 가운데에 얹는다. 이미 있는 시트는 가리지 않게 위쪽에만. */}
+      {s.genBusy && (
+        <div className="vp-gen-overlay" role="status">
+          <span className="vp-gen-stage">{s.stageText ?? "만드는 중…"}</span>
+          {s.progress && <ProgressBar p={s.progress} />}
+        </div>
+      )}
       <ViewportControls
         playback={s.playback}
         onPlayback={s.onPlayback}

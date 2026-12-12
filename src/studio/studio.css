@@ -227,8 +227,10 @@ body.resizer-active {
 
 /* --- 캐릭터 스튜디오 결합 (결합 카드) ------------------------------------- */
 
-/* 중앙 — 뷰포트가 실제 크기를 갖게 한다(맞춤 확대는 컨테이너 크기 의존). */
+/* 중앙 — 뷰포트가 실제 크기를 갖게 한다(맞춤 확대는 컨테이너 크기 의존).
+   position: relative — 만드는 중 진행 오버레이(.vp-gen-overlay)의 기준점. */
 .viewport-stack {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -529,5 +531,44 @@ body.resizer-active {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
+}
+
+/* 만드는 중 (정정: 결합 재작업 4건) — 뷰포트 안 위쪽 가운데 진행. 빈 상태 글은
+   이 동안 가려진다(대신 단계 글·막대가 보인다). 이미 있는 시트는 위쪽 얇은 띠만
+   얹어 가리지 않는다. */
+.viewport-stack--gen .vp-empty {
+  display: none;
+}
+
+.vp-gen-overlay {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: min(92%, 420px);
+  padding: 6px 12px;
+  background: rgba(16, 20, 28, 0.88);
+  border: 1px solid #2c3547;
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.vp-gen-stage {
+  font-size: 0.75rem;
+  color: #c7d2e4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.vp-gen-overlay .progress {
+  width: 260px;
   max-width: 100%;
 }
