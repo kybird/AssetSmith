@@ -396,6 +396,20 @@ mod tests {
             .decode(report.texture_png_base64.as_bytes())
             .unwrap();
         std::fs::write(out_dir.join("texture-seamless.png"), &bytes).unwrap();
+        // 확장자-내용 일치 고정 — 이 저장은 Case 48(28271d5)으로 PNG bytes를
+        // 쓰게 됐지만, 단언이 없으면 raw RGBA 회귀가 조용히 지나간다(소건 취지).
+        assert!(
+            bytes.starts_with(&[0x89, b'P', b'N', b'G']),
+            "texture-seamless.png는 PNG 시그니처여야 한다 — {}B",
+            bytes.len()
+        );
+        let reopened = image::open(out_dir.join("texture-seamless.png"))
+            .expect("디버그 산출 PNG은 디코더로 열려야 한다");
+        assert_eq!(
+            (reopened.width(), reopened.height()),
+            (report.size as u32, report.size as u32),
+            "디버그 산출은 요청 크기와 동일"
+        );
         eprintln!("[t7] texture saved: {} ({}²)", out_dir.join("texture-seamless.png").display(), report.size);
         assert!(
             report.after.verdict == "pass" || report.after.verdict == "warn",
