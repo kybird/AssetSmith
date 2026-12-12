@@ -1358,6 +1358,12 @@ async fn t4_generate_sheet(
                     serde_json::json!(comfy::DEFAULT_CHECKPOINT_ILLUSTRIOUS),
                 );
                 params.insert("reference_image".into(), serde_json::json!(reference_name));
+                // 유령 스프라이트 금지 조항(결함 1, 라이브 실측 정정 2026-12-12) —
+                // 템플릿 접미사로 4컷 전부 적용. 후처리 안전망(prune_detached_blobs)과 두 겹.
+                params.insert(
+                    "sprite_forbid".into(),
+                    serde_json::json!(t4::SPRITE_FORBID_CLAUSE),
+                );
                 // 시드+latent 조합 — latent는 템플릿이 1024² 정사각으로 고정
                 // (참조를 ImageScale 1024²로 정사각화해 VAEEncode), 시드는
                 // 지정 또는 무작위 (하나로 제한 금지 — 둘 다 고정 계약).

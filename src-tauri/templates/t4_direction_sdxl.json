@@ -23,14 +23,14 @@
   "6": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{prompt}}, single character standing, centered, full body, head to toe, feet on ground, whole body visible, simple flat pure green background",
+      "text": "{{prompt}}, single character standing, centered, full body, head to toe, feet on ground, whole body visible, simple flat pure green background. {{sprite_forbid}}",
       "clip": ["4", 1]
     }
   },
   "7": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{negative}}, frame, border, text, watermark, multiple characters, busy background",
+      "text": "{{negative}}, frame, border, text, watermark, multiple characters, busy background, sprite icon, sprite sheet, inset thumbnail, miniature, split panel",
       "clip": ["4", 1]
     }
   },

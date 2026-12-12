@@ -10,10 +10,16 @@
 //!   1024² 정사각으로 고정한다(참조를 ImageScale 1024²로 정사각화 → VAEEncode).
 //! - 방향 디텍터는 **경고성 게이트(기록 전용 기본)** — 틀릴 수 있으므로 판정을
 //!   기록만 하고 실패로 만들지 않는다.
-//! - **shared 팔레트 첫 등장** — 4컷은 같은 캐릭터다: 팔레트를 프레임셋 전체
-//!   공유 (T2 아이콘의 독립 팔레트와 반대 전환). pixel.rs의
+//! - **shared 팔레트** — [결함 3, 라이브 실측 정정 2026-12-12] HD(1024) 트랙에서는
+//!   팔레트 양자화·binarize·윤곽 강제를 **뺀다** — 32색 양자화가 1024² 원본에
+//!   띠짐을 새겼다(원본 최고 품질 보존이 마일스톤 '원본 크게'의 존재 이유).
+//!   양자화 3종은 내보내기 축소 단계(카드 '내보내기 축소 규격')가 축소 뒤 적용.
+//!   픽셀 트랙(16|32 폴백)은 기존 계약 유지 — 4컷은 같은 캐릭터다: pixel.rs의
 //!   build_shared_palette/apply_palette/binarize_alpha/enforce_outline_adjacent
 //!   (전부 pub)를 컷 후 패스로 조합한다.
+//! - **유령 스프라이트 이중 방어(결함 1, 라이브 실측 정정)** — ① 프롬프트 금지
+//!   조항 SPRITE_FORBID_CLAUSE(템플릿 {{sprite_forbid}}) ② 후처리 안전망
+//!   pixel::prune_detached_blobs(주 피사체와 동떨어진 셀 면적 5% 미만 성분 제거).
 //! - 엔진(2026-12-12 개정): 방향 본대는 hassaku XL Illustrious(SDXL 계열)
 //!   **1024² 정사각 방향별 생성** — 캐릭터가 32px 실제 픽셀로 굳는 klein 512²
 //!   트랙을 기본 한 장급 해상도로 교체(카드 지시). 승인 단위는 여전히 '시트 한
@@ -45,6 +51,13 @@ pub enum Direction {
 pub const DIRECTIONS_ALL: [Direction; 4] =
     [Direction::Front, Direction::Left, Direction::Right, Direction::Back];
 
+/// 유령 스프라이트 금지 조항 — [결함 1, 라이브 실측 2026-12-12] 캐릭터 프롬프트의
+/// 'game character sprite' 류 문구를 모델이 '작은 스프라이트 장식을 그려라'로
+/// 해석해 시트 구석에 미니 기사를 남겼다. t5의 GUIDE_FORBID_CLAUSE와 같은 형태의
+/// 명령형 금지 조항(t5.rs:69 패턴)이며, t4_direction_sdxl 템플릿이 {{sprite_forbid}}
+/// 로 받아 4컷 전부에 적용된다. 후처리 안전망(pixel::prune_detached_blobs)과 두 겹.
+pub const SPRITE_FORBID_CLAUSE: &str = "Do not draw a small or miniature copy of the character, sprite icons, sprite sheet panels, or inset thumbnails anywhere in the artwork — one single character fills the frame";
+
 impl Direction {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -60,12 +73,19 @@ impl Direction {
     /// 방향 프롬프트 접미사 — Illustrious(booru 태그) 어휘. 구 4walk 어휘의
     /// "facing up"(뒷면을 상향 시점으로 지시)은 탑다운 학습 어휘라 hassaku에서는
     /// '고개 들기'로 오독된다 — 뒷면은 from behind 계열로 교체(2026-12-12 개정).
+    /// [결함 2, 라이브 실측 2026-12-12] 좌우가 "side view"만으로는 정면 3/4로
+    /// 나왔다(게이트도 front-or-back 판정) — full side profile·seen from its
+    /// left/right side로 강화한다. 게이트 판정 로직은 여전히 기록 전용(불변).
     /// 걷기의 4walk 어휘는 t5.rs walking_suffix에만 남는다(폴백 존치).
     pub fn prompt_suffix(self) -> &'static str {
         match self {
             Direction::Front => "standing still, facing the viewer, front view",
-            Direction::Left => "standing still, facing left, side view, from side",
-            Direction::Right => "standing still, facing right, side view, from side",
+            Direction::Left => {
+                "standing still, full side profile view, facing left, character seen from its left side, from side"
+            }
+            Direction::Right => {
+                "standing still, full side profile view, facing right, character seen from its right side, from side"
+            }
             Direction::Back => "standing still, facing away from the viewer, back view, from behind",
         }
     }
@@ -124,8 +144,10 @@ pub struct T4Report {
     /// 방향 게이트 — 기록 전용 (실패로 만들지 않는다).
     pub gates: Vec<DirectionGate>,
     /// shared 팔레트 크기 — 4컷(생존 컷)이 하나의 팔레트를 공유했다는 증거.
+    /// HD(1024) 트랙은 양자화를 생략하므로 0이다(결함 3 정정 — 양자화는
+    /// 내보내기 축소 단계 몫).
     pub shared_palette_size: usize,
-    /// shared 팔레트 본문 — 증거이자 T5 애니메이션 트랙의 입력.
+    /// shared 팔레트 본문 — 증거이자 T5 애니메이션 트랙의 입력. HD 트랙은 빈 벡터.
     pub shared_palette: Vec<[u8; 3]>,
     pub asset_id: String,
     pub cell_size: usize,
@@ -147,6 +169,8 @@ struct Cut {
     rgba: Vec<u8>,
     seed: u64,
     attempts: u32,
+    /// 이 컷에서 잘라낸 분리 덩어리 수 — 유령 스프라이트 안전망 증거(결함 1).
+    pruned: usize,
 }
 
 /// 방향 휴리스틱 디텍터 — **틀릴 수 있다**(카드 Notes): 알파 bbox의 내용
@@ -259,10 +283,11 @@ where
         rgba: Vec::new(),
         seed: anchor.seed,
         attempts: anchor.attempts,
+        pruned: 0,
     }];
     // 컷 처리(스테이지1) — 실패해도 앵커 참조로 스테이지2는 가능하다: 앵커는
     // 생성 원본(HD)을 참조하므로 컷 처리 실패는 2단계를 막지 않는다.
-    match crate::batch::process_icon(&item_name(anchor_direction), &anchor_base64, cell_size, detail_bias) {
+    match process_cut(&item_name(anchor_direction), &anchor_base64, cell_size, detail_bias) {
         Ok((w, h, rgba)) => {
             let c = cuts.first_mut().expect("stage1 cut exists");
             c.w = w;
@@ -297,12 +322,7 @@ where
             }
             Ok(generated) => {
                 on_progress(2, direction.as_str(), "processing");
-                match crate::batch::process_icon(
-                    &item_name(direction),
-                    &generated.png_base64,
-                    cell_size,
-                    detail_bias,
-                ) {
+                match process_cut(&item_name(direction), &generated.png_base64, cell_size, detail_bias) {
                     Err(e) => {
                         results.push(T4CutResult {
                             direction: direction.as_str().to_string(),
@@ -329,6 +349,7 @@ where
                             rgba,
                             seed: generated.seed,
                             attempts: generated.attempts,
+                            pruned: 0,
                         });
                     }
                 }
@@ -340,20 +361,38 @@ where
         return Err("생존 컷이 0개다 — 빈 시트를 만들 이유가 없다 (No Silent Fallback)".into());
     }
 
-    // **shared 팔레트** — 생존 컷 전체가 하나의 팔레트를 공유한다 (같은 캐릭터).
-    on_progress(2, "—", "palette");
-    let frames: Vec<Vec<u8>> = cuts.iter().map(|c| c.rgba.clone()).collect();
-    let palette = crate::pixel::build_shared_palette(&frames, crate::pixel::PALETTE_MAX);
-    let mut gated_cuts = Vec::with_capacity(cuts.len());
-    for mut cut in cuts {
-        let (remapped, _) = crate::pixel::apply_palette(&cut.rgba, &palette);
-        let binarized = crate::pixel::binarize_alpha(&remapped);
-        cut.rgba = binarized;
-        let mut rgba = cut.rgba.clone();
-        crate::pixel::enforce_outline_adjacent(&mut rgba, cut.w, cut.h);
-        cut.rgba = rgba;
-        gated_cuts.push(cut);
+    // **유령 스프라이트 안전망(결함 1, 라이브 실측 정정 2026-12-12)** — 주
+    // 피사체와 동떨어진 작은 분리 덩어리를 잘라낸다. 프롬프트 금지 조항
+    // (SPRITE_FORBID_CLAUSE)과 두 겹 방어. 전 트랙 공통.
+    on_progress(2, "—", "prune");
+    for cut in cuts.iter_mut() {
+        cut.pruned = crate::pixel::prune_detached_blobs(&mut cut.rgba, cut.w, cut.h, cell_size);
     }
+
+    // [라이브 실측 정정 2026-12-12, 결함 3 — 오케스트레이터 판정] shared 팔레트
+    // 재매핑·binarize_alpha·enforce_outline_adjacent(양자화 3종)는 **HD(1024)
+    // 단계에서 뺀다** — 32색 양자화가 1024² 원본에 띠짐을 새겼다. 원본 최고
+    // 품질 보존이 마일스톤 '원본 크게'의 존재 이유다. 양자화 3종은 내보내기
+    // 축소 단계(카드 '내보내기 축소 규격')가 축소 뒤 적용한다. 픽셀 트랙(16|32,
+    // 폴백)은 기존 계약대로 유지 — 4컷은 같은 캐릭터라 하나의 팔레트를 공유.
+    let (gated_cuts, palette) = if cell_size == 1024 {
+        (cuts, Vec::new())
+    } else {
+        on_progress(2, "—", "palette");
+        let frames: Vec<Vec<u8>> = cuts.iter().map(|c| c.rgba.clone()).collect();
+        let palette = crate::pixel::build_shared_palette(&frames, crate::pixel::PALETTE_MAX);
+        let mut gated = Vec::with_capacity(cuts.len());
+        for mut cut in cuts {
+            let (remapped, _) = crate::pixel::apply_palette(&cut.rgba, &palette);
+            let binarized = crate::pixel::binarize_alpha(&remapped);
+            cut.rgba = binarized;
+            let mut rgba = cut.rgba.clone();
+            crate::pixel::enforce_outline_adjacent(&mut rgba, cut.w, cut.h);
+            cut.rgba = rgba;
+            gated.push(cut);
+        }
+        (gated, palette)
+    };
 
     // 방향 게이트 — 기록 전용 (판정이 흐름을 바꾸지 않는다).
     let gates: Vec<DirectionGate> = gated_cuts
@@ -390,6 +429,8 @@ where
             "seed": c.seed,
             "attempts": c.attempts,
             "reference": if c.direction == directions[0] { "master" } else { "anchor" },
+            // 유령 스프라이트 안전망 증거 — 잘라낸 분리 덩어리 수(결함 1).
+            "blob_pruned": c.pruned,
         })).collect::<Vec<_>>(),
         "shared_palette_size": palette.len(),
     });
@@ -428,6 +469,22 @@ where
 
 fn item_name(direction: Direction) -> String {
     format!("cut-{}", direction.as_str())
+}
+
+/// 컷 후처리 디스패치 — HD(1024)는 양자화 3종 생략(batch::process_cut_hd,
+/// 결함 3 정정 2026-12-12), 픽셀 트랙(16|32)은 기존 계약(batch::process_icon:
+/// 독립 팔레트+binarize+아웃라인).
+fn process_cut(
+    name: &str,
+    png_base64: &str,
+    cell_size: usize,
+    detail_bias: bool,
+) -> Result<(usize, usize, Vec<u8>), String> {
+    if cell_size == 1024 {
+        crate::batch::process_cut_hd(name, png_base64, cell_size, detail_bias)
+    } else {
+        crate::batch::process_icon(name, png_base64, cell_size, detail_bias)
+    }
 }
 
 fn fail_message(fail: &ItemFail) -> String {
@@ -472,6 +529,75 @@ mod tests {
             attempts: 1,
             params: serde_json::json!({"t4": true}),
         }
+    }
+
+    /// 가짜 HD 컷 PNG — green 배경 + **픽셀마다 다른 색**의 2축 그라데이션 주제
+    /// (균일 블록이 없어 격자 검출이 발화하지 않고, 양자화 생략을 증명하는 물질)
+    /// + (with_ghost) 우측 상단 구석의 분리 덩어리(유령 스프라이트 — 라이브 실측
+    /// 결함 1의 위치와 같은 형태).
+    fn hd_cut_png(with_ghost: bool) -> String {
+        let size = 256u32;
+        let mut img = image::RgbaImage::new(size, size);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let in_subject = x >= size / 4 && x < size * 3 / 4 && y >= size / 4 && y < size * 3 / 4;
+            *p = if in_subject {
+                image::Rgba([x as u8, y as u8, 60, 255])
+            } else {
+                image::Rgba([0, 255, 0, 255])
+            };
+        }
+        if with_ghost {
+            for y in 8..28u32 {
+                for x in 230..250u32 {
+                    img.put_pixel(x, y, image::Rgba([200, 30, 30, 255]));
+                }
+            }
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(buf.into_inner())
+    }
+
+    /// 셀 영역의 8연결 성분 수 (알파≥128) — 유령 스프라이트 프루닝 판정용.
+    fn count_components(sheet: &image::RgbaImage, x0: u32, y0: u32, cell: u32) -> usize {
+        let n = (cell * cell) as usize;
+        let at = |x: u32, y: u32| -> bool { sheet.get_pixel(x0 + x, y0 + y)[3] >= 128 };
+        let mut visited = vec![false; n];
+        let mut components = 0usize;
+        for sy in 0..cell {
+            for sx in 0..cell {
+                let idx = (sy * cell + sx) as usize;
+                if visited[idx] || !at(sx, sy) {
+                    continue;
+                }
+                components += 1;
+                let mut stack = vec![(sx, sy)];
+                visited[idx] = true;
+                while let Some((px, py)) = stack.pop() {
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let nx = px as i32 + dx;
+                            let ny = py as i32 + dy;
+                            if nx < 0 || ny < 0 || nx >= cell as i32 || ny >= cell as i32 {
+                                continue;
+                            }
+                            let (nx, ny) = (nx as u32, ny as u32);
+                            let q = (ny * cell + nx) as usize;
+                            if !visited[q] && at(nx, ny) {
+                                visited[q] = true;
+                                stack.push((nx, ny));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        components
     }
 
     /// 2단계 앵커 흐름 — 스테이지1은 마스터 참조, 스테이지2는 전부 **앵커**
@@ -713,6 +839,87 @@ mod tests {
         );
     }
 
+    /// [결함 1 — 유령 스프라이트 안전망] 구석 분리 덩어리는 프루닝으로 잘려나가고
+    /// 주 피사체만 남는다(셀당 8연결 성분 1개). 증거는 manifest generation의
+    /// blob_pruned에 남는다. 프롬프트 금지 조항(SPRITE_FORBID_CLAUSE)과 두 겹.
+    #[tokio::test]
+    async fn t4_hd_prunes_ghost_sprites() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            1024,
+            "t4-ghost",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| async move { Ok(ok_cut(hd_cut_png(true), 5)) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.success_count, 4);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().unwrap())
+            .unwrap();
+        let sheet = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        for (row, d) in [(0usize, "front"), (1, "left"), (2, "right"), (3, "back")] {
+            let components = count_components(&sheet, 0, row as u32 * 1024, 1024);
+            assert_eq!(
+                components, 1,
+                "방향 {d}: 유령이 잘려나가 주 피사체 하나만 남는다 (성분 {components})"
+            );
+        }
+        let manifest: serde_json::Value =
+            serde_json::from_str(report.manifest_json.as_ref().unwrap()).unwrap();
+        for entry in manifest["generation"]["t4"].as_array().unwrap() {
+            assert_eq!(
+                entry["blob_pruned"], 1,
+                "컷마다 유령 1개가 잘렸다는 증거: {entry}"
+            );
+        }
+    }
+
+    /// [결함 3 — HD 원본 품질 보존] HD 트랙은 32색 양자화를 하지 않는다 —
+    /// 128단 그라데이션이 그대로 살아남고(고유색 > PALETTE_MAX) shared 팔레트
+    /// 기록은 0이다. 픽셀 트랙(32)은 기존 계약대로 팔레트가 남는다.
+    #[tokio::test]
+    async fn t4_hd_preserves_original_colors() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            1024,
+            "t4-hd-colors",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| async move { Ok(ok_cut(hd_cut_png(false), 5)) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.shared_palette_size, 0, "HD 트랙은 팔레트를 만들지 않는다");
+        assert!(report.shared_palette.is_empty());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().unwrap())
+            .unwrap();
+        let sheet = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        let mut unique = std::collections::BTreeSet::new();
+        for y in 0..1024u32 {
+            for x in 0..1024u32 {
+                let p = sheet.get_pixel(x, y);
+                if p[3] >= 128 {
+                    unique.insert([p[0], p[1], p[2]]);
+                }
+            }
+        }
+        assert!(
+            unique.len() > crate::pixel::PALETTE_MAX,
+            "HD 셀은 32색 양자화를 거치지 않는다 — 고유색 {} > {}",
+            unique.len(),
+            crate::pixel::PALETTE_MAX
+        );
+    }
+
     /// 방향 게이트 — **기록 전용**: 판독이 어긋나도 흐름은 실패하지 않고
     /// 판정이 report.gates에 남는다.
     #[tokio::test]
@@ -900,6 +1107,8 @@ mod tests {
                         serde_json::json!(crate::comfy::DEFAULT_CHECKPOINT_ILLUSTRIOUS),
                     );
                     params.insert("reference_image".into(), serde_json::json!(reference_name));
+                    // 유령 스프라이트 금지 조항(결함 1) — 템플릿 접미사로 4컷 전부 적용.
+                    params.insert("sprite_forbid".into(), serde_json::json!(SPRITE_FORBID_CLAUSE));
                     params.insert("seed".into(), serde_json::json!(crate::comfy::random_seed()));
                     let generated = manager
                         .generate(crate::template::TemplateKind::T4DirectionSdxl, params, app, None)

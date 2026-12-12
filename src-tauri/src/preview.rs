@@ -423,6 +423,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// MAX_EDGE_CAP=4096 고정 — HD 방향 시트(1024×4096, 카드 '방향 4장
+    /// 고해상도')의 1:1 로드 계약. 승인본 미리보기는 뷰포트 재생·Unity 내보내기의
+    /// **자르기 소스**라 시트 원본 해상도가 보존돼야 한다 — 긴 변 3000은 상한
+    /// 4096 안이라 축소 없이 그대로 돌아온다. (뮤테이션 방어: 상한을 2048으로
+    /// 되돌리면 Some(4096) 요청이 loud reject로 실패해 이 단언이 잡는다.)
+    #[test]
+    fn preview_allows_max_edge_4096_without_downscale() {
+        let dir = tempdir("cap4096");
+        let f = dir.join("hd-sheet.png");
+        write_png(&f, 100, 3000, [90, 90, 220, 255]);
+        let r = image_preview_data(f.to_str().unwrap(), Some(4096)).unwrap();
+        assert_eq!(r["width"], 100, "{r}");
+        assert_eq!(r["height"], 3000, "긴 변 3000 ≤ 상한 4096 — 축소 없이 1:1: {r}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// jpg도 연다 — 화이트리스트 형식 3종 중 jpeg (확장자가 아니라 내용 판정).
     #[test]
     fn preview_accepts_jpeg_content() {

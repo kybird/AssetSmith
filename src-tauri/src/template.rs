@@ -28,6 +28,9 @@ pub const T4_1024_JSON: &str = include_str!("../templates/t4_direction_1024.json
 /// 같고, 샘플러 값은 rigpose 실증 문서 §2(28 steps·cfg 6.0·dpmpp_2m/karras)를
 /// 따른다. denoise 0.85 고정 — 참조가 시드로 살아남으려면 1.0이면 안 된다
 /// (denoise 1.0 img2img는 참조 내용을 완전히 삼킨다 — latent 크기만 남는다).
+/// {{sprite_forbid}}는 유령 스프라이트 금지 조항(t4::SPRITE_FORBID_CLAUSE —
+/// 결함 1, 라이브 실측 정정)을 받고, 음수 접미사에도 sprite icon·inset
+/// thumbnail 금지 태그가 있다(프롬프트층 두 겹 + 후처리 프루닝 안전망).
 pub const T4_SDXL_JSON: &str = include_str!("../templates/t4_direction_sdxl.json");
 pub const T6_JSON: &str = include_str!("../templates/t6_tile.json");
 
@@ -489,8 +492,15 @@ mod tests {
         let t4_sdxl = required_params(T4_SDXL_JSON).unwrap();
         assert_eq!(
             t4_sdxl,
-            vec!["ckpt_name", "negative", "prompt", "reference_image", "seed"],
-            "T4 SDXL exposes the img2img reference surface (no LoRA — checkpoint carries style)"
+            vec![
+                "ckpt_name",
+                "negative",
+                "prompt",
+                "reference_image",
+                "seed",
+                "sprite_forbid"
+            ],
+            "T4 SDXL exposes the img2img reference surface + sprite forbid clause (no LoRA — checkpoint carries style)"
         );
     }
 
@@ -504,6 +514,7 @@ mod tests {
         m.insert("seed".into(), json!(7u64));
         m.insert("ckpt_name".into(), json!("hassakuXLIllustrious_v30.safetensors"));
         m.insert("reference_image".into(), json!("assetsmith-ref-master.png"));
+        m.insert("sprite_forbid".into(), json!("Do not draw miniature copies"));
         let wf = TemplateKind::T4DirectionSdxl.render(&m).expect("t4 sdxl must render");
         assert_eq!(wf["4"]["class_type"], json!("CheckpointLoaderSimple"));
         assert_eq!(wf["11"]["inputs"]["image"], json!("assetsmith-ref-master.png"));
@@ -516,9 +527,19 @@ mod tests {
         assert_eq!(wf["3"]["inputs"]["sampler_name"], json!("dpmpp_2m"));
         assert_eq!(wf["3"]["inputs"]["scheduler"], json!("karras"));
         assert_eq!(wf["3"]["inputs"]["cfg"], json!(6.0), "rigpose 실증 문서 §2 샘플러 값");
+        let positive = wf["6"]["inputs"]["text"].as_str().unwrap();
         assert!(
-            wf["6"]["inputs"]["text"].as_str().unwrap().contains("pure green background"),
+            positive.contains("pure green background"),
             "매트 계약 — 초록 스크린 접미사가 템플릿에 남는다"
+        );
+        assert!(
+            positive.contains("Do not draw miniature copies"),
+            "유령 스프라이트 금지 조항(결함 1)이 긍성 프롬프트에 들어간다"
+        );
+        let negative = wf["7"]["inputs"]["text"].as_str().unwrap();
+        assert!(
+            negative.contains("sprite icon") && negative.contains("inset thumbnail"),
+            "음수 접미사에도 스프라이트·썸네일 금지 태그가 있다 (결함 1 두 번째 프롬프트층)"
         );
         assert_eq!(wf["9"]["inputs"]["filename_prefix"], json!("assetsmith/t4-direction"));
         assert!(!wf.to_string().contains("{{"), "no placeholder may remain");
@@ -621,6 +642,7 @@ mod tests {
                     let mut p = t3_ref_params(&prompt);
                     p.insert("reference_image".into(), json!(ref_name));
                     p.insert("ckpt_name".into(), json!("hassakuXLIllustrious_v30.safetensors"));
+                    p.insert("sprite_forbid".into(), json!(crate::t4::SPRITE_FORBID_CLAUSE));
                     p
                 }
             };

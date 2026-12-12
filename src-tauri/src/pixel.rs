@@ -1169,6 +1169,84 @@ pub struct PixelSnapReport {
     pub stats: PixelSnapStats,
 }
 
+/// 주 피사체와 동떨어진 작은 분리 덩어리(유령 스프라이트)를 잘라낸다.
+/// [라이브 실측 정정 2026-12-12, 결함 1] 모델이 구석에 미니 캐릭터 장식을 남기는
+/// 결함의 후처리 안전망 — 프롬프트 금지 조항(t4::SPRITE_FORBID_CLAUSE)과 두 겹.
+///
+/// 알파≥128 마스크를 8연결 성분으로 나눈다(스캔 순서 BFS — 결정론). 최대
+/// 성분(주 피사체)은 면적과 무관하게 항상 보존하고, 나머지 성분은 셀 면적
+/// (cell_size²)의 5% 미만일 때만 알파 0으로 지운다 — 5% 이상의 분리 성분
+/// (떠 있는 망토·무기류)은 보존해 오단을 막는다.
+/// 반환: 제거한 성분 수 (0 = 잘라낸 것 없음).
+pub fn prune_detached_blobs(rgba: &mut [u8], w: usize, h: usize, cell_size: usize) -> usize {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return 0;
+    }
+    let min_keep_area = (cell_size * cell_size) / 20; // 셀 대비 5%
+    let n = w * h;
+    let mut labels: Vec<usize> = vec![usize::MAX; n];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    for start in 0..n {
+        if labels[start] != usize::MAX || rgba[start * 4 + 3] < 128 {
+            continue;
+        }
+        let label = components.len();
+        let mut blob = Vec::new();
+        let mut stack = vec![start];
+        labels[start] = label;
+        while let Some(p) = stack.pop() {
+            blob.push(p);
+            let px = p % w;
+            let py = p / w;
+            // 8연결 — 대각으로 닿은 부분(망토 끝·무기 손잡이)을 성분 분할로
+            // 잃지 않게 한다(4연결은 대각 1px 연결을 끊어 오단을 낳는다).
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nx = px as i64 + dx;
+                    let ny = py as i64 + dy;
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    let q = ny as usize * w + nx as usize;
+                    if labels[q] == usize::MAX && rgba[q * 4 + 3] >= 128 {
+                        labels[q] = label;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        components.push(blob);
+    }
+    if components.len() <= 1 {
+        return 0;
+    }
+    let largest = components
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, blob)| blob.len())
+        .map(|(i, _)| i)
+        .expect("components non-empty");
+    let mut removed = 0usize;
+    for (i, blob) in components.iter().enumerate() {
+        if i == largest || blob.len() >= min_keep_area {
+            // 최대 성분은 항상 보존. 나머지는 셀 면적 5% 이상이면 보존한다.
+            continue;
+        }
+        removed += 1;
+        for &p in blob {
+            let i4 = p * 4;
+            rgba[i4] = 0;
+            rgba[i4 + 1] = 0;
+            rgba[i4 + 2] = 0;
+            rgba[i4 + 3] = 0;
+        }
+    }
+    removed
+}
+
 /// 통합 노출: HD 알파 PNG → 스냅된 픽셀 프레임(논리 크기). Review·게이트가
 /// 소비할 형태. 파이프라인 순서(노트 B ⑧): 격자검출 → 균일도 위상 → 질량 스냅
 /// → 2-means 스냅 → 행 공유 팔레트(단일 프레임이라 자기 자신과 공유) → binarize.
@@ -1180,14 +1258,50 @@ pub fn pixel_snap_report(
     preset: Option<u32>,
     outline: bool,
 ) -> Result<PixelSnapReport, String> {
+    pixel_snap_impl(png_bytes, max_pitch, detail_bias, preset, outline, true, true)
+}
+
+/// HD 컷용(셀 1024) — 격자 스냅(피치 검출·2-means 스냅)과 양자화 3종(팔레트·
+/// 알파 이진화·윤곽 강제)을 **모두 생략**한다. [라이브 실측 정정 2026-12-12,
+/// 오케스트레이터 판정] ① 격자 스냅은 HD 원본을 소수 색 블록으로 뭉개고(실측:
+/// 256² 그라데이션 컷이 pitch 42 오판정으로 3×3·9색으로 붕괴), ② 32색 양자화는
+/// 원본에 띠짐을 새긴다 — 원본 최고 품질 보존이 마일스톤 '원본 크게'의 존재
+/// 이유다. 크로마 매트·프리셋 안착(bbox 크롭)은 유지하고, 격자 스냅·양자화 3종은
+/// 내보내기 축소 단계(카드 '내보내기 축소 규격')가 축소 뒤 적용한다.
+pub fn pixel_snap_hd_report(
+    png_bytes: &[u8],
+    max_pitch: i64,
+    detail_bias: bool,
+    preset: Option<u32>,
+) -> Result<PixelSnapReport, String> {
+    pixel_snap_impl(png_bytes, max_pitch, detail_bias, preset, false, false, false)
+}
+
+/// 본체 — `grid_snap`이 false면 ①-④(피치 검출·위상·질량 스냅·2-means)를,
+/// `quantize`가 false면 ⑤(팔레트)·⑥(binarize)·⑦(아웃라인)을 건너뛴다.
+fn pixel_snap_impl(
+    png_bytes: &[u8],
+    max_pitch: i64,
+    detail_bias: bool,
+    preset: Option<u32>,
+    outline: bool,
+    quantize: bool,
+    grid_snap: bool,
+) -> Result<PixelSnapReport, String> {
     use base64::Engine;
     let img = image::load_from_memory(png_bytes).map_err(|e| format!("decode failed: {e}"))?;
     let rgba = img.to_rgba8().into_raw();
     let w = img.width() as usize;
     let h = img.height() as usize;
 
-    // ① 프레임별 격자 검출 (정수 pitch — 확신 없으면 1)
-    let pitch = detect_pixel_pitch(&rgba, w, h, max_pitch);
+    // ① 프레임별 격자 검출 (정수 pitch — 확신 없으면 1). HD(grid_snap=false)는
+    // 검출 자체를 하지 않는다 — HD 생성물은 픽셀아트 격자가 아니므로 오판정
+    // (그라데이션을 소수 색 블록으로 뭉갬)를 구조적으로 막는다.
+    let pitch = if grid_snap {
+        detect_pixel_pitch(&rgba, w, h, max_pitch)
+    } else {
+        1
+    };
     let mut stats = PixelSnapStats {
         pitch,
         phase_x: 0.0,
@@ -1248,20 +1362,27 @@ pub fn pixel_snap_report(
         }
     }
 
-    // ⑤ 행 공유 팔레트 (단일 프레임 — 자기 자신과 공유; 자동 규격 최대 32색)
-    let palette = build_shared_palette(&[frame.clone()], PALETTE_MAX);
-    stats.palette_size = palette.len();
-    let (mut frame, remapped) = apply_palette(&frame, &palette);
-    stats.palette_remapped_px = remapped;
+    // ⑤~⑦ 양자화 3종 — 픽셀 트랙(16|32) 전용 경로. HD(quantize=false)는 건너뛴다:
+    // 32색 양자화·알파 이진화·윤곽 강제가 1024² 원본에 띠짐을 새겼다(라이브 실측
+    // 정정 2026-12-12). 양자화는 내보내기 축소 단계가 축소 뒤 적용한다.
+    if quantize {
+        // ⑤ 행 공유 팔레트 (단일 프레임 — 자기 자신과 공유; 자동 규격 최대 32색)
+        let palette = build_shared_palette(&[frame.clone()], PALETTE_MAX);
+        stats.palette_size = palette.len();
+        let (quantized, remapped) = apply_palette(&frame, &palette);
+        stats.palette_remapped_px = remapped;
+        frame = quantized;
 
-    // ⑥ binarize (α<128 투명, 나머지 255)
-    frame = binarize_alpha(&frame);
+        // ⑥ binarize (α<128 투명, 나머지 255)
+        frame = binarize_alpha(&frame);
 
-    // ⑦ 1px 아웃라인 — 팔레트 락 이후 최종 단계 (순서 계약): 아웃라인 색은
-    // 팔레트 재매핑을 거치지 않는 유도색이며, 잠긴 팔레트(≤32)는 이 패스가
-    // 바꾸지 않는다. 통계는 MatteReport가 아니라 본 리포트의 haze 등으로 보고.
-    if outline {
-        stats.outlined_px = enforce_outline_adjacent(&mut frame, stats.snapped_width, stats.snapped_height);
+        // ⑦ 1px 아웃라인 — 팔레트 락 이후 최종 단계 (순서 계약): 아웃라인 색은
+        // 팔레트 재매핑을 거치지 않는 유도색이며, 잠긴 팔레트(≤32)는 이 패스가
+        // 바꾸지 않는다. 통계는 MatteReport가 아니라 본 리포트의 haze 등으로 보고.
+        if outline {
+            stats.outlined_px =
+                enforce_outline_adjacent(&mut frame, stats.snapped_width, stats.snapped_height);
+        }
     }
 
     let img = image::RgbaImage::from_raw(
@@ -1711,5 +1832,101 @@ mod tests {
         let report8 = pixel_snap_report(&png, 48, true, Some(8), false).expect("conform must succeed");
         assert!(report8.stats.conformed);
         assert!(report8.stats.snapped_width <= 8 && report8.stats.snapped_height <= 8);
+    }
+
+    /// 분리 덩어리 제거 — 최대 성분(주 피사체)은 항상 보존, 작은 분리 덩어리는
+    /// 알파 0으로 지워지고, 셀 면적 5% 이상의 분리 성분은 보존된다 (결함 1 안전망).
+    #[test]
+    fn prune_detached_blobs_keeps_main_and_large_detached() {
+        // 200×200 캔버스: 주 피사체(60×100 중앙) + 구석 유령(10×10) + 큰 분리
+        // 성분(200×50=10,000px — cell 400²=160,000의 6.25%라 보존되어야 한다).
+        let (w, h) = (200usize, 200usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        let mut fill = |x: usize, y: usize| {
+            let i = (y * w + x) * 4;
+            rgba[i] = 200;
+            rgba[i + 1] = 30;
+            rgba[i + 2] = 30;
+            rgba[i + 3] = 255;
+        };
+        for y in 50..150 {
+            for x in 70..130 {
+                fill(x, y);
+            }
+        }
+        for y in 5..15 {
+            for x in 5..15 {
+                fill(x, y); // 유령 100px
+            }
+        }
+        for y in 5..55 {
+            for x in 150..200 {
+                fill(x, y); // 큰 분리 성분 2,500px
+            }
+        }
+        // 셀 200²=40,000 → 5% 임계 2,000px. 유령(100px)은 제거, 큰 분리 성분
+        // (2,500px)은 임계 이상이라 보존, 주 피사체는 최대 성분으로 보존.
+        let removed = prune_detached_blobs(&mut rgba, w, h, 200);
+        assert_eq!(removed, 1, "유령 1개만 제거된다: {removed}");
+        assert_eq!(rgba[(10 * w + 10) * 4 + 3], 0, "유령은 알파 0");
+        assert_eq!(rgba[(100 * w + 100) * 4 + 3], 255, "주 피사체 보존");
+        assert_eq!(rgba[(30 * w + 175) * 4 + 3], 255, "5% 이상 분리 성분 보존");
+        // 단일 성분 이미지는 0을 돌려준다 (잘라낼 것 없음).
+        let mut single = vec![0u8; w * h * 4];
+        for y in 50..150 {
+            for x in 70..130 {
+                let i = (y * w + x) * 4;
+                single[i] = 1;
+                single[i + 3] = 255;
+            }
+        }
+        assert_eq!(prune_detached_blobs(&mut single, w, h, 200), 0);
+    }
+
+    /// HD 스냅(pixel_snap_hd_report)은 양자화 3종을 생략한다 — 픽셀마다 다른
+    /// 2축 그라데이션이 그대로 살아남고(결함 3), 픽셀 트랙(pixel_snap_report)은
+    /// 32색으로 수렴한다.
+    #[test]
+    fn hd_snap_preserves_colors_over_palette_max() {
+        // 픽셀마다 다른 색(균일 블록 0 — 격자 검출이 발화하지 않는다) — 양자화가
+        // 없으면 고유색이 32색을 아득히 초과한다.
+        let (w, h) = (64usize, 256usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                rgba[i] = (x * 255 / (w - 1)) as u8;
+                rgba[i + 1] = y as u8;
+                rgba[i + 2] = 60;
+                rgba[i + 3] = 255;
+            }
+        }
+        let png = encode_for_test(&rgba, w, h);
+        let hd = pixel_snap_hd_report(&png, 48, false, Some(1024)).expect("hd snap must succeed");
+        let quantized = pixel_snap_report(&png, 48, false, Some(32), false).expect("snap must succeed");
+        let unique = |b64: &str| -> usize {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+            let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            let mut set = std::collections::BTreeSet::new();
+            for p in img.pixels() {
+                if p[3] >= 128 {
+                    set.insert([p[0], p[1], p[2]]);
+                }
+            }
+            set.len()
+        };
+        let hd_colors = unique(&hd.png_base64);
+        let q_colors = unique(&quantized.png_base64);
+        assert!(
+            hd_colors > PALETTE_MAX,
+            "HD 스냅은 양자화하지 않는다 — 고유색 {hd_colors} > {PALETTE_MAX}"
+        );
+        assert!(
+            q_colors <= PALETTE_MAX,
+            "픽셀 트랙 스냅은 32색으로 수렴한다 — 고유색 {q_colors}"
+        );
+        assert_eq!(hd.stats.palette_size, 0, "HD 스냅은 팔레트를 만들지 않는다");
+        assert_eq!(hd.stats.outlined_px, 0, "HD 스냅은 윤곽 강제를 하지 않는다");
     }
 }
