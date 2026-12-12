@@ -288,7 +288,7 @@ pub fn save_unity_deliverable_into(
             let dir_path = Path::new(dir);
             if !dir_path.is_absolute() {
                 return Err(format!(
-                    "출력 폴더는 절대 경로여야 한다 — '{dir}' 는 상대 경로다 (loud reject)"
+                    "출력 폴더는 절대 경로여야 한다 — '{dir}' 는 상대 경로다"
                 ));
             }
             dir_path.join(&label)

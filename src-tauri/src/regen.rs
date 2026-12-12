@@ -90,7 +90,7 @@ pub fn validate_denoise(denoise: f64) -> Result<f64, String> {
         }
     }
     Err(format!(
-        "바꾸는 정도는 살짝(0.5)·많이(0.75)·완전히(1.0) 중 하나다 — {denoise} 은 3단 밖이다 (loud reject)"
+        "바꾸는 정도는 살짝(0.5)·많이(0.75)·완전히(1.0) 중 하나다 — {denoise} 은 3단 밖이다"
     ))
 }
 
@@ -100,7 +100,7 @@ pub fn validate_count(count: u32) -> Result<u32, String> {
         Ok(count)
     } else {
         Err(format!(
-            "후보 수는 1~{MAX_COUNT} 장이다 — {count} 장은 범위 밖이다 (loud reject)"
+            "후보 수는 1~{MAX_COUNT} 장이다 — {count} 장은 범위 밖이다"
         ))
     }
 }
@@ -136,7 +136,7 @@ pub fn validate_sizes(orig_w: u32, orig_h: u32, mask_w: u32, mask_h: u32) -> Res
         Ok(())
     } else {
         Err(format!(
-            "원본({orig_w}×{orig_h})과 마스크({mask_w}×{mask_h}) 크기가 다르다 — 원본 해상도의 마스크가 필요하다 (loud reject)"
+            "원본({orig_w}×{orig_h})과 마스크({mask_w}×{mask_h}) 크기가 다르다 — 원본 해상도의 마스크가 필요하다"
         ))
     }
 }
@@ -383,7 +383,7 @@ pub async fn run_regen<R: tauri::Runtime>(
     // ── 검증 (서버 호출 전에 전부 — loud reject) ────────────────────────────
     let original_path = args.original_path.trim();
     if original_path.is_empty() {
-        return Err("원본 승인본 경로가 비어 있다 — 부분 재생성은 승인본 위에서 한다 (Case 55)".into());
+        return Err("원본 승인본 경로가 비어 있다 — 부분 재생성은 승인본 위에서 한다".into());
     }
     if !std::path::Path::new(original_path).is_file() {
         return Err(format!("원본 승인본을 못 읽는다: {original_path}"));
