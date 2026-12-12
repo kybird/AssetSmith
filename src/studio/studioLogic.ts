@@ -228,6 +228,19 @@ export function firstLine(text: string): string {
   return (i >= 0 ? t.slice(0, i) : t).trim();
 }
 
+/** 내보내기 성공 한 줄 — 내보내기 단추 옆에 바로 보이는 글(콘솔과 같은 내용). */
+export function exportSavedNote(dir: string, files: number, bytes: number): string {
+  return `납품 3종 저장: ${dir} (파일 ${files}개 · ${humanBytes(bytes)})`;
+}
+
+/** 내보내기 실패 한 줄 — 오류의 첫 줄만(원문은 콘솔 [자세히]). 콘솔에만 남기면
+ *  단추를 눌러도 아무 일도 없어 보인다(실앱 확인 — 상대 경로 거절이 콘솔에만 있었다). */
+export function exportFailedNote(err: unknown): string {
+  // Error 객체를 문자열로 바꾸면 앞에 "Error: "가 붙는다 — 사람 말에는 필요 없다.
+  const line = firstLine(String(err)).replace(/^Error:\s*/, "");
+  return `내보내기 실패: ${line}`;
+}
+
 // --- 판정 사람 말 (용어 규칙 — 영문 상태는 [자세히] 안에만) --------------------
 
 /** 걷기 종합 판정 — pass→사용 가능, best-effort/experimental→참고용.

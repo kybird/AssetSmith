@@ -325,6 +325,11 @@ body.resizer-active {
   font-size: 0.75rem;
 }
 
+.insp-export-note {
+  margin: 0;
+  overflow-wrap: anywhere; /* 저장 폴더 경로가 길어도 패널 밖으로 안 나간다 */
+}
+
 .insp-approved {
   display: flex;
   gap: 8px;

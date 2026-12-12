@@ -286,6 +286,14 @@ export function Inspector() {
         ) : (
           <p className="muted">기본 한 장은 시트가 아니어서 내보내지 않는다 — 방향·걷기를 고른다.</p>
         )}
+        {s.exportNote && (
+          <p
+            className={`insp-export-note ${s.exportNote.kind === "error" ? "message" : "muted"}`}
+            role="status"
+          >
+            {s.exportNote.text}
+          </p>
+        )}
         <p className="muted">
           내보내면 납품 3종(시트·Unity 메타·목록)이 한 폴더에 묶인다 — 내보낸 묶음은 하단 '내보내기' 탭 목록에.
         </p>

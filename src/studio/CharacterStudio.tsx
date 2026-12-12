@@ -42,10 +42,11 @@ import {
 } from "../state/projectStore";
 import {
   approvalTransition,
+  exportFailedNote,
   exportPlan,
+  exportSavedNote,
   firstLine,
   g7VerdictHuman,
-  humanBytes,
   initialPlaybackFor,
   kindForClip,
   PROMPT_REQUIRED_MESSAGE,
@@ -169,6 +170,8 @@ type StudioApi = {
   setClipFps: (fps: number) => void;
   exportBusy: boolean;
   exportUnity: () => void;
+  /** 마지막 내보내기 결과 한 줄 — 단추 옆에 바로 보인다(콘솔만 보면 조용한 실패가 된다). */
+  exportNote: { kind: "ok" | "error"; text: string } | null;
   exportList: ExportEntry[];
   reveal: (path: string) => void;
   // 콘솔
@@ -237,6 +240,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
 
   // 내보내기·콘솔.
   const [exportList, setExportList] = useState<ExportEntry[]>([]);
+  // 마지막 내보내기 결과 한 줄 — 내보내기 단추 옆에 보인다. 콘솔에만 남기면 단추를
+  // 눌러도 아무 일도 없어 보인다(실앱 확인: 상대 경로 거절이 콘솔에만 있었다).
+  const [exportNote, setExportNote] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [consoleList, setConsoleList] = useState<ConsoleEntry[]>([]);
   // 출력 폴더 — 비워 두면 앱 데이터 작업 폴더(save_unity_deliverable 기본 규칙).
   // 값은 앱을 꺼도 살아 있다(localStorage studio.export).
@@ -569,10 +575,13 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
     const src = approvedImage;
     if (!src) {
-      log(label, "승인본 그림을 아직 읽지 못했다 — 잠시 뒤 다시 누른다");
+      const text = "승인본 그림을 아직 읽지 못했다 — 잠시 뒤 다시 누른다";
+      setExportNote({ kind: "error", text });
+      log(label, text);
       return;
     }
     setExportBusy(true);
+    setExportNote(null);
     log(label, "Unity 내보내기 시작 — 칸 자르기 · 시트 조립");
     try {
       const plan = exportPlan(spec);
@@ -616,12 +625,15 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
           ...list,
         ].slice(0, 100),
       );
+      const savedNote = exportSavedNote(saved.dir, saved.files.length, saved.bytes);
+      setExportNote({ kind: "ok", text: savedNote });
       log(
         label,
-        `Unity 내보내기 — 판정 ${g7VerdictHuman(out.g7?.verdict)} · 납품 3종 저장: ${saved.dir} (파일 ${saved.files.length}개 · ${humanBytes(saved.bytes)})`,
+        `Unity 내보내기 — 판정 ${g7VerdictHuman(out.g7?.verdict)} · ${savedNote}`,
         out.manifest_json,
       );
     } catch (e) {
+      setExportNote({ kind: "error", text: exportFailedNote(e) });
       log(label, `Unity 내보내기 실패: ${firstLine(String(e))}`, String(e));
     } finally {
       setExportBusy(false);
@@ -635,6 +647,12 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       log("내보내기", `폴더를 열지 못했다: ${firstLine(String(e))}`, String(e));
     }
   }
+
+  // 캐릭터·동작을 바꾸면 앞 대상의 내보내기 결과 글은 치운다 — 다른 동작의 결과로
+  // 오해하지 않게.
+  useEffect(() => {
+    setExportNote(null);
+  }, [character?.id, clipId]);
 
   const selectClip = useCallback((id: ClipId) => {
     useProjectStore.getState().selectClip(id);
@@ -711,6 +729,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setClipFps,
     exportBusy,
     exportUnity: () => void exportUnity(),
+    exportNote,
     exportList,
     reveal,
     consoleList,

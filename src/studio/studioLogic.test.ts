@@ -16,7 +16,9 @@ import {
   base64Bytes,
   BASE_DIMS,
   CLIP_METHOD,
+  exportFailedNote,
   exportPlan,
+  exportSavedNote,
   exportSummary,
   firstLine,
   formatClock,
@@ -242,5 +244,15 @@ describe("표시 유틸", () => {
     expect(g7VerdictHuman("mismatch")).toBe("불일치");
     expect(g7VerdictHuman("warn")).toBe("참고용");
     expect(g7VerdictHuman(null)).toBe("기록 없음");
+  });
+
+  it("내보내기 결과 한 줄 — 성공은 저장 폴더·파일 수·크기, 실패는 오류의 첫 줄만(단추 옆에 바로 보인다)", () => {
+    expect(exportSavedNote("D:\\out\\기사-걷기\\curated", 3, 28570)).toBe(
+      "납품 3종 저장: D:\\out\\기사-걷기\\curated (파일 3개 · 27.9 KB)",
+    );
+    expect(exportFailedNote(new Error("출력 폴더는 절대 경로여야 한다\n원문 둘째 줄"))).toBe(
+      "내보내기 실패: 출력 폴더는 절대 경로여야 한다",
+    );
+    expect(exportFailedNote("문자열 오류")).toBe("내보내기 실패: 문자열 오류");
   });
 });
