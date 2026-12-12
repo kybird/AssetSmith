@@ -1,28 +1,92 @@
+// 캐릭터 화면 — 3단계(기본 한 장 → 방향 → 걷기)와 승인 흐름 (설계 §7).
+// 승인 = 결과를 작업 폴더에 저장(save_result)하고 그 경로를 다음 단계 입력
+// 기본값으로 쓰는 것. 화면 문구는 용어 규칙(§9)을 따른다 — T번호·모델 내부
+// 이름·영문 상태는 [자세히] 안에만.
+
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { MethodsRow } from "../components/MethodCard";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ComfyProgress, GenError, GenResult, TemplateInfo } from "../wire";
-import {
-  dimsFor,
-  useGenerationSettings,
-} from "../components/GenerationSettings";
+import { useGenerationSettings, dimsFor } from "../components/GenerationSettings";
 import { BrowseField } from "../components/BrowseField";
 import { ProgressBar } from "../components/ProgressBar";
+import { ImagePreview } from "../components/ImagePreview";
+import { MethodsRow } from "../components/MethodCard";
+import {
+  canRunSteps,
+  masterPathFor,
+  useWorkStore,
+  type Approval,
+  type ApprovalKind,
+} from "../state/workStore";
 
+/// 단계 표시·설명·기본 해상도 — 화면 구조와 기본 해상도 계약을 한 곳에 모은다.
+/// (vitest: ① UI 존재 + 기본 해상도 832×1216 단언 대상)
+export const CHARACTER_STEPS = [
+  {
+    step: "① 기본 한 장",
+    kind: "character_master" as ApprovalKind,
+    desc: "뒤의 두 단계는 모두 이 한 장을 보고 그립니다. 마음에 들 때까지 다시 만드세요.",
+    dims: { width: 832, height: 1216 },
+  },
+  {
+    step: "② 방향",
+    kind: "character_directions" as ApprovalKind,
+    desc: "앞·왼·오·뒤 4방향 정지 컷을 만듭니다.",
+    dims: null,
+  },
+  {
+    step: "③ 걷기 — 참고용",
+    kind: "character_walk" as ApprovalKind,
+    desc: "걷기 시트를 만듭니다. 자동 검사가 참고용 판정을 남깁니다.",
+    dims: null,
+  },
+];
 
-function GenerateSection({ reachable }: { reachable: boolean }) {
+/// 판정 사람 말 요약 + [자세히] 원문 (설계 §9 — 영문 상태는 자세히 안에만).
+function VerdictSummary({ human, detail }: { human: string; detail: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <p className="message">{human}</p>
+      <button type="button" onClick={() => setOpen((o) => !o)}>
+        {open ? "자세히 ▾" : "자세히 ▸"}
+      </button>
+      {open && <pre className="muted">{detail}</pre>}
+    </div>
+  );
+}
+
+/// 승인 — 결과 data_url을 작업 폴더에 저장하고 승인 기록에 넣는다.
+async function approveResult(
+  dataUrl: string,
+  kind: ApprovalKind,
+  label: string,
+  approve: (a: Approval) => void,
+): Promise<string> {
+  const r = await invoke<{ path: string }>("save_result", {
+    dataUrl,
+    kind,
+    label,
+  });
+  const path = r.path;
+  approve({ kind, label, path, approvedAt: Date.now() });
+  return path;
+}
+
+function GenerateSection({
+  reachable,
+  characterPrompt,
+  onPromptChange,
+}: {
+  reachable: boolean;
+  characterPrompt: string;
+  onPromptChange: (v: string) => void;
+}) {
   const [genSettings] = useGenerationSettings();
-  // 기본 한 장(캐릭터)의 기본 해상도 832×1216 복원 — 전역 1024² 통합 이전 상태.
-  // 리뷰어 발견(방법별 기본 해상도 상실) — dimsFor(카탈로그 defaultDims+덮어쓰기).
-  const dims =
-    dimsFor(genSettings, "character-still", { width: 832, height: 1216 }) ?? {
-      width: 1024,
-      height: 1024,
-    };
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [templateId, setTemplateId] = useState("");
-  const [prompt, setPrompt] = useState(genSettings.prompt);
+  const prompt = characterPrompt;
   const [negative, setNegative] = useState(genSettings.negative);
   const [seed, setSeed] = useState("");
   const [reference, setReference] = useState("");
@@ -30,6 +94,8 @@ function GenerateSection({ reachable }: { reachable: boolean }) {
   const [genMessage, setGenMessage] = useState<string | null>(null);
   const [result, setResult] = useState<GenResult | null>(null);
   const [progress, setProgress] = useState<ComfyProgress | null>(null);
+  const [approvedMsg, setApprovedMsg] = useState<string | null>(null);
+  const { approve } = useWorkStore();
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
@@ -52,12 +118,17 @@ function GenerateSection({ reachable }: { reachable: boolean }) {
 
   async function onGenerate(e: React.FormEvent) {
     e.preventDefault();
-    const params_dims = dims;
+    // 기본 해상도는 카탈로그 defaultDims(832×1216) — 전역 설정과 섞지 않는다.
+    const dims =
+      dimsFor(genSettings, "character-still", { width: 832, height: 1216 }) ?? {
+        width: 832,
+        height: 1216,
+      };
     const params: Record<string, unknown> = {
       prompt,
       negative,
-      width: params_dims.width,
-      height: params_dims.height,
+      width: dims.width,
+      height: dims.height,
     };
     if (seed.trim() !== "") params.seed = Number(seed); // omitted = random
     if (reference.trim() !== "") params.reference_image = reference.trim(); // 참조 → 자동으로 참조 방식
@@ -85,9 +156,25 @@ function GenerateSection({ reachable }: { reachable: boolean }) {
     }
   }
 
+  async function onApprove() {
+    if (!result) return;
+    try {
+      const path = await approveResult(
+        result.image_data_url,
+        "character_master",
+        "기본 한 장",
+        approve,
+      );
+      setApprovedMsg(`승인 — 저장: ${path} · ② 방향 단계의 입력으로 채워졌다`);
+    } catch (e) {
+      setApprovedMsg(`승인 실패: ${e}`);
+    }
+  }
+
   return (
     <section className="card">
-      <div className="card-title">기본 한 장 (텍스트와 참조로 한 장을 만든다)</div>
+      <div className="card-title">① 기본 한 장 — 텍스트와 참조로 한 장을 만든다</div>
+      <p className="muted">{CHARACTER_STEPS[0].desc}</p>
       <form onSubmit={onGenerate} className="gen-form">
         <label className="field">
           <span>템플릿</span>
@@ -109,7 +196,7 @@ function GenerateSection({ reachable }: { reachable: boolean }) {
           <textarea
             rows={2}
             value={prompt}
-            onChange={(e) => setPrompt(e.currentTarget.value)}
+            onChange={(e) => onPromptChange(e.currentTarget.value)}
             disabled={!reachable || genBusy}
           />
         </label>
@@ -136,29 +223,37 @@ function GenerateSection({ reachable }: { reachable: boolean }) {
           </button>
         </div>
         <BrowseField
-          label="레퍼런스 이미지 경로 (선택 — 참조를 넣으면 자동으로 참조 방식이 된다)"
+          label="레퍼런스 이미지 경로 (선택 — 넣으면 생김새를 고정하는 참조 방식)"
           value={reference}
           onChange={setReference}
           placeholder="D:\path\to\reference.png"
           filters={[{ name: "이미지", extensions: ["png", "jpg", "jpeg", "webp"] }]}
           disabled={!reachable || genBusy}
         />
+        {reference.trim() !== "" && (
+          <ImagePreview path={reference.trim()} alt="참조 이미지 미리보기" />
+        )}
       </form>
       {genMessage && <p className="message">{genMessage}</p>}
-      {progress && <ProgressBar p={progress} />}
+      {progress && genBusy && <ProgressBar p={progress} />}
       {result && (
-        <div className="result">
-          <img src={result.image_data_url} alt="generated" />
-          <div className="result-meta">
-            {result.filename} · seed {result.seed}
+        <>
+          <div className="result">
+            <img src={result.image_data_url} alt="generated" />
+            <div className="result-meta">
+              {result.filename} · seed {result.seed}
+            </div>
           </div>
-        </div>
+          <button type="button" onClick={onApprove} disabled={!reachable}>
+            승인 → ② 방향 단계 입력으로
+          </button>
+          {approvedMsg && <p className="message">{approvedMsg}</p>}
+        </>
       )}
       {!reachable && <p className="muted">ComfyUI 기동 후 생성 가능</p>}
     </section>
   );
 }
-
 
 type T4GateWire = { direction: string; detected: string; verdict: string };
 
@@ -182,14 +277,29 @@ type T4ReportWire = {
 
 type T4Progress = { stage: number; direction: string; phase: string };
 
-function T4Section({ reachable }: { reachable: boolean }) {
-  const [masterPath, setMasterPath] = useState("");
-  const [prompt, setPrompt] = useState("a knight in armor with a red plume");
+function DirectionSection({
+  reachable,
+  characterPrompt,
+}: {
+  reachable: boolean;
+  characterPrompt: string;
+}) {
+  const approvals = useWorkStore((st) => st.approvals);
+  const { approve } = useWorkStore();
+  const fallback = masterPathFor(approvals, "character_master") ?? "";
+  const [masterPath, setMasterPath] = useState(fallback);
+  // ① 승인이 새로 생기면 입력 기본값을 채운다 (다른 파일을 고르면 그 값 유지).
+  useEffect(() => {
+    if (fallback !== "") setMasterPath((cur) => (cur.trim() === "" ? fallback : cur));
+  }, [fallback]);
   const [cellSize, setCellSize] = useState(32);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<T4Progress | null>(null);
   const [report, setReport] = useState<T4ReportWire | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [approvedMsg, setApprovedMsg] = useState<string | null>(null);
+
+  const gate = canRunSteps(masterPath);
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
@@ -200,6 +310,11 @@ function T4Section({ reachable }: { reachable: boolean }) {
   }, []);
 
   async function onRun() {
+    const check = canRunSteps(masterPath);
+    if (!check.ok) {
+      setMessage(check.reason);
+      return;
+    }
     setBusy(true);
     setMessage(null);
     setReport(null);
@@ -207,7 +322,7 @@ function T4Section({ reachable }: { reachable: boolean }) {
     try {
       const r = await invoke<T4ReportWire>("t4_generate_sheet", {
         masterStillPath: masterPath.trim(),
-        characterPrompt: prompt.trim(),
+        characterPrompt: characterPrompt.trim(),
         negative: null,
         seed: null,
         cellSize,
@@ -221,9 +336,25 @@ function T4Section({ reachable }: { reachable: boolean }) {
         `4방향 시트 완료 — 성공 ${r.success_count}/4 · shared 팔레트 ${r.shared_palette_size}색`,
       );
     } catch (e) {
-      setMessage(`T4 실패: ${e}`);
+      setMessage(`4방향 생성 실패: ${e}`);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function onApprove() {
+    if (!report?.sheet_png_base64) return;
+    try {
+      const dataUrl = `data:image/png;base64,${report.sheet_png_base64}`;
+      const path = await approveResult(
+        dataUrl,
+        "character_directions",
+        "4방향 정지",
+        approve,
+      );
+      setApprovedMsg(`승인 — 저장: ${path} · ③ 걷기 단계의 입력으로 채워졌다`);
+    } catch (e) {
+      setApprovedMsg(`승인 실패: ${e}`);
     }
   }
 
@@ -239,29 +370,43 @@ function T4Section({ reachable }: { reachable: boolean }) {
             : "완료";
   const verdictLabel = (v: string) =>
     v === "match" ? "일치" : v === "mismatch" ? "불일치" : "판단보류";
+  const detail = report
+    ? JSON.stringify(
+        {
+          results: report.results,
+          gates: report.gates,
+          shared_palette_size: report.shared_palette_size,
+        },
+        null,
+        2,
+      )
+    : "";
 
   return (
     <section className="card">
-      <div className="card-title">
-        T4 · 4방향 정지 (klein base 4B + 4walk LoRA — 2단계 앵커·shared 팔레트)
-      </div>
+      <div className="card-title">② 방향 — 4컷 정지</div>
+      <p className="muted">{CHARACTER_STEPS[1].desc}</p>
       <div className="field-row">
         <BrowseField
-          label="승인된 마스터 스틸 경로 (큐레이션 curated/ 또는 샘플)"
+          label="기본 한 장 경로 (① 승인본이 자동으로 채워진다)"
           value={masterPath}
           onChange={setMasterPath}
           placeholder="D:\game\curated\master-still.png"
           filters={[{ name: "이미지", extensions: ["png"] }]}
           disabled={!reachable || busy}
         />
+        {masterPath.trim() !== "" && (
+          <ImagePreview path={masterPath.trim()} alt="기본 한 장 미리보기" />
+        )}
       </div>
+      {!gate.ok && (
+        <p className="message">
+          4방향 생성을 실행하려면 기본 한 장이 필요하다 — {gate.reason}
+        </p>
+      )}
       <label className="field">
-        <span>캐릭터 프롬프트</span>
-        <input
-          value={prompt}
-          onChange={(e) => setPrompt(e.currentTarget.value)}
-          disabled={!reachable || busy}
-        />
+        <span>캐릭터 프롬프트 (세 단계 공유)</span>
+        <input value={characterPrompt} disabled={!reachable || busy} readOnly />
       </label>
       <div className="field-row">
         <label className="field small">
@@ -278,7 +423,7 @@ function T4Section({ reachable }: { reachable: boolean }) {
         <button
           type="button"
           onClick={onRun}
-          disabled={!reachable || busy || !masterPath.trim()}
+          disabled={!reachable || busy || !gate.ok}
         >
           {busy ? "4컷 생성 중…" : "4방향 시트 생성"}
         </button>
@@ -290,6 +435,14 @@ function T4Section({ reachable }: { reachable: boolean }) {
       )}
       {report && (
         <>
+          <VerdictSummary
+            human={
+              report.success_count === 4
+                ? "사용 가능 — 4방향 정지 4컷이 모두 성공했다"
+                : `일부 실패 — 성공 ${report.success_count}/4`
+            }
+            detail={detail}
+          />
           <ul className="batch-results">
             {report.results.map((r) => (
               <li key={r.direction} className={r.status === "success" ? "ok" : "err"}>
@@ -313,7 +466,7 @@ function T4Section({ reachable }: { reachable: boolean }) {
             <div className="result">
               <img
                 src={`data:image/png;base64,${report.sheet_png_base64}`}
-                alt="t4 sheet"
+                alt="4방향 시트"
                 className="sheet-preview"
               />
               <div className="result-meta">
@@ -322,6 +475,14 @@ function T4Section({ reachable }: { reachable: boolean }) {
               </div>
             </div>
           )}
+          {report.success_count > 0 && report.sheet_png_base64 && (
+            <>
+              <button type="button" onClick={onApprove} disabled={!reachable}>
+                승인 → ③ 걷기 단계 입력으로
+              </button>
+              {approvedMsg && <p className="message">{approvedMsg}</p>}
+            </>
+          )}
         </>
       )}
       {message && <p className="message">{message}</p>}
@@ -329,9 +490,6 @@ function T4Section({ reachable }: { reachable: boolean }) {
     </section>
   );
 }
-
-// T5 4방향 걷기시트 — 4walk LoRA 네이티브 4×4 통생성 → 행 분할·정렬 →
-// shared 팔레트. walk 상태는 M5 모션 QA 확인 전까지 experimental로 보고.
 
 type T5Wire = {
   rows: {
@@ -352,22 +510,47 @@ type T5Wire = {
   sheet_png_base64?: string | null;
 };
 
+/// 판정 사람 말 — pass→사용 가능, best-effort/experimental→참고용 (§9).
+function humanOverall(overall: string): string {
+  if (overall === "pass") return "사용 가능";
+  if (overall === "best-effort") return "참고용";
+  return "참고용 (새 방식)";
+}
 
-function T5Section({ reachable }: { reachable: boolean }) {
-  const [masterPath, setMasterPath] = useState("");
-  const [prompt, setPrompt] = useState("a knight in armor with a red plume");
+function WalkSection({
+  reachable,
+  characterPrompt,
+}: {
+  reachable: boolean;
+  characterPrompt: string;
+}) {
+  const approvals = useWorkStore((st) => st.approvals);
+  const { approve } = useWorkStore();
+  const fallback = masterPathFor(approvals, "character_master") ?? "";
+  const [masterPath, setMasterPath] = useState(fallback);
+  useEffect(() => {
+    if (fallback !== "") setMasterPath((cur) => (cur.trim() === "" ? fallback : cur));
+  }, [fallback]);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<T5Wire | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [approvedMsg, setApprovedMsg] = useState<string | null>(null);
+
+  const gate = canRunSteps(masterPath);
 
   async function onRun() {
+    const check = canRunSteps(masterPath);
+    if (!check.ok) {
+      setMessage(check.reason);
+      return;
+    }
     setBusy(true);
     setMessage(null);
     setReport(null);
     try {
       const r = await invoke<T5Wire>("t5_generate_walksheet", {
         masterStillPath: masterPath.trim(),
-        characterPrompt: prompt.trim(),
+        characterPrompt: characterPrompt.trim(),
         negative: null,
         seed: null,
         cellSize: 32,
@@ -377,62 +560,97 @@ function T5Section({ reachable }: { reachable: boolean }) {
       });
       setReport(r);
       setMessage(
-        `걷기시트 완료 — overall ${r.overall} · walk_status ${r.walk_status} · shared 팔레트 ${r.shared_palette_size}색 · ${(r.generation_ms ?? 0) / 1000}s`,
+        `걷기시트 완료 — shared 팔레트 ${r.shared_palette_size}색 · ${(r.generation_ms ?? 0) / 1000}s`,
       );
     } catch (e) {
-      setMessage(`T5 실패: ${e}`);
+      setMessage(`걷기시트 생성 실패: ${e}`);
     } finally {
       setBusy(false);
     }
   }
 
+  async function onApprove() {
+    if (!report?.sheet_png_base64) return;
+    try {
+      const dataUrl = `data:image/png;base64,${report.sheet_png_base64}`;
+      const path = await approveResult(
+        dataUrl,
+        "character_walk",
+        "걷기시트",
+        approve,
+      );
+      setApprovedMsg(`승인 — 저장: ${path} · 완성`);
+    } catch (e) {
+      setApprovedMsg(`승인 실패: ${e}`);
+    }
+  }
+
+  const detail = report
+    ? JSON.stringify(
+        {
+          rows: report.rows,
+          registration: report.registration,
+          walk_status: report.walk_status,
+          overall: report.overall,
+        },
+        null,
+        2,
+      )
+    : "";
+
   return (
     <section className="card">
-      <div className="card-title">
-        T5 · 4방향 걷기시트 (klein base + 4walk — 4×4 통생성·experimental)
-      </div>
+      <div className="card-title">③ 걷기 — 참고용</div>
+      <p className="muted">{CHARACTER_STEPS[2].desc}</p>
       <div className="field-row">
         <BrowseField
-          label="승인된 마스터 스틸 경로 (녹색 의상 회피 — 크로마 한계)"
+          label="기본 한 장 경로 (① 승인본이 자동으로 채워진다)"
           value={masterPath}
           onChange={setMasterPath}
           placeholder="D:\game\curated\master-still.png"
           filters={[{ name: "이미지", extensions: ["png"] }]}
           disabled={!reachable || busy}
         />
+        {masterPath.trim() !== "" && (
+          <ImagePreview path={masterPath.trim()} alt="기본 한 장 미리보기" />
+        )}
       </div>
+      {!gate.ok && (
+        <p className="message">
+          걷기시트를 실행하려면 기본 한 장이 필요하다 — {gate.reason}
+        </p>
+      )}
       <label className="field">
-        <span>캐릭터 프롬프트</span>
-        <input
-          value={prompt}
-          onChange={(e) => setPrompt(e.currentTarget.value)}
-          disabled={!reachable || busy}
-        />
+        <span>캐릭터 프롬프트 (세 단계 공유)</span>
+        <input value={characterPrompt} disabled={!reachable || busy} readOnly />
       </label>
       <button
         type="button"
         onClick={onRun}
-        disabled={!reachable || busy || !masterPath.trim()}
+        disabled={!reachable || busy || !gate.ok}
       >
-        {busy ? "4×4 시트 생성 중…" : "걷기시트 생성"}
+        {busy ? "걷기시트 생성 중…" : "걷기시트 생성 (참고용)"}
       </button>
       {report && (
         <>
+          <VerdictSummary
+            human={`${humanOverall(report.overall)} — 걷기시트 · 자동 검사는 참고용 등급까지`}
+            detail={detail}
+          />
           <ul className="batch-results">
             {report.rows.map((r) => (
               <li
                 key={r.direction}
                 className={r.verdict === "pass" ? "ok" : r.verdict === "best-effort" ? "" : "err"}
               >
-                {r.direction} — {r.verdict} (pair {r.max_pair_diff}% · presence{" "}
-                {r.motion_presence}%
-                {r.gait_warn ? " · gait 경고" : ""}
-                {r.still_warn ? " · 정지 시트" : ""})
-              </li>
-            ))}
-            {report.registration.map((r) => (
-              <li key={r.direction + "-reg"}>
-                {r.direction} 등록 오차 {r.max_upper_drift_px}px (≤1px 계약)
+                {r.direction} —{" "}
+                {r.verdict === "pass"
+                  ? "사용 가능"
+                  : r.verdict === "best-effort"
+                    ? "참고용"
+                    : "참고용 (새 방식)"}{" "}
+                — 걷기 변화{" "}
+                {r.gait_warn || r.still_warn ? "약함" : "있음"} (자세한 수치는 자세히)
               </li>
             ))}
           </ul>
@@ -440,13 +658,21 @@ function T5Section({ reachable }: { reachable: boolean }) {
             <div className="result">
               <img
                 src={`data:image/png;base64,${report.sheet_png_base64}`}
-                alt="t5 sheet"
+                alt="걷기시트"
                 className="sheet-preview"
               />
               <div className="result-meta">
                 4×4 걷기시트 · 셀 {report.cell_size}px · {report.frames_registered}프레임
               </div>
             </div>
+          )}
+          {report.sheet_png_base64 && (
+            <>
+              <button type="button" onClick={onApprove} disabled={!reachable}>
+                승인 → 완성
+              </button>
+              {approvedMsg && <p className="message">{approvedMsg}</p>}
+            </>
           )}
         </>
       )}
@@ -456,18 +682,63 @@ function T5Section({ reachable }: { reachable: boolean }) {
   );
 }
 
-// T7 시밀러 텍스처 — 512/1024 단건 PNG (T6 인프라 재사용 — 매트 없음·원본 유지).
-
+/// 승인 목록 — 최근 승인 기록의 썸네일. 파일이 사라졌으면 '파일 없음'.
+function ApprovalList() {
+  const history = useWorkStore((st) => st.history);
+  if (history.length === 0) {
+    return <p className="muted">아직 승인한 결과가 없다.</p>;
+  }
+  return (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      {history.slice(0, 12).map((a) => (
+        <div key={`${a.kind}-${a.approvedAt}`} style={{ width: 128 }}>
+          <ImagePreview path={a.path} maxEdge={128} alt={`승인: ${a.label}`} />
+          <div className="muted" style={{ fontSize: 12 }}>
+            {a.label}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export default function CharacterScreen({ reachable }: { reachable: boolean }) {
   const [method, setMethod] = useState<string | null>(null);
+  const [characterPrompt, setCharacterPrompt] = useState(
+    "a chibi knight in silver armor with a red plume on the helmet, holding a greatsword and a shield",
+  );
 
-    return (
+  return (
     <>
+      <div className="card">
+        <div className="card-title">캐릭터 — 세 단계로 만든다</div>
+        <div className="chips">
+          {CHARACTER_STEPS.map((s, i) => (
+            <span key={s.kind} className={`chip chip-ok`}>
+              {s.step}
+              {i < CHARACTER_STEPS.length - 1 ? " →" : ""}
+            </span>
+          ))}
+        </div>
+        <label className="field">
+          <span>캐릭터 프롬프트 (세 단계 공유)</span>
+          <input
+            value={characterPrompt}
+            onChange={(e) => setCharacterPrompt(e.currentTarget.value)}
+            placeholder="a chibi knight in silver armor…"
+            disabled={!reachable}
+          />
+        </label>
+        <ApprovalList />
+      </div>
       <MethodsRow screen="character" selected={method} onSelect={setMethod} />
-      <GenerateSection reachable={reachable} />
-      <T4Section reachable={reachable} />
-      <T5Section reachable={reachable} />
+      <GenerateSection
+        reachable={reachable}
+        characterPrompt={characterPrompt}
+        onPromptChange={setCharacterPrompt}
+      />
+      <DirectionSection reachable={reachable} characterPrompt={characterPrompt} />
+      <WalkSection reachable={reachable} characterPrompt={characterPrompt} />
     </>
   );
 }
