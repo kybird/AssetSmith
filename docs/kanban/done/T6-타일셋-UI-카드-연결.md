@@ -1,6 +1,6 @@
 ---
 title: T6 타일셋 UI 카드 연결
-status: review
+status: done
 ordinal: 52000
 created: 2026-12-12
 milestone: 무소속
@@ -25,3 +25,4 @@ milestone: 무소속
 - 2026-12-12T15:05+09:00 — QUESTION: 추가 보고(방향 보정 반영): T6Section을 src/components/TilesetForm.tsx 부품 파일로 이동 — '타일 생성 폼+결과 표시' 부품으로만 컴파일 유지(카드 모양 폴리시 없음, 화면 재배치는 설계 승인 뒤 별도 발령). 명령 반환 필드 실측은 앞서 보고한 그대로(tile-seamless/tile-32 개별 미반환 — 명령 본체 0변경).
 
 ## Result
+- 2026-12-12T15:12+09:00 — 리뷰어 재검증 통과(재실행 명령·EXIT 기록). 빌드 3종 2804d17 기준 직접 재실행: cargo check EXIT=0(warning 0)·cargo test 196 passed/0 failed/18 ignored EXIT=0·tsc EXIT=0·npm test 10 passed EXIT=0. T6Section(2804d17, +175행) — 타일 프롬프트·네거티브·타일 크기(16|32)·시드·에셋 ID·출력 폴더(BrowseField 재사용)+t6-progress 구독(T4Section 패턴)+결과 표시(시트 PNG 미리보기·G8 before→after verdict·wrap px·cuts). 명령 반환은 serde_json::Value 그대로 소비 — tile-seamless/tile-32 개별 미반환은 라이브 테스트 디버그 산출에만 존재(명령 본체 0변경 — git stat으로 tile.rs·게이트 0변경 확인). t6_generate_tileset 연결·t6-progress 구독 전부 실재. 부품성: TilesetForm({ reachable } props만 — 전역 상태·App 의존 없음)으로 5433752에서 부품 파일로 이동 완료. AC#1(타일셋 UI 연결) 충족 — done 종결.
