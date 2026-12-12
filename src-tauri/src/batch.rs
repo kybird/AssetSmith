@@ -15,6 +15,10 @@
 //! - 조립 전 **셀 정합 단언** — 스냅 결과가 프리셋보다 크면 클램프 대신
 //!   loud 실패(항목명 명시). unity_meta::fit_cell이 조용히 흡수하기 전에
 //!   잡는 방어선이다.
+//! - 항목별 **1024² 원본 보존** (카드 2026-12-13) — 생성 원본(매트·스냅 전)은
+//!   report.originals로 남고 write_batch_originals가 시트 폴더 안 orig/에
+//!   기록한다. 축소는 내보내기 규격('내보내기 축소 규격' 카드, export.rs) 몫 —
+//!   여기서는 보존만 한다.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -84,9 +88,30 @@ pub struct BatchReport {
     pub sheet_meta_yaml: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_json: Option<String>,
-    /// 조립 원본 — write_deliverable(curated/)이 소비한다 (IPC 직렬화 제외).
-    #[serde(skip)]
-    pub deliverable: Option<crate::unity_meta::UnityDeliverable>,
+/// 조립 원본 — write_deliverable(curated/)이 소비한다 (IPC 직렬화 제외).
+#[serde(skip)]
+pub deliverable: Option<crate::unity_meta::UnityDeliverable>,
+/// 항목별 1024² 생성 원본 — 런 산출물 보존용 (IPC 직렬화 제외 — 파일로만
+/// 남는다). 승인 단위는 원본이고 축소는 내보내기 규격 몫이므로 시트(32px)와
+/// 별도로 전 항목 원본이 남는다 (카드 '아이콘 배치 원본 보존' 2026-12-13).
+#[serde(skip)]
+pub originals: Vec<BatchOriginal>,
+}
+
+/// 항목별 생성 원본 — 배치가 1024²로 그린 **매트·축소 전** PNG. 생성에 성공한
+/// 항목은 후처리(매트·스냅) 성패와 무관하게 여기에 남는다 — 후처리 실패 항목의
+/// 원본도 승인 대상이다(실패한 건 축소 경로지 원본이 아니다). 디코딩조차 불가한
+/// 생성물은 원본이 없는 것이므로 제외되고, 그 실패는 results에 기록된다.
+#[derive(Debug, Clone)]
+pub struct BatchOriginal {
+    pub name: String,
+    /// 재현 근거 — 항목 시드 (results의 것과 동일).
+    pub seed: u64,
+    /// 원본 실측 크기 (1024² 트랙 — index.json에 기록).
+    pub width: usize,
+    pub height: usize,
+    /// 생성 원본 PNG 바이트 — 바이트 그대로 보존(재인코딩 금지).
+    pub png: Vec<u8>,
 }
 
 /// 조립 전 셀 정합 단언 (함정 ③) — 프리셋보다 큰 스냅은 클램프 없이
@@ -250,6 +275,7 @@ where
     let total = items.len();
     let mut results: Vec<BatchItemResult> = Vec::with_capacity(total);
     let mut icons: Vec<BatchIcon> = Vec::new();
+    let mut originals: Vec<BatchOriginal> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         on_progress(i, total, &item.name, "generating");
         match generate_one(i, item).await {
@@ -278,6 +304,23 @@ where
             }
             Ok(generated) => {
                 on_progress(i, total, &item.name, "processing");
+                // 원본 보존 캡처 — 1024² 생성 원본(매트·스냅 전)을 항목별로 남긴다.
+                // 후처리 성패와 무관 — 후처리에서 떨어진 항목의 원본도 승인 대상이다.
+                // 디코딩 불가 생성물은 원본 자체가 없으므로 제외(실패 이유는 results에
+                // 이미 기록 — 조용한 누락이 아니다). 바이트는 재인코딩 없이 그대로.
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD
+                    .decode(generated.png_base64.as_bytes())
+                {
+                    if let Ok(img) = image::load_from_memory(&bytes) {
+                        originals.push(BatchOriginal {
+                            name: item.name.clone(),
+                            seed: generated.seed,
+                            width: img.width() as usize,
+                            height: img.height() as usize,
+                            png: bytes,
+                        });
+                    }
+                }
                 match process_icon(&item.name, &generated.png_base64, cell_size, detail_bias) {
                     Err(e) => {
                         results.push(BatchItemResult {
@@ -323,7 +366,65 @@ where
         sheet_meta_yaml: Some(deliverable.sheet_meta_yaml.clone()),
         manifest_json: Some(deliverable.manifest_json.clone()),
         deliverable: Some(deliverable),
+        originals,
     })
+}
+
+/// 항목별 1024² 원본을 **시트 폴더 안 `orig/`** 에 기록한다 — 런 산출물 보존
+/// (카드 '아이콘 배치 원본 보존' 2026-12-13). `sheet_dir`은 write_deliverable이
+/// 돌려준 `curated/` 경로(시트 폴더)다 — 시트·meta·manifest와 나란히, curation 런
+/// 폴더의 `frames/<state>/orig/` 쌍둥이 규약과 같은 어휘. run_revision은
+/// run.json + frames/manifest.json 바이트와 캐노니컬 프레임만 섞으므로 여기서
+/// 파일을 추가해도 curation 세대 지문이 흔들리지 않는다(계약 확인 후 추가).
+///
+/// 파일명 규칙: `orig/<살균된 항목명>.png` — preview::sanitize_label(분리자·
+/// 제어문자 `_` 치환, 한글 유지, 상한 64자). 충돌(같은 이름 2번)은 `-s<시드>`
+/// 접미사, 그래도 충돌이면 `-2`·`-3`… — 조용한 덮어쓰기는 없다. 대장
+/// `orig/index.json`에 항목→파일·시드·실측 크기가 남아 채택(adopt)이 원본을
+/// 잡을 수 있다. 매트·축소는 하지 않는다 — 그것은 내보내기 규격(카드 '내보내기
+/// 축소 규격', export.rs)의 기계 몫이며 이 함수는 **보존만** 한다 (중복 구현 금지).
+/// 기록한 폴더 경로를 돌려준다.
+pub fn write_batch_originals(
+    sheet_dir: &std::path::Path,
+    originals: &[BatchOriginal],
+) -> Result<std::path::PathBuf, String> {
+    use std::collections::BTreeSet;
+    if originals.is_empty() {
+        return Err("보존할 원본이 0개다 — 생성 성공이 없었던 배치다 (loud reject)".into());
+    }
+    let dir = sheet_dir.join("orig");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir orig failed: {e}"))?;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut items: Vec<Value> = Vec::with_capacity(originals.len());
+    for o in originals {
+        let base = crate::preview::sanitize_label(&o.name);
+        let mut file = base.clone();
+        if seen.contains(&file) {
+            file = format!("{base}-s{}", o.seed);
+        }
+        let mut n = 2usize;
+        while seen.contains(&file) {
+            file = format!("{base}-{n}");
+            n += 1;
+        }
+        seen.insert(file.clone());
+        std::fs::write(dir.join(format!("{file}.png")), &o.png)
+            .map_err(|e| format!("write orig/{file}.png: {e}"))?;
+        items.push(serde_json::json!({
+            "name": o.name,
+            "file": format!("{file}.png"),
+            "seed": o.seed,
+            "width": o.width,
+            "height": o.height,
+        }));
+    }
+    let index = serde_json::json!({ "kind": "batch-originals", "items": items });
+    std::fs::write(
+        dir.join("index.json"),
+        serde_json::to_string_pretty(&index).map_err(|e| format!("index serialize: {e}"))?,
+    )
+    .map_err(|e| format!("write orig/index.json: {e}"))?;
+    Ok(dir)
 }
 
 // ── 테스트 ───────────────────────────────────────────────────────────
@@ -559,6 +660,196 @@ mod tests {
         .await;
         let err = result.unwrap_err();
         assert!(err.contains("프리셋 밖"), "프리셋 16|32만: {err}");
+    }
+
+    /// 원본 보존 — 생성 성공 항목의 1024² 원본이 report.originals로 남는다.
+    /// 생성 실패 항목은 원본이 없고(그릴 것이 없었다), 후처리 성패와 무관이다.
+    #[tokio::test]
+    async fn originals_captured_for_generated_items() {
+        let items = items4();
+        let report = run_batch(
+            &items,
+            32,
+            "orig-capture",
+            "keyboard",
+            true,
+            |_i, _n, _name, _phase| {},
+            |i, item| {
+                let name = item.name.clone();
+                async move {
+                    if name == "gem" {
+                        return Err(ItemFail::Generate {
+                            attempts: 3,
+                            message: "소진".into(),
+                            seeds: vec![1, 2, 3],
+                        });
+                    }
+                    Ok(fake_ok(hd_png([10 * i as u8, 20, 30], 256), 100 + i as u64))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        // 생성 성공 3항목(potion_red·potion_blue·coin) — 항목별 원본이 남는다.
+        assert_eq!(report.originals.len(), 3, "생성 성공 항목수 == 원본 수");
+        let names: Vec<&str> = report.originals.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["potion_red", "potion_blue", "coin"], "목록 순서 유지");
+        for o in &report.originals {
+            assert_eq!((o.width, o.height), (256, 256), "원본은 1024² 트랙 실측 크기");
+            let img = image::load_from_memory(&o.png).expect("원본 PNG 재디코딩");
+            assert_eq!((img.width(), img.height()), (256, 256));
+        }
+        assert_eq!(report.originals[0].seed, 100, "시드가 재현 근거로 남는다");
+    }
+
+    /// 디코딩 불가 생성물 — 원본이 없는 것이 맞고, 실패 이유는 results에 이미
+    /// 기록된다(조용한 누락 아님 — 후처리 실패 기록이 그 증거).
+    #[tokio::test]
+    async fn unusable_png_leaves_no_original() {
+        let items = vec![
+            BatchItem { name: "good".into(), prompt: "good".into() },
+            BatchItem { name: "corrupt".into(), prompt: "corrupt".into() },
+        ];
+        let report = run_batch(
+            &items,
+            32,
+            "orig-unusable",
+            "keyboard",
+            true,
+            |_i, _n, _name, _phase| {},
+            |_i, item| {
+                let name = item.name.clone();
+                async move {
+                    if name == "corrupt" {
+                        Ok(fake_ok(
+                            base64::engine::general_purpose::STANDARD.encode(b"not a png"),
+                            5,
+                        ))
+                    } else {
+                        Ok(fake_ok(hd_png([40, 200, 40], 256), 6))
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.results[1].status, "failed", "후처리 실패는 기록된다");
+        assert_eq!(report.originals.len(), 1, "디코딩 불가 생성물은 원본 제외");
+        assert_eq!(report.originals[0].name, "good");
+    }
+
+    /// 원본 기록 실측 — orig/ 폴더에 파일이 실제로 쓰인다(AC#1 파일 실측):
+    /// 살균된 파일명·충돌 접미사(-s시드)·index.json 대장·바이트 일치.
+    #[test]
+    fn write_batch_originals_writes_files_and_index() {
+        fn orig(name: &str, seed: u64, color: [u8; 3]) -> BatchOriginal {
+            let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([color[0], color[1], color[2], 255]));
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img).write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            BatchOriginal {
+                name: name.into(),
+                seed,
+                width: 64,
+                height: 64,
+                png: buf.into_inner(),
+            }
+        }
+        let originals = vec![
+            orig("potion_red", 1, [200, 0, 0]),
+            orig("potion_red", 2, [210, 0, 0]),   // 같은 이름 — 시드 접미사로 분리
+            orig("위험/이름:*?", 3, [0, 200, 0]), // 분리자 살균
+            orig("   ", 4, [0, 0, 200]),          // 빈 이름 — sanitize 폴백
+        ];
+        let sheet_dir = std::env::temp_dir().join(format!(
+            "assetsmith-batch-orig-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&sheet_dir).unwrap();
+        let orig_dir = write_batch_originals(&sheet_dir, &originals).unwrap();
+        assert_eq!(orig_dir, sheet_dir.join("orig"));
+        // 실측 — 파일이 존재하고 바이트가 원본과 같다.
+        // "위험/이름:*?" → 분리자·콜론·별·물음표가 전부 `_`로 치환된다
+        // (sanitize_label 계약 — 안전 문자 외 전부 치환).
+        let expected = ["potion_red.png", "potion_red-s2.png", "위험_이름___.png", "result.png"];
+        for f in expected {
+            let p = orig_dir.join(f);
+            assert!(p.is_file(), "원본 파일이 실제로 쓰였다: {}", p.display());
+        }
+        let first = std::fs::read(orig_dir.join("potion_red.png")).unwrap();
+        assert_eq!(first, originals[0].png, "원본 바이트가 그대로 보존된다");
+        let second = std::fs::read(orig_dir.join("potion_red-s2.png")).unwrap();
+        assert_eq!(second, originals[1].png, "충돌 항목이 조용히 덮어쓰이지 않았다");
+        // 대장 — 항목→파일·시드·실측 크기 (채택이 원본을 잡는 손잡이).
+        let index: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(orig_dir.join("index.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(index["kind"], "batch-originals");
+        let items = index["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["file"], "potion_red.png");
+        assert_eq!(items[1]["file"], "potion_red-s2.png");
+        assert_eq!(items[1]["seed"], 2);
+        assert_eq!(items[2]["file"], "위험_이름___.png");
+        assert_eq!(items[2]["name"], "위험/이름:*?");
+        assert_eq!(items[3]["file"], "result.png");
+        assert_eq!(items[0]["width"], 64);
+        // 뒤정리 — 임시 폴더.
+        std::fs::remove_dir_all(&sheet_dir).ok();
+    }
+
+    /// 배치 납품 트리 통합 — lib.rs output_dir 경로와 같은 순서(write_deliverable
+    /// 뒤 write_batch_originals)로 쓰면 시트와 원본이 한 폴더에 나란히 남는다.
+    #[tokio::test]
+    async fn deliverable_and_originals_share_the_sheet_folder() {
+        let items = items4();
+        let report = run_batch(
+            &items,
+            32,
+            "orig-tree",
+            "keyboard",
+            true,
+            |_i, _n, _name, _phase| {},
+            |i, item| {
+                let name = item.name.clone();
+                async move {
+                    if name == "gem" {
+                        return Err(ItemFail::Generate {
+                            attempts: 2,
+                            message: "소진".into(),
+                            seeds: vec![9],
+                        });
+                    }
+                    Ok(fake_ok(hd_png([30, 10 * i as u8, 40], 256), 7 + i as u64))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let base = std::env::temp_dir().join(format!(
+            "assetsmith-batch-tree-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        // lib.rs batch_generate_icons output_dir 분기와 동일한 두 줄.
+        let written = crate::unity_meta::write_deliverable(
+            &base,
+            report.deliverable.as_ref().unwrap(),
+            None,
+        )
+        .unwrap();
+        let orig_dir = write_batch_originals(&written, &report.originals).unwrap();
+        // 실측 — curated/ 안에 시트 3종과 orig/가 나란히.
+        assert!(written.join("sheet.png").is_file(), "납품 시트 유지");
+        assert!(written.join("manifest.json").is_file(), "납품 manifest 유지");
+        assert_eq!(orig_dir, written.join("orig"), "원본은 시트 폴더 안 orig/");
+        assert!(orig_dir.join("index.json").is_file());
+        assert_eq!(
+            std::fs::read_dir(&orig_dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().map(|x| x == "png").unwrap_or(false)).count(),
+            3,
+            "생성 성공 3항목의 원본 PNG 3장"
+        );
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// 실생성 경로 (ignored — ComfyUI 8188 가동 필요): T1 템플릿+generate()

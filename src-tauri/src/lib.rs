@@ -397,6 +397,15 @@ async fn batch_generate_icons(
         let written =
             unity_meta::write_deliverable(std::path::Path::new(&dir), deliverable, None)?;
         eprintln!("assetsmith: batch deliverable written to {}", written.display());
+        // 원본 보존 — 1024² 항목 원본을 시트 폴더 안 orig/ 에 (카드 '아이콘 배치
+        // 원본 보존' 2026-12-13). 납품 시트(32px)·채택 흐름은 그대로다. 기록 실패는
+        // loud — 조용히 흘리면 "원본을 남겼다"는 거짓 보고가 된다.
+        let orig_dir = batch::write_batch_originals(&written, &report.originals)?;
+        eprintln!(
+            "assetsmith: batch originals written to {} ({} items)",
+            orig_dir.display(),
+            report.originals.len()
+        );
     }
     Ok(report)
 }
