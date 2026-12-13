@@ -30,8 +30,13 @@ function knightCharacter(): Character {
 }
 
 /** 결합 상태 최소 판 — InspectorView 가 그리는 데 필요한 필드만 (나머지는 안 쓴다).
- *  verifiedExists 는 참 — 승인본이 실제로 있는 흐름(내보내기·승인 문구)을 본다. */
-function fakeStudio(character: Character | null, clipId: StudioApi["clipId"]): StudioApi {
+ *  verifiedExists 는 참 — 승인본이 실제로 있는 흐름(내보내기·승인 문구)을 본다.
+ *  overrides 로 흐름 상태(후보·reachable 등)를 덮어 쓴다. */
+function fakeStudio(
+  character: Character | null,
+  clipId: StudioApi["clipId"],
+  overrides: Partial<StudioApi> = {},
+): StudioApi {
   const base: Partial<StudioApi> = {
     reachable: false,
     genBusy: false,
@@ -45,6 +50,7 @@ function fakeStudio(character: Character | null, clipId: StudioApi["clipId"]): S
     generate: () => {},
     approve: () => {},
     discard: () => {},
+    syncSheetCellSlot: () => {},
     lastResult: null,
     verdict: null,
     progress: null,
@@ -53,6 +59,8 @@ function fakeStudio(character: Character | null, clipId: StudioApi["clipId"]): S
     maskOpen: false,
     maskForPath: null,
     candidates: [],
+    selectedCandidateId: null,
+    selectCandidate: () => {},
     regeneratePart: () => {},
     approveRegen: () => {},
     discardRegenCandidate: () => {},
@@ -66,6 +74,7 @@ function fakeStudio(character: Character | null, clipId: StudioApi["clipId"]): S
     runMattePreview: () => {},
     exportNote: null,
     verifiedExists: () => true,
+    ...overrides,
   };
   return base as StudioApi;
 }
@@ -144,26 +153,118 @@ describe("선택 전환 — 인스펙터 내용이 통째로 바뀐다 (AC #2)",
     expect(html).not.toContain("a knight in silver armor");
   });
 
-  it("시트 칸(기준 자세) 클릭 대상 → 그 칸의 조작 패널이 열린다 (AC #2 — '뷰포트 = 설정 시트')", () => {
+  it("시트 칸(기준 자세) 대상 → 착상 폼이 그 칸에서 열린다 — 설명·참고·시드·크기·생성·확정 ('착상·시트 흐름')", () => {
+    // 착상 전 캐릭터 — 기준 자세가 아직 없다(버튼 이름 '후보 만들기').
+    const fresh = newCharacter("신규", "a fresh knight");
     const html = renderToStaticMarkup(
-      <InspectorView s={fakeStudio(knight, "walk")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+      <InspectorView s={fakeStudio(fresh, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
     );
-    expect(html).toContain("시트");
     expect(html).toContain("기준 자세");
-    // 그 칸을 만드는 길 — 기본 칸으로 연다.
-    expect(html).toContain("기본 칸 열기");
-    // 동작 패널이 아니다 — 내용이 통째로 바뀐다.
-    expect(html).not.toContain("네거티브");
+    // 착상 입력 — 설명문·참고 그림·시드·크기.
+    expect(html).toContain("설명문");
+    expect(html).toContain("참고 그림");
+    expect(html).toContain("시드");
+    expect(html).toContain("크기");
+    // 만들기·확정이 칸 안에서 끝난다 — 다른 패널로 가지 않는다.
+    expect(html).toContain("후보 만들기");
+    expect(html).toContain("확정 →");
+    expect(html).not.toContain("필요 동작 목록");
+    expect(html).not.toContain("Unity로 내보내기");
   });
 
-  it("시트 칸(방향 뷰) 클릭 대상 → 그 뷰의 조작 패널이 열린다 (AC #2)", () => {
+  it("시트 칸(방향 뷰) 대상 → 그 뷰의 만들기 패널이 열린다 — 방향 시트 만들기·승인 ('착상·시트 흐름')", () => {
     const html = renderToStaticMarkup(
-      <InspectorView s={fakeStudio(knight, "walk")} target={{ kind: "sheetCell", cell: "left" }} />,
+      <InspectorView s={fakeStudio(knight, "directions")} target={{ kind: "sheetCell", cell: "left" }} />,
     );
     expect(html).toContain("왼쪽 뷰");
-    // 그 뷰를 채우는 길 — 방향 칸으로 연다.
-    expect(html).toContain("방향 칸 열기");
-    expect(html).not.toContain("기본 칸 열기");
+    expect(html).toContain("방향 시트 만들기");
+    expect(html).toContain("승인 →");
+    expect(html).not.toContain("확정 →");
+  });
+});
+
+describe("착상·시트 흐름 — 칸에서 만들기·후보·확정이 끝난다 ('착상·시트 흐름' 카드)", () => {
+  const fresh = () => newCharacter("신규", "a fresh knight");
+  const target = { kind: "sheetCell", cell: "basePose" } as const;
+
+  it("기준 자세 칸 — 착상 입력 바로 아래에 만들기 단추, 그 근처에 후보·확정 (Case 95)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(fresh(), "base", { reachable: true })} target={target} />,
+    );
+    const iDescription = html.indexOf("설명문");
+    const iNegative = html.indexOf("네거티브");
+    const iSeed = html.indexOf("시드");
+    const iSize = html.indexOf("크기");
+    const iMake = html.indexOf("후보 만들기");
+    const iCandidates = html.indexOf("후보가 여기에 모인다");
+    const iConfirm = html.indexOf("확정 →");
+    expect(iDescription).toBeGreaterThan(-1);
+    expect(iNegative).toBeGreaterThan(iDescription);
+    expect(iSeed).toBeGreaterThan(iNegative);
+    expect(iSize).toBeGreaterThan(iSeed);
+    expect(iMake).toBeGreaterThan(iSize); // 실행 단추는 입력들 바로 아래
+    expect(iCandidates).toBeGreaterThan(iMake); // 후보 안내는 그 근처
+    expect(iConfirm).toBeGreaterThan(iCandidates); // 확정은 후보 근처
+  });
+
+  it("후보가 있으면 같은 배치를 나란히 보여 주고 확정 단추가 열린다 — 후보 없으면 확정은 잠긴다", () => {
+    const cand = {
+      id: "cand-1",
+      dataUrl: "data:image/png;base64,AAAA",
+      label: "기본",
+      seed: 7,
+    };
+    const withCand = fakeStudio(fresh(), "base", {
+      reachable: true,
+      candidates: [cand],
+      lastResult: cand,
+    });
+    const html = renderToStaticMarkup(<InspectorView s={withCand} target={target} />);
+    // 후보 썸네일이 패널에 그려진다(뷰포트 후보 띠는 시트 모드에서 숨겨진다).
+    expect(html).toContain("AAAA");
+    expect(html).toContain("눌러 크게 본다");
+    expect(html).not.toContain("disabled"); // reachable + 후보 있음 — 흐름이 풀려 있다
+
+    const empty = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(fresh(), "base", { reachable: true })} target={target} />,
+    );
+    // 확정할 후보가 없으면 확정 단추가 잠긴다(disabled) — 만들기 입력은 살아 있다.
+    expect(empty).toContain("disabled");
+    expect(empty).toContain("확정 →");
+  });
+
+  it("확정된 기준 자세는 상태 표시와 '다시 만들기'로 나타난다 — 교체가 가능하다", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base")} target={target} />,
+    );
+    expect(html).toContain("✓ 확정");
+    expect(html).toContain("다시 만들기");
+    expect(html).not.toContain("후보 만들기");
+  });
+
+  it("방향 칸 — 기준 자세가 없으면 만들기를 막고 이유를 말한다 (게이트)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(fresh(), "directions", { reachable: true })}
+        target={{ kind: "sheetCell", cell: "front" }}
+      />,
+    );
+    expect(html).toContain("먼저 기준 자세를 확정한다");
+    expect(html).toContain("disabled"); // 만들기·기준 경로 입력이 잠긴다
+  });
+
+  it("방향 칸 — 기준 자세가 확정돼 있으면(기사) 만들기가 열린다", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "directions", { reachable: true })}
+        target={{ kind: "sheetCell", cell: "front" }}
+      />,
+    );
+    expect(html).not.toContain("먼저 기준 자세를 확정한다");
+    // 만들기 단추는 잠기지 않았다 — 게이트 통과(disabled 속성이 태그에 없다).
+    expect(html).toContain('<button type="button" class="insp-generate">방향 시트 만들기</button>');
+    // 승인은 아직 잠겨 있다 — 만들어서 후보가 생기면 열린다.
+    expect(html).toContain('class="insp-approve" disabled=""');
   });
 });
 

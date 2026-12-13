@@ -73,8 +73,9 @@ import {
   type WalkHdProgress,
 } from "./studioLogic";
 import { useConsoleStore } from "../state/consoleStore";
-import { useInspectorStore } from "../state/inspectorStore";
+import { useInspectorStore, type SheetCell } from "../state/inspectorStore";
 import { cellTarget } from "./sheetLogic";
+import { sheetCellSlot } from "./ideationFlow";
 import { SheetView } from "./SheetView";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
@@ -216,6 +217,10 @@ export type StudioApi = {
   clipId: ClipSlotId;
   /// 동작 선택 — 동작 패널(inspector 대상 'clip')도 함께 연다.
   selectClip: (id: ClipSlotId) => void;
+  /// 시트 칸의 만들기 슬롯 동기 — 인스펙터 대상(시트 칸)은 그대로 두고
+  /// projectStore 의 선택(후보 띠·기준 경로·승인의 키)만 그 칸의 슬롯으로
+  /// 맞춘다 ('착상·시트 흐름' 카드 — 칸에서 만들기가 열린다).
+  syncSheetCellSlot: (cell: SheetCell) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다(정의 패널).
@@ -664,12 +669,16 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       if (t.next) {
         const st = useProjectStore.getState();
         st.selectCharacter(character.id);
-        // 다음 동작 자동 채움 — 동작 패널이 그대로 이어진다(선택 기반 껍데기).
-        selectClip(t.next.clipId);
-        setReferenceMap((m) => ({
-          ...m,
-          [`${character.id}:${t.next!.clipId}`]: t.next!.referencePath ?? "",
-        }));
+        // 다음 동작 자동 채움 — 동작 칸 패널에서만 이어진다. 시트 칸 흐름(착상·
+        // 시트 카드)에서는 시트에 머문다 — 확정·승인이 칸을 갱신하고 다음 칸으로의
+        // 이동은 칸 클릭(사람)이 정한다.
+        if (useInspectorStore.getState().target.kind !== "sheetCell") {
+          selectClip(t.next.clipId);
+          setReferenceMap((m) => ({
+            ...m,
+            [`${character.id}:${t.next!.clipId}`]: t.next!.referencePath ?? "",
+          }));
+        }
         log(clipLabel(t.next.clipId), referenceFillMessage(t.next));
       } else {
         log(label, "만들 수 있는 세 동작을 모두 승인했다");
@@ -995,6 +1004,13 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     // 선택 기반 껍데기 — 동작을 고르면 동작 패널이 열린다(대상 상태는 inspectorStore).
     useInspectorStore.getState().setTarget({ kind: "clip" });
   }, []);
+
+  /// 시트 칸 슬롯 동기 — 대상(시트 칸)은 그대로, projectStore 선택만 갱신한다.
+  /// 후보 띠 키(clipKey)·기준 경로 자동 채움·승인 경로가 모두 이 선택을 따르므로,
+  /// 칸의 만들기가 기존 흐름(invoke·후보·승인)을 그대로 재사용한다.
+  const syncSheetCellSlot = useCallback((cell: SheetCell) => {
+    useProjectStore.setState({ selectedClipId: sheetCellSlot(cell) });
+  }, []);
   const selectCharacter = useCallback((id: string) => {
     useProjectStore.getState().selectCharacter(id);
   }, []);
@@ -1055,6 +1071,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     character,
     clipId,
     selectClip,
+    syncSheetCellSlot,
     selectCharacter,
     updatePrompt,
     setRequiredClips: (characterId, clips) => {

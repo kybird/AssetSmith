@@ -44,6 +44,7 @@ import {
   type RegenStrength,
 } from "./studioLogic";
 import { SHEET_VIEW_LABEL } from "./sheetLogic";
+import { directionsReady } from "./ideationFlow";
 import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
 type Ins = StudioApi;
@@ -151,47 +152,222 @@ function DefinitionPanel({ s, character }: { s: Ins; character: Character }) {
 }
 
 // ---------------------------------------------------------------------------
-// 설정 시트 칸 — 기준 자세·방향 뷰 한 칸의 조작 ('뷰포트 = 설정 시트' 카드).
-// 뷰포트의 칸 클릭(cellTarget)이 이 패널로 전환한다 — 그 칸을 만드는 길을 연다.
+// 시트 칸 — 착상·시트 흐름 ('착상·시트 흐름' 카드, 설계 §1 ①②).
+// 뷰포트 칸 클릭(cellTarget)이 이 패널을 열고, 만들기·후보 비교·확정(승인)이
+// 모두 이 패널에서 끝난다 — 칸에서 만들기가 열리고 결과가 그 근처에 있다(Case 95).
+// 기준 자세 확정 = 정의 basePosePath 기록, 방향 시트 승인 = 뷰 4칸 채움
+// (1번 카드 승격 규약 그대로). 마스크 칠하기·부분 재생성은 여전히 기본 칸(동작
+// 패널)에 산다 — '눈자리 마스크' 카드가 시트 안으로 들인다.
 // ---------------------------------------------------------------------------
 
-function SheetCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
-  const d = character.definition;
-  if (cell === "basePose") {
-    const p = d.basePosePath;
-    return (
-      <div className="inspector">
-        <div className="insp-node">
-          <span className="insp-node-kind">시트</span>
-          <span className="insp-node-name">기준 자세</span>
-          <span className="tree-status">{p !== null ? "✓ 승인" : "○ 없음"}</span>
-        </div>
-        <p className="muted">
-          이 칸은 캐릭터의 기준 자세다 — 설명문(동결 문장)을 기준으로 한 장을 만들어 승인하면
-          시트의 첫 칸이 되고, 방향·걷기의 기준 한 장으로 쓰인다.
-        </p>
-        {p !== null && <ImagePreview path={p} maxEdge={128} alt="기준 자세 승인본" />}
-        <button type="button" onClick={() => s.selectClip("base")}>
-          기본 칸 열기 — 만들기·승인·다시 그리기
-        </button>
-        <p className="muted">설명문은 정의 패널에서도 고칠 수 있다.</p>
+/// 후보 띠 — 같은 배치(한 번의 생성으로 나온 후보들)를 나란히 비교한다.
+/// 칸을 눌러 크게 고르고(고르는 항목), 확정 단추가 고른 후보를 기록한다.
+function CellCandidates({ s }: { s: Ins }) {
+  if (s.candidates.length === 0) return <p className="muted">만들면 후보가 여기에 모인다 — 같은 배치로 나온 후보를 나란히 비교한다.</p>;
+  return (
+    <>
+      <div className="candidate-strip insp-candidates">
+        {s.candidates.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
+            onClick={() => s.selectCandidate(c.id === s.selectedCandidateId ? null : c.id)}
+            title={c.label}
+          >
+            <img src={c.dataUrl} alt={c.label} />
+          </button>
+        ))}
       </div>
-    );
-  }
-  const filled = d.views.find((x) => x.view === cell)?.imagePath ?? null;
+      <p className="muted">눌러 크게 본다 — 곧 이 칸의 기준이 된다.</p>
+    </>
+  );
+}
+
+function SheetCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
+  // 칸 슬롯 동기 — 대상(시트 칸)은 그대로 두고 projectStore 선택만 이 칸의
+  // 만들기 슬롯(base|directions)으로 맞춘다. 후보 띠·기준 경로·승인이 이 선택을
+  // 따른다(컨테이너 syncSheetCellSlot).
+  useEffect(() => {
+    s.syncSheetCellSlot(cell);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cell, character.id]);
+  if (cell === "basePose") return <BasePosePanel s={s} character={character} />;
+  return <ViewCellPanel s={s} character={character} cell={cell} />;
+}
+
+/// 기준 자세 칸 — 착상(설명·참고 그림·시드·크기) → 후보 비교 → 확정.
+function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
+  const [genSettings] = useGenerationSettings();
+  const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
+  const [negative, setNegative] = useState(genSettings.negative);
+  const [seedText, setSeedText] = useState("");
+  const [widthText, setWidthText] = useState(String(baseDims.width));
+  const [heightText, setHeightText] = useState(String(baseDims.height));
+  const d = character.definition;
+  const confirmed = d.basePosePath !== null;
+  const promptOk = promptReady(d.description);
+  const dimsOk =
+    Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
+  return (
+    <div className="inspector">
+      <div className="insp-node">
+        <span className="insp-node-kind">시트 · 착상</span>
+        <span className="insp-node-name">기준 자세</span>
+        <span className="tree-status">{confirmed ? "✓ 확정" : "○ 없음"}</span>
+      </div>
+      <p className="muted">
+        설명 한 줄로 후보를 만들어 고른다 — 고른 한 장이 이 캐릭터의 기준 자세가 되고
+        방향 뷰·걷기의 기준이 된다.
+      </p>
+
+      {/* --- 착상 입력 (설명·참고 그림·시드·크기) --- */}
+      <label className="field">
+        <span>설명문 (이 캐릭터의 모든 생성에 붙는다 — 동결 문장)</span>
+        <textarea
+          rows={3}
+          value={d.description}
+          onChange={(e) => s.updatePrompt(e.currentTarget.value)}
+          disabled={!s.reachable || s.genBusy}
+          placeholder="a chibi knight in silver armor…"
+        />
+      </label>
+      <label className="field">
+        <span>네거티브</span>
+        <input
+          value={negative}
+          onChange={(e) => setNegative(e.currentTarget.value)}
+          disabled={!s.reachable || s.genBusy}
+        />
+      </label>
+      <div className="field-row">
+        <label className="field small">
+          <span>시드 (비우면 무작위)</span>
+          <input
+            value={seedText}
+            onChange={(e) => setSeedText(e.currentTarget.value)}
+            placeholder="123"
+            disabled={!s.reachable || s.genBusy}
+          />
+        </label>
+        <label className="field small">
+          <span>크기</span>
+          <span className="size-pair">
+            <input
+              value={widthText}
+              onChange={(e) => setWidthText(e.currentTarget.value)}
+              disabled={!s.reachable || s.genBusy}
+              inputMode="numeric"
+            />
+            ×
+            <input
+              value={heightText}
+              onChange={(e) => setHeightText(e.currentTarget.value)}
+              disabled={!s.reachable || s.genBusy}
+              inputMode="numeric"
+            />
+          </span>
+        </label>
+      </div>
+      <BrowseField
+        label="참고 그림 경로 (선택 — 넣으면 생김새를 고정하는 참조 방식)"
+        value={s.referencePath}
+        onChange={s.setReferencePath}
+        placeholder="D:\path\to\reference.png"
+        filters={[{ name: "이미지", extensions: ["png", "jpg", "jpeg", "webp"] }]}
+        disabled={!s.reachable || s.genBusy}
+      />
+
+      {/* --- 생성 단추는 입력 바로 아래 (Case 95) --- */}
+      <button
+        type="button"
+        className="insp-generate"
+        onClick={() => s.generate({ negative, seedText })}
+        disabled={!s.reachable || s.genBusy || !promptOk || !dimsOk}
+      >
+        {s.genBusy ? "만드는 중…" : confirmed ? "다시 만들기" : "후보 만들기"}
+      </button>
+      {!promptOk && <p className="message">{PROMPT_REQUIRED_MESSAGE}</p>}
+      {s.progress && s.genBusy && <ProgressBar p={s.progress} />}
+      {s.stageText && s.genBusy && <p className="message">{s.stageText}</p>}
+      {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
+      {!dimsOk && <p className="message">크기는 16 이상의 숫자여야 한다.</p>}
+
+      {/* --- 후보 비교 + 확정 — 결과는 실행 단추 근처에 (Case 95) --- */}
+      <CellCandidates s={s} />
+      <button
+        type="button"
+        className="insp-approve"
+        onClick={s.approve}
+        disabled={!s.lastResult || s.approveBusy || s.genBusy}
+        title="고른 후보를 기준 자세로 기록한다 — 이전 승인본은 파일로 남는다"
+      >
+        {s.approveBusy ? "확정 중…" : "확정 →"}
+      </button>
+      {confirmed && (
+        <p className="muted">
+          확정된 기준 자세가 있다 — 다시 만들어 확정하면 칸이 새 장으로 바뀐다(이전본은 파일로 남는다).
+        </p>
+      )}
+      <button type="button" onClick={() => s.selectClip("base")} title="부분 재생성(마스크)은 아직 동작 패널에 산다">
+        기본 칸 열기 — 부분 재생성(마스크)
+      </button>
+    </div>
+  );
+}
+
+/// 방향 뷰 칸 — 기준 자세(확정)로 방향 시트 4행을 만들고 승인으로 칸을 채운다.
+/// 네 뷰 칸은 모두 같은 방향 시트로 채워진다(과도기 규약 — 뷰포트가 행별로 자른다).
+function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
+  const gate = directionsReady(character.definition.basePosePath);
+  const filled = character.definition.views.find((x) => x.view === cell)?.imagePath != null;
+  const isView = cell !== "basePose";
   return (
     <div className="inspector">
       <div className="insp-node">
         <span className="insp-node-kind">시트</span>
-        <span className="insp-node-name">{SHEET_VIEW_LABEL[cell]} 뷰</span>
-        <span className="tree-status">{filled !== null ? "✓ 채움" : "○ 비었음"}</span>
+        <span className="insp-node-name">{isView ? `${SHEET_VIEW_LABEL[cell]} 뷰` : "뷰"}</span>
+        <span className="tree-status">{filled ? "✓ 채움" : "○ 비었음"}</span>
       </div>
       <p className="muted">
-        방향 뷰는 방향 시트(앞·왼·오른·뒤 4행)에서 이 칸으로 채워진다 — 뷰포트가 그 시트에서
-        잘라 보여 준다. 기준 자세를 기준으로 만든다.
+        방향 시트(앞·왼·오른·뒤 4행)를 만들어 승인하면 네 뷰 칸이 함께 채워진다 — 뷰포트가
+        시트에서 이 칸의 행을 잘라 보여 준다.
       </p>
-      <button type="button" onClick={() => s.selectClip("directions")}>
-        방향 칸 열기 — 방향 시트 만들기·승인
+
+      {/* --- 입력 — 기준 자세 게이트 --- */}
+      <BrowseField
+        label="기준 한 장 경로 (기준 자세가 기본값)"
+        value={s.referencePath}
+        onChange={s.setReferencePath}
+        placeholder="D:\game\curated\master-still.png"
+        filters={[{ name: "이미지", extensions: ["png"] }]}
+        disabled={!s.reachable || s.genBusy || !gate.ok}
+      />
+      {!gate.ok && <p className="message">{gate.reason}</p>}
+
+      {/* --- 생성 단추는 입력 바로 아래 (Case 95) --- */}
+      <button
+        type="button"
+        className="insp-generate"
+        onClick={() => s.generate({ negative: "", seedText: "" })}
+        disabled={!s.reachable || s.genBusy || !gate.ok}
+      >
+        {s.genBusy ? "만드는 중…" : "방향 시트 만들기"}
+      </button>
+      {s.progress && s.genBusy && <ProgressBar p={s.progress} />}
+      {s.stageText && s.genBusy && <p className="message">{s.stageText}</p>}
+      {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
+
+      {/* --- 후보 비교 + 승인 — 결과는 실행 단추 근처에 (Case 95) --- */}
+      <CellCandidates s={s} />
+      <button
+        type="button"
+        className="insp-approve"
+        onClick={s.approve}
+        disabled={!s.lastResult || s.approveBusy || s.genBusy}
+        title="고른 시트를 뷰 4칸의 기록으로 쓴다 — 이전 시트는 파일로 남는다"
+      >
+        {s.approveBusy ? "승인 중…" : "승인 →"}
       </button>
     </div>
   );
