@@ -14,7 +14,7 @@ import { ProgressBar } from "../components/ProgressBar";
 import { VerdictSummary } from "../components/VerdictSummary";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { canRunSteps } from "../state/workStore";
-import { CLIP_CATALOG, isApprovedFileMissing, type ClipId } from "../state/projectStore";
+import { CLIP_CATALOG, clipSlot, isApprovedFileMissing, type ClipSlotId } from "../state/projectStore";
 import {
   BASE_DIMS,
   defaultExportCell,
@@ -32,7 +32,9 @@ const METHODS = methodsForScreen("character");
 export function Inspector() {
   const s = useStudio();
   const character = s.character;
-  const clip = character ? character.clips[s.clipId] : null;
+  // (정의/파생 분리 — 과도기) base·directions 는 정의에서 풀어 읽는다(clipSlot 보기).
+  // 인스펙터 통째 전환은 다음 카드('선택 기반 인스펙터 껍데기') 몫.
+  const clip = character ? clipSlot(character, s.clipId) : null;
   const [genSettings] = useGenerationSettings();
   const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
   // 다시 그리기 섹션 — 마스크를 확정하면 그 섹션으로 굴려 보낸다. 칠하기(뷰포트)와
@@ -78,9 +80,9 @@ export function Inspector() {
   // 없으므로 [생성]을 다시 누를 수 있다.
   const approved = clip.status === "approved" && !fileMissing;
   // 빈 프롬프트 차단 (정정 2건) — 공백만 있어도 막는다(trim 뒤 기준).
-  const promptOk = promptReady(character.prompt);
-  // 마스크 신선도 — 마스크를 올린 승인본이 지금 승인본과 같을 때만 유효하다.
-  const maskFresh = maskIsFresh(s.maskForPath, character.clips.base.approvedPath ?? null);
+  const promptOk = promptReady(character.definition.description);
+  // 마스크 신선도 — 마스크를 올린 승인본이 지금 기준 자세(정의 승인본)와 같을 때만 유효하다.
+  const maskFresh = maskIsFresh(s.maskForPath, character.definition.basePosePath);
   // 내보내기 셀 크기(카드 '내보내기 축소 규격') — 이 규격에서 정수로 나눠
   // 떨어지는 값만 고를 수 있다. 저장된 값이 지금 규격에 안 맞으면 기본값으로
   // 부리낸 셈이 보인다(선택 목록이 곧 진실 — 속이지 않는다).
@@ -100,7 +102,7 @@ export function Inspector() {
         <div className="field-row">
           <label className="field small">
             <span>동작</span>
-            <select value={s.clipId} onChange={(e) => s.selectClip(e.currentTarget.value as ClipId)}>
+            <select value={s.clipId} onChange={(e) => s.selectClip(e.currentTarget.value as ClipSlotId)}>
               {CLIP_CATALOG.filter((c) => c.ready).map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.label}
@@ -126,7 +128,7 @@ export function Inspector() {
             <span>프롬프트 (이 캐릭터의 모든 동작이 공유)</span>
             <textarea
               rows={3}
-              value={character.prompt}
+              value={character.definition.description}
               onChange={(e) => s.updatePrompt(e.currentTarget.value)}
               disabled={!s.reachable || s.genBusy}
               placeholder="a chibi knight in silver armor…"
@@ -135,7 +137,7 @@ export function Inspector() {
         ) : (
           <label className="field">
             <span>프롬프트 (기본 한 장과 공유 — 기본 동작에서 고친다)</span>
-            <input value={character.prompt} readOnly />
+            <input value={character.definition.description} readOnly />
           </label>
         )}
 

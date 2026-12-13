@@ -10,14 +10,15 @@
 
 import {
   applyApprove,
-  applyDiscard,
-  applyMarkGenerated,
   clipLabel,
+  clipSlot,
+  emptyClip,
   isApprovedFileMissing,
   nextClipFor,
+  READY_CLIP_ORDER,
   type Character,
   type Clip,
-  type ClipId,
+  type ClipSlotId,
 } from "../state/projectStore";
 import {
   initialPlayback,
@@ -52,11 +53,12 @@ export const TREE_STATUS_LABEL: Record<TreeStatus, string> = {
   missing: "파일 없음",
 };
 
-/** 캐릭터 줄에 찍는 승인 수 — "승인 2/3". */
+/** 캐릭터 줄에 찍는 승인 수 — "승인 2/3". (정의/파생 분리 카드) 기준 자세·방향은
+ *  정의(clipSlot 보기)에서, 나머지는 동작 칸에서 센다. */
 export function approvedCount(character: Character): number {
   let n = 0;
-  for (const id of Object.keys(character.clips) as ClipId[]) {
-    if (character.clips[id]?.status === "approved") n++;
+  for (const id of READY_CLIP_ORDER) {
+    if (clipSlot(character, id)?.status === "approved") n++;
   }
   return n;
 }
@@ -71,14 +73,15 @@ export const READY_COUNT = 3;
  *  **동작 칸의 값**이고, 뷰포트 재생 상태는 미리보기 전용이라 여기에 들어오는
  *  길이 구조적으로 없다. next 가 null 이면 준비된 동작을 모두 승인한 것이다.
  *  '준비 중' 동작·전이 가드에 걸리면 character 가 그대로 돌아온다(projectStore
- *  계약). */
+ *  계약 — 단, 정의 슬롯(base·directions)은 가드가 없다: 승인이 곧 정의 기록).
+ *  (과도기) clipId 는 8-칸 주소(ClipSlotId) — base·directions 읽기는 clipSlot. */
 export function approvalTransition(
   character: Character,
-  clipId: ClipId,
+  clipId: ClipSlotId,
   approvedPath: string,
   sheet: SheetSpec | null,
-): { character: Character; next: { clipId: ClipId; referencePath: string | null } | null } {
-  const clip = character.clips[clipId];
+): { character: Character; next: { clipId: ClipSlotId; referencePath: string | null } | null } {
+  const clip = clipSlot(character, clipId) ?? emptyClip();
   const updated = applyApprove(
     character,
     clipId,
@@ -91,7 +94,7 @@ export function approvalTransition(
 }
 
 /** 승인 직후의 기준 한장 채움 문구 — 콘솔·안내가 쓴다. 동작 이름은 사람 말로. */
-export function referenceFillMessage(next: { clipId: ClipId; referencePath: string | null }): string {
+export function referenceFillMessage(next: { clipId: ClipSlotId; referencePath: string | null }): string {
   const label = clipLabel(next.clipId);
   if (next.referencePath) return `다음 동작(${label})의 기준 한 장을 채웠다`;
   return `다음 동작(${label})을 골랐다 — 기준 한 장은 아직 없다`;
@@ -123,8 +126,8 @@ export const CLIP_METHOD: Record<"base" | "directions" | "walk", string> = {
 };
 
 /** 방법 카탈로그 id → 동작 — 좌측 '방법' 탭 카드·인스펙터 방법 드롭다운이 이
- *  선택을 공유한다(같은 상태, 두 보기). */
-export const METHOD_CLIP: Record<string, ClipId> = {
+ *  선택을 공유한다(같은 상태, 두 보기). (과도기) 값은 8-칸 주소다. */
+export const METHOD_CLIP: Record<string, ClipSlotId> = {
   "character-still": "base",
   "character-directions": "directions",
   "character-walk": "walk",
@@ -132,7 +135,7 @@ export const METHOD_CLIP: Record<string, ClipId> = {
 
 /** 승인 저장 종류 — save_result kind 화이트리스트(src-tauri preview.rs:45-47).
  *  동작 id와 이름만 다른 같은 셋이다. '준비 중' 동작은 저장까지 가지 않는다. */
-export function kindForClip(clipId: ClipId): "character_master" | "character_directions" | "character_walk" {
+export function kindForClip(clipId: ClipSlotId): "character_master" | "character_directions" | "character_walk" {
   switch (clipId) {
     case "base":
       return "character_master";
@@ -179,17 +182,6 @@ export function maskIsFresh(
 ): boolean {
   if (!maskForPath || !currentApprovedPath) return false;
   return maskForPath === currentApprovedPath;
-}
-
-/** 재승인 전이 (AC#3) — 승인된 '기본' 칸 위의 다시 그리기 승인. store 가드는
- *  없음→만듦→승인 전이만 통과시키므로 같은 세 칸 전이를 합성해 **승인→승인**을
- *  만든다: 버리기(칸 비움) → 만듦(새 경로) → 승인(새 경로). 속도·반복은 버리기
- *  전 칸 값을 그대로 기록하고, 원본 승인본은 파일로 남는다(칸 경로만 바뀐다). */
-export function regenApproveTransition(character: Character, approvedPath: string): Character {
-  const base = character.clips.base;
-  const cleared = applyDiscard(character, "base");
-  const generated = applyMarkGenerated(cleared, "base", approvedPath, null, () => true);
-  return applyApprove(generated, "base", approvedPath, null, base.fps, base.loop);
 }
 
 // --- 재생 초기 상태 ----------------------------------------------------------

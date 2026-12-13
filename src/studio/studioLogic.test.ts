@@ -7,16 +7,13 @@ import {
   WALK_SHEET,
   DIRECTIONS_SHEET,
   newCharacter,
-  applyApprove,
   applyMarkGenerated,
   applySetClipFps,
-  nextClipFor,
 } from "../state/projectStore";
 import {
   approvalTransition,
   maskIsFresh,
   REGEN_STRENGTHS,
-  regenApproveTransition,
   regenDenoise,
   regenPrompt,
   approvedCount,
@@ -50,26 +47,29 @@ import {
 
 const charWithGenerated = (clipId: "base" | "directions" | "walk", path: string) => {
   const c = newCharacter("기사", "a chibi knight");
+  // (정의/파생 분리) base·directions 의 만듦은 정의 슬롯에 기록을 남기지 않는다 —
+  // 승인 시 정의에 바로 기록된다. 이 헬퍼는 동작(walk) 준비에만 의미가 있다.
   return applyMarkGenerated(c, clipId, path, null);
 };
 
 describe("승인 전이 — 승인 → 트리 ✓ → 다음 동작의 기준 한 장 자동 채움 (AC#2)", () => {
-  it("기본 승인 → 다음은 방향, 기준 한 장은 기본 승인본 경로", () => {
+  it("기본 승인 → 다음은 방향, 기준 한 장은 기준 자세 경로 (정의 슬롯에 기록)", () => {
     const c0 = charWithGenerated("base", "D:\\작업\\character_master\\a.png");
     const t = approvalTransition(c0, "base", "D:\\승인\\base.png", null);
-    expect(t.character.clips.base.status).toBe("approved");
-    expect(t.character.clips.base.approvedPath).toBe("D:\\승인\\base.png");
+    // (정의/파생 분리) 기본 승인은 정의의 기준 자세 경로로 기록된다 — clips 가 아니다.
+    expect(t.character.definition.basePosePath).toBe("D:\\승인\\base.png");
     expect(t.next).not.toBeNull();
     expect(t.next?.clipId).toBe("directions");
     expect(t.next?.referencePath).toBe("D:\\승인\\base.png");
   });
 
-  it("방향 승인 → 다음은 걷기, 기준은 (방향이 아니라) 기본 승인본 경로 — 정정 1건", () => {
+  it("방향 승인 → 다음은 걷기, 기준은 (방향이 아니라) 기준 자세 경로 — 정정 1건", () => {
     const c1 = charWithGenerated("base", "m.png");
     const t1 = approvalTransition(c1, "base", "base-approved.png", null);
     const c2 = applyMarkGenerated(t1.character, "directions", "d.png", DIRECTIONS_SHEET);
     const t2 = approvalTransition(c2, "directions", "dir-approved.png", DIRECTIONS_SHEET);
-    expect(t2.character.clips.directions.status).toBe("approved");
+    // (과도기) 방향 승인은 시트 경로를 뷰 4칸에 기록한다 — 칸별 크롭은 다음 카드 몫.
+    expect(t2.character.definition.views.every((v) => v.imagePath === "dir-approved.png")).toBe(true);
     expect(t2.next?.clipId).toBe("walk");
     expect(t2.next?.referencePath).toBe("base-approved.png");
   });
@@ -87,19 +87,12 @@ describe("승인 전이 — 승인 → 트리 ✓ → 다음 동작의 기준 �
     expect(t2.next?.referencePath).toBe("base-approved.png");
   });
 
-  it("기본 승인본이 없으면 기준 한 장은 비워 둔다 — canRunSteps 안내가 막는다", () => {
+  it("기준 자세가 없으면 기준 한 장은 비워 둔다 — canRunSteps 안내가 막는다", () => {
     // 기본 미승인 — 방향을 승인해도 다음은 건너뛰지 않고 기본이며 기준은 빈 값.
-    const c = charWithGenerated("directions", "d.png");
+    const c = newCharacter("기사", "p");
     const t = approvalTransition(c, "directions", "dir-approved.png", DIRECTIONS_SHEET);
     expect(t.next?.clipId).toBe("base");
     expect(t.next?.referencePath).toBeNull();
-    // 기본 칸이 망가져(승인 상태, 경로 없음) 기준이 없어도 빈 값으로 채운다.
-    const broken = charWithGenerated("base", "m.png");
-    broken.clips.base = { ...broken.clips.base, status: "approved", approvedPath: null };
-    const cd = applyMarkGenerated(broken, "directions", "d.png", DIRECTIONS_SHEET);
-    const t2 = approvalTransition(cd, "directions", "dir-ok.png", DIRECTIONS_SHEET);
-    expect(t2.next?.clipId).toBe("walk");
-    expect(t2.next?.referencePath).toBeNull();
   });
 
   it("걷기까지 승인하면 다음 동작은 없다(null)", () => {
@@ -113,25 +106,25 @@ describe("승인 전이 — 승인 → 트리 ✓ → 다음 동작의 기준 �
     expect(t3.next).toBeNull();
   });
 
-  it("없음 상태에서 승인하면 가드에 걸려 기록은 바뀌지 않는다", () => {
+  it("없음 상태의 동작에서 승인하면 가드에 걸려 기록은 바뀌지 않는다 (동작 칸 가드)", () => {
     const c = newCharacter("기사", "p");
-    const t = approvalTransition(c, "base", "x.png", null);
-    expect(t.character).toBe(c); // applyApprove 가드 — 승인 기록 없음
-    // 다음 미승인 동작은 여전히 기본 — 승인이 실패해도 '다음에 할 일'은 유효하다.
+    const t = approvalTransition(c, "walk", "x.png", null);
+    expect(t.character).toBe(c); // applyApprove 가드 — 없음→승인 금지
+    // 다음 미승인 칸은 여전히 기본 — 승인이 실패해도 '다음에 할 일'은 유효하다.
     expect(t.next).toEqual({ clipId: "base", referencePath: null });
   });
 
   it("승인 기록 속도·반복은 동작 칸의 값이다 — 미리보기 재생 상태는 승인에 안 들어간다 (정정 3건)", () => {
     // 칸 기본값(8·반복)인 채 승인 — 승인 인자에 재생 상태가 아예 없음이 계약이다.
-    const c = charWithGenerated("base", "m.png");
-    const t = approvalTransition(c, "base", "b.png", null);
-    expect(t.character.clips.base.fps).toBe(8);
-    expect(t.character.clips.base.loop).toBe("loop");
+    const c = charWithGenerated("walk", "m.png");
+    const t = approvalTransition(c, "walk", "w.png", WALK_SHEET);
+    expect(t.character.clips.walk.fps).toBe(8);
+    expect(t.character.clips.walk.loop).toBe("loop");
     // 사용자가 내보내기 섹션에서 칸 속도를 12로 고친 뒤 승인하면 12가 기록된다.
-    const c12 = applySetClipFps(charWithGenerated("base", "m.png"), "base", 12);
-    const t12 = approvalTransition(c12, "base", "b.png", null);
-    expect(t12.character.clips.base.fps).toBe(12);
-    expect(t12.character.clips.base.loop).toBe("loop");
+    const c12 = applySetClipFps(charWithGenerated("walk", "m.png"), "walk", 12);
+    const t12 = approvalTransition(c12, "walk", "w-ok.png", WALK_SHEET);
+    expect(t12.character.clips.walk.fps).toBe(12);
+    expect(t12.character.clips.walk.loop).toBe("loop");
   });
 });
 
@@ -384,18 +377,11 @@ describe("표시 유틸", () => {
   });
 });
 
-// ── 다시 그리기(부분 재생성) — 부분 프롬프트·바꾸는 정도·마스크 신선도·재승인 ──
+// ── 다시 그리기(부분 재생성) — 부분 프롬프트·바꾸는 정도·마스크 신선도 ──
+// (재승인 전이 테스트는 정의/파생 분리 카드에서 projectStore 쪽
+//  '정의 슬롯 교체' 테스트로 옮겼다 — regenApproveTransition 철수.)
 
-describe("다시 그리기 — 부분 프롬프트·바꾸는 정도·마스크 신선도·재승인 전이", () => {
-  const charWithApprovedBase = (
-    path: string,
-    fps = 6,
-    loop: "loop" | "once" | "pingpong" = "once",
-  ) => {
-    const generated = applyMarkGenerated(newCharacter("기사", "a chibi knight"), "base", "m.png", null);
-    return applyApprove(generated, "base", path, null, fps, loop);
-  };
-
+describe("다시 그리기 — 부분 프롬프트·바꾸는 정도·마스크 신선도", () => {
   it("부분 프롬프트 — 빈 칸은 캐릭터 프롬프트를 유지하고, 쓰면 전신 묘사에 부위 문구를 얹는다(실증 방식)", () => {
     expect(regenPrompt("a knight in armor", "")).toBe("a knight in armor");
     expect(regenPrompt("a knight in armor", "  ")).toBe("a knight in armor");
@@ -420,27 +406,5 @@ describe("다시 그리기 — 부분 프롬프트·바꾸는 정도·마스크 
     expect(maskIsFresh(null, "D:\작업\a.png")).toBe(false);
     expect(maskIsFresh("D:\작업\a.png", null)).toBe(false);
     expect(maskIsFresh(undefined, undefined)).toBe(false);
-  });
-
-  it("재승인 전이 (AC#3) — 승인본 위의 다시 그리기 승인은 새 승인본이 되고 속도·반복은 유지된다", () => {
-    const c0 = charWithApprovedBase("D:\작업\원본.png", 6, "once");
-    const c1 = regenApproveTransition(c0, "D:\작업\다시.png");
-    expect(c1.clips.base.status).toBe("approved");
-    expect(c1.clips.base.approvedPath).toBe("D:\작업\다시.png");
-    // 원본 승인본은 파일로 남는다 — 칸의 경로만 새 승인본으로 바뀐다.
-    expect(c1.clips.base.approvedPath).not.toBe("D:\작업\원본.png");
-    expect(c1.clips.base.fps).toBe(6);
-    expect(c1.clips.base.loop).toBe("once");
-    // 다음 동작의 기준 한 장은 곧바로 새 승인본을 본다.
-    expect(nextClipFor(c1)).toEqual({ clipId: "directions", referencePath: "D:\작업\다시.png" });
-  });
-
-  it("재승인 전이 — 만듦 상태(승인본 파일이 없어 내려간 칸)에서도 새 승인본이 된다", () => {
-    const c0 = charWithApprovedBase("D:\작업\원본.png");
-    const gen = applyMarkGenerated(c0, "base", "D:\작업\다시만듦.png", null, () => false);
-    expect(gen.clips.base.status).toBe("generated");
-    const c1 = regenApproveTransition(gen, "D:\작업\재승인.png");
-    expect(c1.clips.base.status).toBe("approved");
-    expect(c1.clips.base.approvedPath).toBe("D:\작업\재승인.png");
   });
 });

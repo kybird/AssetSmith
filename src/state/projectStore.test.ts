@@ -1,5 +1,7 @@
 // 프로젝트 데이터 계약 테스트 — 캐릭터 추가·동작 상태 전이(없음→만듦→승인)·
-// 승인 경로 기록·'파일 없음' 판정·다음 동작 찾기·저장·복원 (카드 AC #1·#2·#3).
+// 정의 슬롯(기준 자세·뷰) 승인·'파일 없음' 판정·다음 칸 찾기·저장·복원·
+// 옛(v1) 캐릭터 '기본 승인본 → 설정 v1' 승격 마이그레이션.
+// (카드 '캐릭터 데이터 재정의 — 설정(정의)과 동작(파생) 분리' AC #1·#2·#3)
 // vitest 는 node 환경(localStorage 없음) — 저장 매체는 건드리지 않고 이 파일의
 // 순수 함수(serialize/parse)와 스토어 액션으로 계약을 증명한다.
 import { beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +13,7 @@ import {
   approvedFilePath,
   BASE_SHEET,
   CLIP_CATALOG,
+  DEFAULT_CHARACTER_SPEC,
   DEFAULT_CLIP_FPS,
   DEFAULT_LOOP,
   DIRECTIONS_SHEET,
@@ -23,6 +26,7 @@ import {
   PROJECT_SAVE_VERSION,
   serializeProject,
   useProjectStore,
+  clipSlot,
   WALK_SHEET,
   type Character,
   type Clip,
@@ -33,12 +37,30 @@ const WALK_SHEET_FROM_WALK_HD = { rows: 4, cols: 4, cell: 1024 };
 const DIRECTIONS_SHEET_FROM_T4 = { rows: 4, cols: 1, cell: 1024 };
 
 function characterWith(
-  clipId: "base" | "directions" | "walk",
+  clipId: "walk" | "death" | "sit" | "lie" | "sleep" | "skill",
   patch: Partial<Clip>,
 ): Character {
   const c = newCharacter("기사", "a knight");
   c.clips[clipId] = { ...c.clips[clipId], ...patch };
   return c;
+}
+
+/// 정의 슬롯 헬퍼 — 기준 자세(옛 '기본' 승인본)를 갖은 캐릭터.
+function characterWithBasePose(basePosePath: string | null): Character {
+  const c = newCharacter("기사", "a knight");
+  return { ...c, definition: { ...c.definition, basePosePath } };
+}
+
+/// 정의 슬롯 헬퍼 — 뷰 목록 전체에 시트 경로(과도기 규약)를 갖은 캐릭터.
+function characterWithViews(sheetPath: string | null): Character {
+  const c = newCharacter("기사", "a knight");
+  return {
+    ...c,
+    definition: {
+      ...c.definition,
+      views: c.definition.views.map((v) => ({ ...v, imagePath: sheetPath })),
+    },
+  };
 }
 
 describe("동작 목록 — 기본·방향·걷기·죽기·앉기·눕기·자기·스킬 (AC #3)", () => {
@@ -107,28 +129,68 @@ describe("캐릭터 추가·삭제·이름·프롬프트 (스토어 액션)", ()
     });
   });
 
-  it("추가하면 8개 동작 칸이 모두 '없음'이고 새 캐릭터가 선택된다", () => {
+  it("추가하면 6개 동작 칸이 모두 '없음'이고 새 캐릭터가 선택된다", () => {
     const id = useProjectStore.getState().addCharacter("기사", "a knight");
     const st = useProjectStore.getState();
     expect(st.characters).toHaveLength(1);
     expect(st.characters[0].name).toBe("기사");
-    expect(st.characters[0].prompt).toBe("a knight");
+    // 옛 prompt 자리 — 설명문은 정의(definition.description)에 있다.
+    expect(st.characters[0].definition.description).toBe("a knight");
     expect(Object.keys(st.characters[0].clips).sort()).toEqual(
-      [
-        "base",
-        "death",
-        "directions",
-        "lie",
-        "sit",
-        "skill",
-        "sleep",
-        "walk",
-      ].sort(),
+      ["death", "lie", "sit", "skill", "sleep", "walk"],
     );
     for (const clip of Object.values(st.characters[0].clips)) {
       expect(clip.status).toBe("none");
     }
     expect(st.selectedCharacterId).toBe(id);
+  });
+
+  it("새 타입의 clips 에는 base·directions 키가 없다 — 정의로 흡수됐다 (AC #1)", () => {
+    const c = newCharacter("기사", "a knight");
+    // 컴파일 증거 — clips 는 Record<ClipId, Clip>(walk..skill)이라 base·directions
+    // 접근은 tsc --noEmit 이 잡는다. @ts-expect-error 로 그 오류를 증명한다.
+    // @ts-expect-error — base 는 정의(definition.basePosePath)로 흡수됐다(이 카드).
+    expect(c.clips.base).toBeUndefined();
+    // @ts-expect-error — directions 도 정의(definition.views)로 흡수됐다(이 카드).
+    expect(c.clips.directions).toBeUndefined();
+    expect(Object.keys(c.clips)).not.toContain("base");
+    expect(Object.keys(c.clips)).not.toContain("directions");
+  });
+
+  it("새 캐릭터의 정의는 설정 v1 — 뷰 슬롯·빈 팔레트·설명문·기본 규격·빈 필요 동작 목록", () => {
+    const c = newCharacter("기사", "a knight");
+    expect(c.definition.version).toBe(1);
+    expect(c.definition.basePosePath).toBeNull();
+    expect(c.definition.views.map((v) => v.view)).toEqual([
+      "front",
+      "left",
+      "right",
+      "back",
+    ]);
+    expect(c.definition.views.every((v) => v.imagePath === null)).toBe(true);
+    expect(c.definition.palette).toEqual([]);
+    expect(c.definition.description).toBe("a knight");
+    expect(c.definition.spec).toEqual(DEFAULT_CHARACTER_SPEC);
+    expect(c.definition.requiredClips).toEqual([]);
+  });
+
+  it("과도기 읽기 보기 — clipSlot 은 base·directions 를 정의에서 풀어 준다", () => {
+    const empty = newCharacter("기사", "");
+    expect(clipSlot(empty, "base")).toBeNull();
+    expect(clipSlot(empty, "directions")).toBeNull();
+    expect(clipSlot(empty, "walk")).toEqual(empty.clips.walk);
+    const withBase = characterWithBasePose("D:\\base_ok.png");
+    expect(clipSlot(withBase, "base")).toEqual({
+      status: "approved",
+      generatedPath: null,
+      approvedPath: "D:\\base_ok.png",
+      sheet: null,
+      fps: DEFAULT_CLIP_FPS,
+      loop: DEFAULT_LOOP,
+    });
+    const withViews = characterWithViews("D:\\dir_sheet.png");
+    expect(clipSlot(withViews, "directions")?.approvedPath).toBe("D:\\dir_sheet.png");
+    expect(clipSlot(withViews, "directions")?.sheet).toEqual(DIRECTIONS_SHEET);
   });
 
   it("추가하면 새 캐릭터의 '기본' 동작이 선택된다 — 앞 캐릭터의 동작 선택을 물려받지 않는다", () => {
@@ -140,13 +202,13 @@ describe("캐릭터 추가·삭제·이름·프롬프트 (스토어 액션)", ()
     expect(st.selectedClipId).toBe("base");
   });
 
-  it("이름·프롬프트를 바꾼다", () => {
+  it("이름·설명문을 바꾼다 — 설명문은 정의(definition.description)에 기록된다", () => {
     const id = useProjectStore.getState().addCharacter("기사", "a knight");
     useProjectStore.getState().renameCharacter(id, "검사");
     useProjectStore.getState().setCharacterPrompt(id, "a swordswoman");
     const c = useProjectStore.getState().characters[0];
     expect(c.name).toBe("검사");
-    expect(c.prompt).toBe("a swordswoman");
+    expect(c.definition.description).toBe("a swordswoman");
   });
 
   it("삭제하면 목록에서 사라지고, 선택된 캐릭터를 지우면 선택이 풀린다", () => {
@@ -222,15 +284,15 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
   });
 
   it("되돌림 금지 — 승인된 동작을 만듦으로 되돌리지 않는다(버리기로만)", () => {
-    const approved = characterWith("base", {
+    const approved = characterWith("walk", {
       status: "approved",
       generatedPath: "g.png",
       approvedPath: "a.png",
     });
-    const same = applyMarkGenerated(approved, "base", "new.png", null);
+    const same = applyMarkGenerated(approved, "walk", "new.png", null);
     expect(same).toBe(approved); // 아무 것도 바뀌지 않는다
-    expect(same.clips.base.status).toBe("approved");
-    expect(same.clips.base.approvedPath).toBe("a.png");
+    expect(same.clips.walk.status).toBe("approved");
+    expect(same.clips.walk.approvedPath).toBe("a.png");
   });
 
   it("승인본 파일이 없으면(파일 없음) 다시 만들 수 있다 — 보호할 승인본이 없기 때문 (정정 4건)", () => {
@@ -252,23 +314,23 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
   });
 
   it("승인본 파일이 있으면 여전히 잠겨 있다 — 잠금은 있던 승인본을 지킬 때만 작동한다", () => {
-    const approved = characterWith("base", {
+    const approved = characterWith("walk", {
       status: "approved",
       generatedPath: "g.png",
       approvedPath: "alive.png",
     });
-    const locked = applyMarkGenerated(approved, "base", "new.png", null, () => true);
+    const locked = applyMarkGenerated(approved, "walk", "new.png", null, () => true);
     expect(locked).toBe(approved);
     // 술어를 안 넘기면(기존 호출부) 보수적으로 잠근다 — 기존 계약 유지.
-    const lockedDefault = applyMarkGenerated(approved, "base", "new.png", null);
+    const lockedDefault = applyMarkGenerated(approved, "walk", "new.png", null);
     expect(lockedDefault).toBe(approved);
   });
 
-  it("없음에서 바로 승인 금지 — 전이는 없음→만듦→승인 한 길이다", () => {
+  it("없음에서 바로 승인 금지 — 전이는 없음→만듦→승인 한 길이다 (동작 칸)", () => {
     const c = newCharacter("기사", "");
-    const same = applyApprove(c, "base", "a.png", null, 8, "loop");
+    const same = applyApprove(c, "walk", "a.png", null, 8, "loop");
     expect(same).toBe(c);
-    expect(same.clips.base.status).toBe("none");
+    expect(same.clips.walk.status).toBe("none");
   });
 
   it("'준비 중' 동작(뒤의 다섯)에는 만듦·승인 기록이 생기지 않는다", () => {
@@ -279,6 +341,59 @@ describe("상태 전이 — 없음→만듦→승인, 버리기→없음 (AC #1)
       expect(approved).toBe(c);
       expect(approved.clips[id].status).toBe("none");
     }
+  });
+});
+
+describe("정의 슬롯 — 기준 자세·뷰 승인·버리기 (정의/파생 분리)", () => {
+  it("기본 승인은 정의의 기준 자세 경로를 기록한다 — clips 는 건드리지 않는다", () => {
+    const c = newCharacter("기사", "");
+    const approved = applyApprove(c, "base", "D:\\base_ok.png", null, 8, "loop");
+    expect(approved.definition.basePosePath).toBe("D:\\base_ok.png");
+    expect(approved.clips).toEqual(c.clips);
+    // 읽기 보기 — 승인본 경로가 풀린다(과도기 화면 참조).
+    expect(approvedFilePath(approved, "base")).toBe("D:\\base_ok.png");
+    expect(clipSlot(approved, "base")?.status).toBe("approved");
+  });
+
+  it("방향 승인은 뷰 목록에 기록된다 — 과도기 규약: 시트 경로를 네 칸에 임시 적는다", () => {
+    const c = newCharacter("기사", "");
+    const approved = applyApprove(c, "directions", "D:\\dir_sheet.png", DIRECTIONS_SHEET, 8, "loop");
+    expect(approved.definition.views).toHaveLength(4);
+    expect(approved.definition.views.every((v) => v.imagePath === "D:\\dir_sheet.png")).toBe(true);
+    expect(approvedFilePath(approved, "directions")).toBe("D:\\dir_sheet.png");
+  });
+
+  it("정의 슬롯은 가드가 없다 — 승인→승인 교체가 바로 된다(다시 그리기 재승인 경로)", () => {
+    const c = characterWithBasePose("D:\\원본.png");
+    const replaced = applyApprove(c, "base", "D:\\다시.png", null, 8, "loop");
+    expect(replaced.definition.basePosePath).toBe("D:\\다시.png");
+    // 다음 칸의 기준 한 장은 곧바로 새 승인본을 본다.
+    expect(nextClipFor(replaced)).toEqual({ clipId: "directions", referencePath: "D:\\다시.png" });
+    // 빈 슬롯에도 승인이 곧 기록이다(만듦 경유 없음 — 정의 기록의 성질).
+    const fresh = newCharacter("기사", "");
+    expect(applyApprove(fresh, "base", "D:\\base.png", null, 8, "loop").definition.basePosePath).toBe("D:\\base.png");
+  });
+
+  it("정의 슬롯 버리기 — 기준 자세·뷰 경로를 지운다", () => {
+    const c = characterWithBasePose("D:\\base_ok.png");
+    const cleared = applyDiscard(c, "base");
+    expect(cleared.definition.basePosePath).toBeNull();
+    expect(approvedFilePath(cleared, "base")).toBeNull();
+    const withViews = characterWithViews("D:\\dir_sheet.png");
+    const clearedViews = applyDiscard(withViews, "directions");
+    expect(clearedViews.definition.views.every((v) => v.imagePath === null)).toBe(true);
+  });
+
+  it("만듦(applyMarkGenerated)은 정의 슬롯에 기록을 남기지 않는다 — 과도기", () => {
+    const c = newCharacter("기사", "");
+    expect(applyMarkGenerated(c, "base", "D:\\draft.png", null)).toBe(c);
+    expect(applyMarkGenerated(c, "directions", "D:\\draft.png", DIRECTIONS_SHEET)).toBe(c);
+  });
+
+  it("동작 속도 기록은 정의 슬롯에 없다 — 무시한다 (과도기)", () => {
+    const c = characterWithBasePose("D:\\base_ok.png");
+    expect(applySetClipFps(c, "base", 12)).toBe(c);
+    expect(applySetClipFps(c, "directions", 12)).toBe(c);
   });
 });
 
@@ -321,24 +436,26 @@ describe("승인 경로 기록 — 스토어 액션 경유 (AC #1)", () => {
     });
   });
 
-  it("만듦→승인→버리기가 스토어에서 같게 흘러간다", () => {
+  it("만듦→승인→버리기가 스토어에서 같게 흘러간다 (방향은 정의의 뷰 목록으로)", () => {
     const id = useProjectStore.getState().addCharacter("기사", "");
     useProjectStore.getState().markGenerated(id, "directions", "D:\\out\\dir.png", DIRECTIONS_SHEET);
     expect(approvedFilePath(useProjectStore.getState().characters[0], "directions")).toBeNull();
     useProjectStore.getState().approveClip(id, "directions", "D:\\out\\dir_ok.png", DIRECTIONS_SHEET, 8, "loop");
     const c = useProjectStore.getState().characters[0];
     expect(approvedFilePath(c, "directions")).toBe("D:\\out\\dir_ok.png");
-    expect(c.clips.directions.status).toBe("approved");
+    expect(c.definition.views.every((v) => v.imagePath === "D:\\out\\dir_ok.png")).toBe(true);
     useProjectStore.getState().discardClip(id, "directions");
     expect(approvedFilePath(useProjectStore.getState().characters[0], "directions")).toBeNull();
-    expect(useProjectStore.getState().characters[0].clips.directions.status).toBe("none");
+    expect(
+      useProjectStore.getState().characters[0].definition.views.every((v) => v.imagePath === null),
+    ).toBe(true);
   });
 
   it("존재하지 않는 캐릭터 id로 액션을 눌러도 아무 일도 없다", () => {
     useProjectStore.getState().addCharacter("기사", "");
     useProjectStore.getState().approveClip("없는-id", "base", "a.png", null, 8, "loop");
     expect(useProjectStore.getState().characters).toHaveLength(1);
-    expect(useProjectStore.getState().characters[0].clips.base.status).toBe("none");
+    expect(useProjectStore.getState().characters[0].definition.basePosePath).toBeNull();
   });
 });
 
@@ -372,50 +489,72 @@ describe("'파일 없음' 판정 (AC #2)", () => {
   });
 });
 
-describe("다음 동작 찾기 — 승인본이 다음 동작의 기준 한 장이 된다", () => {
-  it("아무 것도 없으면 첫 동작(기본)이고 기준 한 장도 없다", () => {
+describe("다음 칸 찾기 — 기준 자세(정의)가 다음 동작의 기준 한 장이 된다", () => {
+  it("아무 것도 없으면 첫 칸(기본)이고 기준 한 장도 없다", () => {
     const r = nextClipFor(newCharacter("기사", ""));
     expect(r).toEqual({ clipId: "base", referencePath: null });
   });
 
-  it("기본을 승인하면 다음은 방향이고 기준 한 장은 기본 승인본이다", () => {
-    const c = characterWith("base", { status: "approved", approvedPath: "D:\\base_ok.png" });
+  it("기준 자세를 승인하면 다음은 방향이고 기준 한 장은 기준 자세 경로다", () => {
+    const c = characterWithBasePose("D:\\base_ok.png");
     expect(nextClipFor(c)).toEqual({
       clipId: "directions",
       referencePath: "D:\\base_ok.png",
     });
   });
 
-  it("기본·방향을 승인하면 다음은 걷기이고 기준은 (방향이 아니라) 기본 승인본이다 — 정정 1건", () => {
-    const c = characterWith("base", { status: "approved", approvedPath: "base.png" });
-    c.clips.directions = { ...c.clips.directions, status: "approved", approvedPath: "dir.png" };
-    expect(nextClipFor(c)).toEqual({ clipId: "walk", referencePath: "base.png" });
+  it("기준 자세·방향을 승인하면 다음은 걷기이고 기준은 (방향이 아니라) 기준 자세다 — 정정 1건", () => {
+    const c = characterWithBasePose("base.png");
+    const withViews = {
+      ...c,
+      definition: {
+        ...c.definition,
+        views: c.definition.views.map((v) => ({ ...v, imagePath: "dir.png" })),
+      },
+    };
+    expect(nextClipFor(withViews)).toEqual({ clipId: "walk", referencePath: "base.png" });
   });
 
-  it("방향 승인본(세로 시트) 경로는 어떤 동작의 기준으로도 들어가지 않는다", () => {
-    const c = characterWith("base", { status: "approved", approvedPath: "base.png" });
-    c.clips.directions = { ...c.clips.directions, status: "approved", approvedPath: "dir-sheet.png" };
+  it("방향 시트 경로는 어떤 동작의 기준으로도 들어가지 않는다", () => {
+    const c = characterWithBasePose("base.png");
+    const withViews = {
+      ...c,
+      definition: {
+        ...c.definition,
+        views: c.definition.views.map((v) => ({ ...v, imagePath: "dir-sheet.png" })),
+      },
+    };
     // 걷기의 기준도, 그 이후의 어떤 기준으로도 방향 시트 경로는 쓰이지 않는다.
-    expect(nextClipFor(c)?.referencePath).toBe("base.png");
-    c.clips.walk = { ...c.clips.walk, status: "approved", approvedPath: "walk.png" };
-    expect(nextClipFor(c)).toBeNull(); // 전부 승인 — 기준을 꺼낼 다음 동작이 없다
+    expect(nextClipFor(withViews)?.referencePath).toBe("base.png");
+    const walkDone = characterWith("walk", { status: "approved", approvedPath: "walk.png" });
+    const all = {
+      ...walkDone,
+      definition: {
+        ...walkDone.definition,
+        basePosePath: "base.png",
+        views: walkDone.definition.views.map((v) => ({ ...v, imagePath: "dir-sheet.png" })),
+      },
+    };
+    expect(nextClipFor(all)).toBeNull(); // 전부 승인 — 기준을 꺼낼 다음 칸이 없다
   });
 
-  it("기본 승인본이 없으면 기준 한 장은 비워 둔다 — canRunSteps 안내가 막는다", () => {
-    // 기본 미승인(방향만 승인) — 다음은 순서대로 기본이고, 기준은 빈 값이다.
-    const c = characterWith("directions", { status: "approved", approvedPath: "dir.png" });
+  it("기준 자세가 없으면 기준 한 장은 비워 둔다 — canRunSteps 안내가 막는다", () => {
+    // 기준 자세 미승인(방향만 승인) — 다음은 순서대로 기본이고, 기준은 빈 값이다.
+    const c = characterWithViews("dir.png");
     expect(nextClipFor(c)).toEqual({ clipId: "base", referencePath: null });
-    // 기본 칸이 승인 상태인데 경로가 없는 망가진 칸이어도 기준은 빈 값이다.
-    const broken = characterWith("base", { status: "approved", approvedPath: null });
-    expect(nextClipFor(broken)).toEqual({ clipId: "directions", referencePath: null });
   });
 
   it("기본→방향→걷기 전부 승인하면 다음은 없다(null) — '준비 중'은 절대 안 나온다", () => {
-    const c = newCharacter("기사", "");
-    for (const id of ["base", "directions", "walk"] as const) {
-      c.clips[id] = { ...c.clips[id], status: "approved", approvedPath: `${id}.png` };
-    }
-    expect(nextClipFor(c)).toBeNull();
+    const c = characterWith("walk", { status: "approved", approvedPath: "walk.png" });
+    const all = {
+      ...c,
+      definition: {
+        ...c.definition,
+        basePosePath: "base.png",
+        views: c.definition.views.map((v) => ({ ...v, imagePath: "dir.png" })),
+      },
+    };
+    expect(nextClipFor(all)).toBeNull();
   });
 });
 
@@ -448,10 +587,106 @@ describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)",
     expect(approvedFilePath(restored.characters[0], "walk")).toBe("D:\\walk_ok.png");
   });
 
-  it("저장에 버전이 찍힌다", () => {
+  it("저장에 버전이 찍힌다 — v2: 정의(설정)/동작(파생) 분리", () => {
     const parsed = JSON.parse(serializeProject(aSave())) as { version: number };
     expect(parsed.version).toBe(PROJECT_SAVE_VERSION);
-    expect(PROJECT_SAVE_VERSION).toBe(1);
+    expect(PROJECT_SAVE_VERSION).toBe(2);
+  });
+
+  it("옛 저장(v1 — 통합 Character)을 '기본 승인본 → 설정 v1'으로 승격해 복원한다 (AC #2)", () => {
+    // 살아 있는 옛 캐릭터와 같은 모양: prompt + clips{base·directions·walk·…}.
+    const legacySave = {
+      version: 1,
+      characters: [
+        {
+          id: "char-legacy-knight",
+          name: "기사",
+          prompt: "a knight in silver armor",
+          clips: {
+            base: {
+              status: "approved",
+              generatedPath: "D:\\기사\\base_gen.png",
+              approvedPath: "D:\\기사\\base_ok.png",
+              sheet: null,
+              fps: 8,
+              loop: "loop",
+            },
+            directions: {
+              status: "approved",
+              generatedPath: "D:\\기사\\dir_gen.png",
+              approvedPath: "D:\\기사\\dir_sheet.png",
+              sheet: { rows: 4, cols: 1, cell: 1024 },
+              fps: 8,
+              loop: "loop",
+            },
+            walk: {
+              status: "approved",
+              generatedPath: "D:\\기사\\walk_gen.png",
+              approvedPath: "D:\\기사\\walk_ok.png",
+              sheet: { rows: 4, cols: 4, cell: 1024 },
+              fps: 10,
+              loop: "pingpong",
+            },
+          },
+        },
+      ],
+      selectedCharacterId: "char-legacy-knight",
+      selectedClipId: "base",
+    };
+    const restored = parseProject(JSON.stringify(legacySave));
+    expect(restored.characters).toHaveLength(1);
+    const c = restored.characters[0];
+    // 기본 승인본 → 정의의 기준 자세 (설정 v1 승격).
+    expect(c.definition.version).toBe(1);
+    expect(c.definition.basePosePath).toBe("D:\\기사\\base_ok.png");
+    // 프롬프트 → 설명문(동결 문장).
+    expect(c.definition.description).toBe("a knight in silver armor");
+    // 방향 시트 → 뷰 목록 (과도기 규약: 시트 경로를 네 칸에 임시 기록).
+    expect(c.definition.views.map((v) => v.view)).toEqual(["front", "left", "right", "back"]);
+    expect(c.definition.views.every((v) => v.imagePath === "D:\\기사\\dir_sheet.png")).toBe(true);
+    // 나머지 정의 필드는 기본값 — 팔레트 비었음·기본 규격·빈 필요 동작 목록.
+    expect(c.definition.palette).toEqual([]);
+    expect(c.definition.spec).toEqual({ cell: 1024, directionCount: 4, gameSize: null });
+    expect(c.definition.requiredClips).toEqual([]);
+    // 동작 칸(파생)은 그대로 옮겨진다 — base·directions 키는 없다 (AC #1).
+    expect(approvedFilePath(c, "walk")).toBe("D:\\기사\\walk_ok.png");
+    expect(c.clips.walk.fps).toBe(10);
+    expect(c.clips.walk.loop).toBe("pingpong");
+    // clips 의 키는 walk..skill 여섯뿐 — base·directions 는 없다(삽입 순서 = CLIP_IDS).
+    expect(Object.keys(c.clips)).toEqual(["walk", "death", "sit", "lie", "sleep", "skill"]);
+    // 옛 선택("base")도 과도기 슬롯 주소로 그대로 살린다.
+    expect(restored.selectedClipId).toBe("base");
+    expect(restored.selectedCharacterId).toBe("char-legacy-knight");
+    // 승격 결과로 다음 칸 찾기가 곧바로 동작한다 — 다음은 걷기 없이 '없음'(전부 승인).
+    expect(nextClipFor(c)).toBeNull();
+  });
+
+  it("옛 캐릭터(승인본 없음)도 승격된다 — 기준 자세는 비고, 뷰·설명문은 채운다", () => {
+    const legacySave = {
+      version: 1,
+      characters: [
+        {
+          id: "char-legacy-empty",
+          name: "오니언",
+          prompt: "an onion sprite",
+          clips: {
+            base: { status: "none", generatedPath: null, approvedPath: null, sheet: null, fps: 8, loop: "loop" },
+            directions: { status: "none", generatedPath: null, approvedPath: null, sheet: null, fps: 8, loop: "loop" },
+            walk: { status: "none", generatedPath: null, approvedPath: null, sheet: null, fps: 8, loop: "loop" },
+          },
+        },
+      ],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+    };
+    const restored = parseProject(JSON.stringify(legacySave));
+    const c = restored.characters[0];
+    expect(c.definition.version).toBe(1);
+    expect(c.definition.basePosePath).toBeNull();
+    expect(c.definition.description).toBe("an onion sprite");
+    expect(c.definition.views).toHaveLength(4);
+    expect(c.definition.views.every((v) => v.imagePath === null)).toBe(true);
+    expect(c.clips.walk.status).toBe("none");
   });
 
   it("깨진 JSON이면 throw 하지 않고 빈 상태로 시작한다", () => {
@@ -472,8 +707,8 @@ describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)",
         {
           id: saved.characters[0].id,
           name: saved.characters[0].name,
-          prompt: saved.characters[0].prompt,
-          clips: { walk: saved.characters[0].clips.walk }, // 나머지 7개 누락
+          prompt: "a knight",
+          clips: { walk: saved.characters[0].clips.walk }, // 나머지 동작 누락
         },
       ],
       selectedCharacterId: saved.characters[0].id,
@@ -482,9 +717,14 @@ describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)",
     const restored = parseProject(JSON.stringify(partial));
     expect(restored.characters).toHaveLength(1);
     expect(approvedFilePath(restored.characters[0], "walk")).toBe("D:\\walk_ok.png");
-    expect(restored.characters[0].clips.base.status).toBe("none");
+    // base·directions 는 clips 키가 아니다 — 정의가 기본값으로 채워진다(승격 경로).
+    expect(restored.characters[0].definition.basePosePath).toBeNull();
+    expect(restored.characters[0].definition.description).toBe("a knight");
+    expect(restored.characters[0].definition.views).toHaveLength(4);
     expect(restored.characters[0].clips.skill.status).toBe("none");
-    expect(restored.characters[0].clips.base.fps).toBe(DEFAULT_CLIP_FPS);
+    // 누락됐던 칸은 기본값으로 채워진다 — 있는 칸(walk·fps 10)은 그대로다.
+    expect(restored.characters[0].clips.skill.fps).toBe(DEFAULT_CLIP_FPS);
+    expect(restored.characters[0].clips.walk.fps).toBe(10);
   });
 
   it("선택이 저장에 없는 캐릭터를 가리키면 선택만 풀고 내용은 살린다", () => {

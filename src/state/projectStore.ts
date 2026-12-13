@@ -1,23 +1,34 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-// 프로젝트 데이터 — 캐릭터·동작(클립) 상태와 저장·복원 (설계 §5·§9).
-// 데이터 모델: 설계 §5 의 Character·ClipId·ClipStatus. 설계 스케치의 `base` 필드는
-// clips.base 와 같은 것 — 이중 필드는 두지 않는다. 액션 계약(카드 지시서)에 따라
-// 만듦 처리의 '생성 결과 경로'를 기록할 자리 generatedPath 를 하나 더 둔다.
+// 프로젝트 데이터 — 캐릭터 정의(설정)·동작(파생) 상태와 저장·복원.
+// 데이터 모델 — 'UI 창조적 파괴 설계' §2 (docs/plans/2026-12-13_ui-creative-destruction-design.md,
+// 카드 '캐릭터 데이터 재정의 — 설정(정의)과 동작(파생) 분리'):
+//   CharacterDefinition = 캐릭터 정의(설정) — 뿌리. 기준 자세 경로·뷰 목록·색 팔레트·
+//     설명문·규격·필요 동작 목록·버전.
+//   Clip = 동작(파생) — 정의가 아니다. 정의의 뷰 크롭+설명문을 참조해 파생된다.
+// 옛 clips 의 base·directions 는 정의로 흡수됐다 — 새 타입의 clips 에는 그 키가 없다.
+// 과도기: 화면(트리·인스펙터·생성 흐름)은 아직 8-칸 주소 체계(ClipSlotId)를 쓴다 —
+// clipSlot() 이 base·directions 를 정의에서 파생한 읽기 보기로 풀어 준다. 주소 체계
+// 교체는 다음 카드('선택 기반 인스펙터 껍데기') 몫이다.
 // 저장 매체: zustand persist + localStorage 키 `studio.project` — 방식은
 // workStore.ts·uiStore.ts 와 같다. vitest(node, localStorage 없음)는 이 파일의
-// 순수 함수(serialize/parse·상태 전이)로 계약을 검증한다.
+// 순수 함수(serialize/parse·상태 전이·마이그레이션)로 계약을 검증한다.
 
+/// 동작(파생) id — 정의에서 파생되는 동작 칸. base·directions 는 정의로 흡수됐다
+/// (이 카드) — clips 의 키에서 뺐다.
 export type ClipId =
-  | "base"
-  | "directions"
   | "walk"
   | "death"
   | "sit"
   | "lie"
   | "sleep"
   | "skill";
+
+/// 동작 칸 주소(과도기) — 화면이 아직 base·directions 를 칸으로 부르는 주소 체계.
+/// base·directions 는 clips 가 아니라 정의 슬롯으로 간다(applyApprove·clipSlot).
+/// 다음 카드가 선택 모델을 갈아낼 때 이 타입도 정리된다.
+export type ClipSlotId = "base" | "directions" | ClipId;
 
 export type ClipStatus = "none" | "generated" | "approved";
 
@@ -39,10 +50,68 @@ export type Clip = {
   loop: LoopMode;
 };
 
+// ---------------------------------------------------------------------------
+// 캐릭터 정의(설정) — 뿌리. 동작(clips)은 이 정의에서 파생된다 (설계 §2).
+// ---------------------------------------------------------------------------
+
+/// 뷰 이름 — 정의의 방향 뷰 칸. 뒷단 순서(t4.rs DIRECTIONS_ALL·studioLogic
+/// DIRECTION_STATE_NAMES)와 같다: 앞·왼·오른·뒤.
+export type ViewName = "front" | "left" | "right" | "back";
+
+export const VIEW_ORDER: ViewName[] = ["front", "left", "right", "back"];
+
+/// 정의의 방향 뷰 한 칸 — 그 방향의 그림 경로. 규격의 방향 수가 목록 길이를 정한다.
+export type CharacterView = { view: ViewName; imagePath: string | null };
+
+/// 캐릭터 규격 — 셀·방향 수·게임 크기 (설계 §2). 방향 수가 뷰 목록 길이를 정한다.
+export type CharacterSpec = {
+  /// 시트 셀 한 변(생성 해상도) — 기본 1024(t4.rs·walk_cnet.rs 계약).
+  cell: number;
+  /// 방향 수 — 4(앞·왼·오른·뒤). 좌우 뒤집기 2는 나중 값이다.
+  directionCount: number;
+  /// 게임 크기(미리보기·PPU 목표) — ③ 확정 단계에서 정한다. 미정이면 null.
+  gameSize: number | null;
+};
+
+export const DEFAULT_CHARACTER_SPEC: CharacterSpec = {
+  cell: 1024,
+  directionCount: 4,
+  gameSize: null,
+};
+
+/// 규격이 정하는 기본 뷰 슬롯 — imagePath 는 전부 비어 있다(생성 전).
+export function defaultViews(spec: CharacterSpec): CharacterView[] {
+  const n = Number.isInteger(spec.directionCount) && spec.directionCount > 0
+    ? Math.min(spec.directionCount, VIEW_ORDER.length)
+    : VIEW_ORDER.length;
+  return VIEW_ORDER.slice(0, n).map((view) => ({ view, imagePath: null }));
+}
+
+/// 캐릭터 정의(설정) — 뿌리. 설정을 고치면 version 이 올라간다(v1 → v2, …).
+export type CharacterDefinition = {
+  /// 기준 자세 승인본 경로 — 옛 clips.base 의 승인본을 흡수했다.
+  /// 다음 동작(방향·걷기)의 기준 한 장이기도 하다.
+  basePosePath: string | null;
+  /// 방향 뷰 목록 — 규격의 방향 수가 정한다(기본 앞·왼·오른·뒤).
+  views: CharacterView[];
+  /// 색 팔레트(확정 시 고정) — HEX 색 문자열 목록. 비었으면 아직 확정 전.
+  palette: string[];
+  /// 설명문(동결 문장) — 모든 생성에 붙는다. 옛 prompt 를 승격했다.
+  description: string;
+  /// 규격(셀·방향 수·게임 크기).
+  spec: CharacterSpec;
+  /// 필요 동작 목록 — ④ 동작 단계에서 여기 체크한 것만 칸을 만든다(설계 §1).
+  requiredClips: ClipId[];
+  /// 설정 버전 — 생성·승격 시 v1. 설정을 고치면 v2(확정 카드가 올린다).
+  version: number;
+};
+
 export type Character = {
   id: string;
   name: string;
-  prompt: string;
+  /// 정의(설정) — 뿌리. 설명문·팔레트·규격·필요 동작 목록·버전.
+  definition: CharacterDefinition;
+  /// 동작(파생) — 정의가 아니다. base·directions 키는 없다(정의로 흡수 — 이 카드).
   clips: Record<ClipId, Clip>;
 };
 
@@ -152,9 +221,11 @@ function coerceKindItems(raw: unknown): KindItem[] {
   return out;
 }
 
-/// 동작 목록 — 순서가 곧 작업 순서다: 기본→방향→걷기. 뒤의 다섯은 '준비 중'
+/// 동작(칸 주소) 목록 — 순서가 곧 작업 순서다: 기본→방향→걷기. 뒤의 다섯은 '준비 중'
 /// (ready: false) — 만듦·승인 기록이 생기지 않게 가드한다 (카드 AC #3).
-export type ClipInfo = { id: ClipId; label: string; ready: boolean };
+/// (과도기) id 는 ClipSlotId — 기본·방향은 정의 슬롯 주소다. 트리 목록 구조는
+/// 다음 카드('선택 기반 인스펙터 껍데기')가 갈아낸다.
+export type ClipInfo = { id: ClipSlotId; label: string; ready: boolean };
 
 export const CLIP_CATALOG: ClipInfo[] = [
   { id: "base", label: "기본", ready: true },
@@ -167,18 +238,29 @@ export const CLIP_CATALOG: ClipInfo[] = [
   { id: "skill", label: "스킬", ready: false },
 ];
 
-export const CLIP_IDS: ClipId[] = CLIP_CATALOG.map((c) => c.id);
+/// 동작 칸 키 — clips 레코드의 실제 키 목록(base·directions 제외 — 정의로 흡수).
+export const CLIP_IDS: ClipId[] = [
+  "walk",
+  "death",
+  "sit",
+  "lie",
+  "sleep",
+  "skill",
+];
 
-/// 만듦·승인이 실제로 일어나는 동작만 — 순서가 곧 기준 한 장 전달 순서다.
-export const READY_CLIP_ORDER: ClipId[] = CLIP_CATALOG
+/// 칸 주소 전체 — 트리 표시·승인본 존재 확인 등 화면 순회가 쓴다(과도기).
+export const CLIP_SLOT_IDS: ClipSlotId[] = CLIP_CATALOG.map((c) => c.id);
+
+/// 만듦·승인이 실제로 일어나는 칸만 — 순서가 곧 기준 한 장 전달 순서다.
+export const READY_CLIP_ORDER: ClipSlotId[] = CLIP_CATALOG
   .filter((c) => c.ready)
   .map((c) => c.id);
 
-export function isClipReady(id: ClipId): boolean {
+export function isClipReady(id: ClipSlotId): boolean {
   return CLIP_CATALOG.find((c) => c.id === id)?.ready ?? false;
 }
 
-export function clipLabel(id: ClipId): string {
+export function clipLabel(id: ClipSlotId): string {
   return CLIP_CATALOG.find((c) => c.id === id)?.label ?? id;
 }
 
@@ -210,7 +292,7 @@ export const DIRECTIONS_SHEET: SheetSpec = { rows: 4, cols: 1, cell: 1024 };
 export const BASE_SHEET: SheetSpec | null = null;
 
 /// 동작별 기본 시트 규격 — 만듦 처리가 규격을 따로 안 적어줄 때의 기본값.
-export function defaultSheetFor(id: ClipId): SheetSpec | null {
+export function defaultSheetFor(id: ClipSlotId): SheetSpec | null {
   if (id === "base") return BASE_SHEET;
   if (id === "directions") return DIRECTIONS_SHEET;
   if (id === "walk") return WALK_SHEET;
@@ -251,8 +333,50 @@ function makeCharacterId(): string {
   return `char-${crypto.randomUUID()}`;
 }
 
-export function newCharacter(name: string, prompt: string): Character {
-  return { id: makeCharacterId(), name, prompt, clips: emptyClips() };
+/// 새 캐릭터 — 정의(설정 v1: 기본 뷰 슬롯·빈 팔레트·설명문)와 빈 동작 칸.
+export function newCharacter(name: string, description: string): Character {
+  return {
+    id: makeCharacterId(),
+    name,
+    definition: {
+      basePosePath: null,
+      views: defaultViews(DEFAULT_CHARACTER_SPEC),
+      palette: [],
+      description,
+      spec: { ...DEFAULT_CHARACTER_SPEC },
+      requiredClips: [],
+      version: 1,
+    },
+    clips: emptyClips(),
+  };
+}
+
+/// 동작 칸 보기(과도기 호환) — base·directions 를 정의에서 파생한 읽기 전용 칸으로
+/// 풀어 준다. 화면(트리·뷰포트·인스펙터)이 아직 8-칸 주소로 승인본 경로·시트 규격을
+/// 읽는 자리를 채운다. **이 보기가 다음 카드('선택 기반 인스펙터 껍데기'·'뷰포트 =
+/// 설정 시트')가 갈아낼 화면 참조부다** — 여기서 구조를 늘리지 않는다.
+/// - base: 정의의 기준 자세(승인본) — 승인 상태 하나뿐이다(만듦 중간 상태는 정의에 없다).
+/// - directions: 뷰 목록에서 처음 채워진 경로 — 과도기엔 시트 경로가 네 칸에 들어 있다.
+export function clipSlot(character: Character, id: ClipSlotId): Clip | null {
+  const pseudoApproved = (path: string, sheet: SheetSpec | null): Clip => ({
+    status: "approved",
+    generatedPath: null,
+    approvedPath: path,
+    sheet,
+    fps: DEFAULT_CLIP_FPS,
+    loop: DEFAULT_LOOP,
+  });
+  if (id === "base") {
+    const p = character.definition.basePosePath;
+    return p === null ? null : pseudoApproved(p, BASE_SHEET);
+  }
+  if (id === "directions") {
+    const p =
+      character.definition.views.find((v) => v.imagePath !== null)?.imagePath ??
+      null;
+    return p === null ? null : pseudoApproved(p, DIRECTIONS_SHEET);
+  }
+  return character.clips[id] ?? null;
 }
 
 /// 동작 칸을 꺼낸다 — 없는 동작이면 null (가드의 기본 재료).
@@ -270,14 +394,17 @@ function withClip(character: Character, clipId: ClipId, clip: Clip): Character {
 /// 만듦 상태에서 다시 만들면(재생성) 경로·규격을 덮어쓴다 — 아직 승인 전이라 허용.
 /// 예외(정정 4건): 승인 상태여도 승인본 파일이 실제로 없으면('파일 없음') 보호할
 /// 승인본이 없으므로 다시 만들 수 있다 — fileExists 술어를 넘긴 호출부만 이
-/// 예외를 얻는다(미주입은 보수적으로 잠근다 — 기존 계약 유지).
+/// 예외를 얻는다(미주입은 보수적으로 잠긴다 — 기존 계약 유지).
+/// (과도기) base·directions 는 정의 슬롯이라 만듦(미승인) 기록 자리가 없다 —
+/// 승인 시 정의에 바로 기록된다. 만듦 흐름 재건은 다음 카드 몫.
 export function applyMarkGenerated(
   character: Character,
-  clipId: ClipId,
+  clipId: ClipSlotId,
   generatedPath: string,
   sheet: SheetSpec | null,
   fileExists?: (path: string) => boolean,
 ): Character {
+  if (clipId === "base" || clipId === "directions") return character;
   const clip = clipOf(character, clipId);
   if (!clip || !isClipReady(clipId)) return character;
   if (clip.status === "approved") {
@@ -304,14 +431,37 @@ export function applyMarkGenerated(
 /// fps·loop 에는 **동작 칸의 값**을 넘긴다(정정 3건) — 뷰포트 재생 상태는
 /// 미리보기 전용이라 승인 순간 값으로 기록하면 안 된다.
 /// 가드: 없음에서 바로 승인 금지(전이는 없음→만듦→승인), '준비 중' 동작 금지.
+/// (과도기) 정의 슬롯은 가드가 없다 — 승인이 곧 정의 기록이고, 승인→승인 교체
+/// (다시 그리기 재승인)가 같은 길을 쓴다:
+/// - base → definition.basePosePath (기준 자세 경로).
+/// - directions → 뷰 목록 전체에 시트 경로를 임시 기록(칸별 크롬은 '뷰포트 =
+///   설정 시트' 카드 몫 — 마이그레이션도 같은 규약).
 export function applyApprove(
   character: Character,
-  clipId: ClipId,
+  clipId: ClipSlotId,
   approvedPath: string,
   sheet: SheetSpec | null,
   fps: number,
   loop: LoopMode,
 ): Character {
+  if (clipId === "base") {
+    return {
+      ...character,
+      definition: { ...character.definition, basePosePath: approvedPath },
+    };
+  }
+  if (clipId === "directions") {
+    return {
+      ...character,
+      definition: {
+        ...character.definition,
+        views: character.definition.views.map((v) => ({
+          ...v,
+          imagePath: approvedPath,
+        })),
+      },
+    };
+  }
   const clip = clipOf(character, clipId);
   if (!clip || !isClipReady(clipId) || clip.status !== "generated") return character;
   return withClip(character, clipId, {
@@ -325,8 +475,23 @@ export function applyApprove(
 }
 
 /// 버리기 — 만듦·승인 모두 여기로만 내려온다: 어떤 상태든 없음(빈 칸)으로.
-/// 가드: '준비 중' 동작은 버릴 것이 없다.
-export function applyDiscard(character: Character, clipId: ClipId): Character {
+/// 가드: '준비 중' 동작은 버릴 것이 없다. 정의 슬롯(base·directions)은 경로를 지운다.
+export function applyDiscard(character: Character, clipId: ClipSlotId): Character {
+  if (clipId === "base") {
+    return {
+      ...character,
+      definition: { ...character.definition, basePosePath: null },
+    };
+  }
+  if (clipId === "directions") {
+    return {
+      ...character,
+      definition: {
+        ...character.definition,
+        views: character.definition.views.map((v) => ({ ...v, imagePath: null })),
+      },
+    };
+  }
   const clip = clipOf(character, clipId);
   if (!clip || !isClipReady(clipId) || clip.status === "none") return character;
   return withClip(character, clipId, emptyClip());
@@ -336,11 +501,13 @@ export function applyDiscard(character: Character, clipId: ClipId): Character {
 /// 유일한 출처는 이 동작 칸이다. 뷰포트·타임라인의 재생 속도는 미리보기 전용이라
 /// 승인에 들어가지 않는다. 계약: 정수·최소 1 — 그 밖의 입력(0·음수·소수·NaN)은
 /// 클램프하지 않고 무시한다(현재 값 유지, loud reject는 화면 안내가 담당).
+/// (과도기) 정의 슬롯(base·directions)에는 속도 자리가 없다 — 무시한다.
 export function applySetClipFps(
   character: Character,
-  clipId: ClipId,
+  clipId: ClipSlotId,
   fps: number,
 ): Character {
+  if (clipId === "base" || clipId === "directions") return character;
   const clip = clipOf(character, clipId);
   if (!clip || !Number.isFinite(fps) || !Number.isInteger(fps) || fps < 1) {
     return character;
@@ -349,11 +516,12 @@ export function applySetClipFps(
 }
 
 /// 승인본 파일 경로 — 승인 전이면 null (workStore.masterPathFor 와 같은 역할).
+/// (과도기) base·directions 는 정의에서 풀어 읽는다(clipSlot).
 export function approvedFilePath(
   character: Character,
-  clipId: ClipId,
+  clipId: ClipSlotId,
 ): string | null {
-  return character.clips[clipId]?.approvedPath ?? null;
+  return clipSlot(character, clipId)?.approvedPath ?? null;
 }
 
 /// '파일 없음' 판정 (카드 AC #2) — 승인 상태인데 승인본 파일이 실제로 없을 때
@@ -369,21 +537,19 @@ export function isApprovedFileMissing(
   return !fileExists(clip.approvedPath);
 }
 
-/// 다음 동작 찾기 (카드 지시서) — 아직 승인 안 된 첫 동작을 기본→방향→걷기
-/// 순서로 돌려주고, 기준 한 장(referencePath)은 **항상 '기본' 승인본 경로**다
-/// (정정 1건 — 설계 §4.3): 방향·걷기 만들기는 둘 다 기본 한 장을 받는 구조라
-///(t4·t5 의 마스터 스틸 입력), 바로 앞 동작(방향 시트 등)의 승인본을 넘기면
-/// 잘못된 결과가 나온다. 기본이 아직 승인되지 않았으면 기준은 비워 둔다 —
-/// canRunSteps 안내가 생성을 막는다. 전부 승인됐으면 null. '준비 중' 동작은
-/// 절대 돌려주지 않는다.
+/// 다음 칸 찾기 (카드 지시서) — 아직 승인 안 된 첫 칸을 기본→방향→걷기 순서로
+/// 돌려주고, 기준 한 장(referencePath)은 **항상 정의의 기준 자세(옛 '기본' 승인본)
+/// 경로**다 (정정 1건 — 설계 §4.3): 방향·걷기 만들기는 둘 다 기본 한 장을 받는 구조라
+///(t4·t5 의 마스터 스틸 입력), 바로 앞 칸(방향 시트 등)의 승인본을 넘기면
+/// 잘못된 결과가 나온다. 기준 자세가 아직 없으면 기준은 비워 둔다 —
+/// canRunSteps 안내가 생성을 막는다. 전부 승인됐으면 null. '준비 중' 칸은
+/// 절대 돌려주지 않는다. (과도기) 승인 여부는 clipSlot 보기로 판정한다.
 export function nextClipFor(
   character: Character,
-): { clipId: ClipId; referencePath: string | null } | null {
-  const base = character.clips.base;
-  const baseReference =
-    base && base.status === "approved" ? base.approvedPath : null;
+): { clipId: ClipSlotId; referencePath: string | null } | null {
+  const baseReference = character.definition.basePosePath;
   for (const id of READY_CLIP_ORDER) {
-    if (character.clips[id].status !== "approved") {
+    if (clipSlot(character, id)?.status !== "approved") {
       return { clipId: id, referencePath: baseReference };
     }
   }
@@ -394,18 +560,20 @@ export function nextClipFor(
 // 저장·복원 — 버전을 찍고, 실패하면 빈 상태로 시작한다 (앱이 안 켜지는 일 금지).
 // ---------------------------------------------------------------------------
 
-export const PROJECT_SAVE_VERSION = 1;
+/// 저장 버전 — v2: 캐릭터 정의(설정)/동작(파생) 분리(이 카드). v1: base·directions
+/// 가 clips 에 함께 있던 통합 Character. v1 저장은 버리지 않고 읽어 승격한다
+/// (localStorage 에 살아 있는 캐릭터 5개 — 기사·궁수·마법사·용사·오니언 — 보존).
+export const PROJECT_SAVE_VERSION = 2;
 
 /// 저장 스키마 — localStorage 키 `studio.project` 에 들어가는 모양:
-/// { version: 1, characters: Character[], selectedCharacterId: string | null,
-///   selectedClipId: ClipId, kindItems: KindItem[] }
-/// kindItems 는 종류 패널화 카드에서 추가 — 옛 저장(v1)엔 없으므로 빈 목록으로
-/// 채워 복원한다(버전을 2로 올리면 캐릭터 데이터가 통째로 버려진다 — 금지).
+/// { version: 2, characters: Character[], selectedCharacterId: string | null,
+///   selectedClipId: ClipSlotId, kindItems: KindItem[] }
+/// selectedClipId 는 과도기 8-칸 주소(ClipSlotId) — 옛 저장의 "base"도 유효하다.
 export type ProjectSave = {
   version: number;
   characters: Character[];
   selectedCharacterId: string | null;
-  selectedClipId: ClipId;
+  selectedClipId: ClipSlotId;
   kindItems: KindItem[];
 };
 
@@ -454,21 +622,136 @@ function coerceClip(raw: unknown): Clip {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 마이그레이션 — 옛(v1) 캐릭터를 '기본 승인본 → 설정 v1'으로 승격한다 (카드 지시서).
+// localStorage 에 살아 있는 5개 캐릭터(기사·궁수·마법사·용사·오니언)가 대상.
+//   clips.base 승인본 → definition.basePosePath (기준 자세)
+//   clips.directions 승인본(시트 1장) → 뷰 4칸에 시트 경로를 임시 기록
+//     (칸별 크롬은 '뷰포트 = 설정 시트' 카드 몫 — 승인 경로(applyApprove)와 같은 규약)
+//   prompt → definition.description (설명문)
+//   나머지 정의 필드(팔레트·규격·필요 동작 목록)는 기본값, version 은 1
+//   동작 칸(walk..skill)은 그대로 옮긴다 — 파생 상태 보존
+// ---------------------------------------------------------------------------
+
+function isViewName(value: unknown): value is ViewName {
+  return typeof value === "string" && VIEW_ORDER.includes(value as ViewName);
+}
+
+function coerceSpec(raw: unknown): CharacterSpec | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const cell = typeof r.cell === "number" && r.cell > 0 ? r.cell : null;
+  const directionCount =
+    typeof r.directionCount === "number" && r.directionCount > 0
+      ? r.directionCount
+      : null;
+  if (cell === null || directionCount === null) return null;
+  return {
+    cell,
+    directionCount,
+    gameSize:
+      typeof r.gameSize === "number" && r.gameSize > 0 ? r.gameSize : null,
+  };
+}
+
+function coerceViews(raw: unknown): CharacterView[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: CharacterView[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    if (!isViewName(r.view)) continue;
+    out.push({
+      view: r.view,
+      imagePath: typeof r.imagePath === "string" ? r.imagePath : null,
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function coerceStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === "string");
+}
+
+function coerceRequiredClips(raw: unknown): ClipId[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isClipId);
+}
+
+/// 정의 닦기 — 새(v2) 저장의 definition 은 그대로 닦고, 옛(v1) 캐릭터는 legacy
+/// 필드로 승격한다. 어느 쪽이든 같은 모양으로 수렴한다(멱등 — 재복원에도 안전).
+function coerceDefinition(
+  raw: unknown,
+  legacy: {
+    prompt: string;
+    baseApprovedPath: string | null;
+    directionsApprovedPath: string | null;
+  },
+): CharacterDefinition {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const spec = coerceSpec(r.spec) ?? { ...DEFAULT_CHARACTER_SPEC };
+  const saved = coerceViews(r.views);
+  const views =
+    saved ??
+    (legacy.directionsApprovedPath !== null
+      ? defaultViews(spec).map((v) => ({
+          ...v,
+          imagePath: legacy.directionsApprovedPath,
+        }))
+      : defaultViews(spec));
+  const version =
+    typeof r.version === "number" &&
+    Number.isInteger(r.version) &&
+    r.version >= 1
+      ? r.version
+      : 1;
+  return {
+    basePosePath:
+      typeof r.basePosePath === "string"
+        ? r.basePosePath
+        : legacy.baseApprovedPath,
+    views,
+    palette: coerceStringList(r.palette),
+    description:
+      typeof r.description === "string" ? r.description : legacy.prompt,
+    spec,
+    requiredClips: coerceRequiredClips(r.requiredClips),
+    version,
+  };
+}
+
 function coerceCharacter(raw: unknown): Character | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== "string" || r.id === "") return null;
+  // 동작 칸 — 옛(v1) 저장의 base·directions 는 아래에서 정의로 흡수되고
+  // clips 에는 walk..skill 만 옮긴다(새 타입의 clips 에 그 키는 없다 — 카드 AC #1).
+  const savedClips =
+    typeof r.clips === "object" && r.clips !== null
+      ? (r.clips as Record<string, unknown>)
+      : {};
   const clips = emptyClips();
-  if (typeof r.clips === "object" && r.clips !== null) {
-    const saved = r.clips as Record<string, unknown>;
-    for (const id of CLIP_IDS) {
-      if (id in saved) clips[id] = coerceClip(saved[id]);
-    }
+  for (const id of CLIP_IDS) {
+    if (id in savedClips) clips[id] = coerceClip(savedClips[id]);
   }
+  const legacy = {
+    prompt: typeof r.prompt === "string" ? r.prompt : "",
+    baseApprovedPath:
+      typeof (savedClips.base as Record<string, unknown> | undefined)
+        ?.approvedPath === "string"
+        ? (savedClips.base as Record<string, unknown>).approvedPath as string
+        : null,
+    directionsApprovedPath:
+      typeof (savedClips.directions as Record<string, unknown> | undefined)
+        ?.approvedPath === "string"
+        ? (savedClips.directions as Record<string, unknown>).approvedPath as string
+        : null,
+  };
   return {
     id: r.id,
     name: typeof r.name === "string" ? r.name : "",
-    prompt: typeof r.prompt === "string" ? r.prompt : "",
+    definition: coerceDefinition(r.definition, legacy),
     clips,
   };
 }
@@ -487,20 +770,26 @@ function isClipId(value: unknown): value is ClipId {
   return typeof value === "string" && CLIP_IDS.includes(value as ClipId);
 }
 
+function isClipSlotId(value: unknown): value is ClipSlotId {
+  return value === "base" || value === "directions" || isClipId(value);
+}
+
 /// 복원 — 어디서 깨져도 빈 상태(또는 부분 복원)를 돌려준다. throw 하지 않는다.
+/// 저장 버전은 v1(옛 통합 Character — 승격해 읽음)과 v2(현재)를 받고, 모르는
+/// 버전은 빈 상태로 시작한다.
 export function parseProject(json: string): ProjectSave {
   const empty = emptyProjectSave();
   try {
     const raw = JSON.parse(json) as Record<string, unknown>;
     if (raw === null || typeof raw !== "object") return empty;
-    if (raw.version !== PROJECT_SAVE_VERSION) return empty; // 모르는 버전 — 빈 상태
+    if (raw.version !== PROJECT_SAVE_VERSION && raw.version !== 1) return empty; // 모르는 버전 — 빈 상태
     const characters = coerceCharacters(raw.characters);
     const selectedCharacterId =
       typeof raw.selectedCharacterId === "string" &&
       characters.some((c) => c.id === raw.selectedCharacterId)
         ? raw.selectedCharacterId
         : null;
-    const selectedClipId = isClipId(raw.selectedClipId)
+    const selectedClipId = isClipSlotId(raw.selectedClipId)
       ? raw.selectedClipId
       : empty.selectedClipId;
     const kindItems = coerceKindItems(raw.kindItems);
@@ -517,32 +806,35 @@ export function parseProject(json: string): ProjectSave {
 type ProjectState = {
   characters: Character[];
   selectedCharacterId: string | null;
-  selectedClipId: ClipId;
+  /// (과도기) 8-칸 주소 — 옛 저장의 "base" 선택도 유효하다. 다음 카드가 선택 모델을
+  /// 갈아낼 때 ClipId 로 정리된다.
+  selectedClipId: ClipSlotId;
   /// 종류별 항목(아이콘·타일·텍스처·VFX) — 트리 목록. 순서 = 만든 순서.
   kindItems: KindItem[];
   addCharacter: (name: string, prompt: string) => string;
   removeCharacter: (id: string) => void;
   renameCharacter: (id: string, name: string) => void;
+  /// 설명문 기록 — 정의(definition.description)에 쓴다(옛 prompt 자리).
   setCharacterPrompt: (id: string, prompt: string) => void;
   markGenerated: (
     characterId: string,
-    clipId: ClipId,
+    clipId: ClipSlotId,
     generatedPath: string,
     sheet: SheetSpec | null,
     fileExists?: (path: string) => boolean,
   ) => void;
   approveClip: (
     characterId: string,
-    clipId: ClipId,
+    clipId: ClipSlotId,
     approvedPath: string,
     sheet: SheetSpec | null,
     fps: number,
     loop: LoopMode,
   ) => void;
-  setClipFps: (characterId: string, clipId: ClipId, fps: number) => void;
-  discardClip: (characterId: string, clipId: ClipId) => void;
+  setClipFps: (characterId: string, clipId: ClipSlotId, fps: number) => void;
+  discardClip: (characterId: string, clipId: ClipSlotId) => void;
   selectCharacter: (id: string | null) => void;
-  selectClip: (clipId: ClipId) => void;
+  selectClip: (clipId: ClipSlotId) => void;
   /// 종류 항목 추가 — 새 항목 id 를 돌려준다.
   addKindItem: (entry: {
     kind: AssetKindId;
@@ -589,7 +881,9 @@ export const useProjectStore = create<ProjectState>()(
       setCharacterPrompt: (id, prompt) =>
         set((st) => ({
           characters: st.characters.map((c) =>
-            c.id === id ? { ...c, prompt } : c,
+            c.id === id
+              ? { ...c, definition: { ...c.definition, description: prompt } }
+              : c,
           ),
         })),
       markGenerated: (characterId, clipId, generatedPath, sheet, fileExists) =>
@@ -639,8 +933,13 @@ export const useProjectStore = create<ProjectState>()(
         selectedClipId: st.selectedClipId,
         kindItems: st.kindItems,
       }),
+      // 저장 버전이 달라도 버리지 않는다 — 옛 저장(v1, base·directions 가 clips 에
+      // 있던 통합 Character)도 통과시킨다. 실제 승격('기본 승인본 → 설정 v1')은
+      // 아래 merge 의 coerceCharacters 가 한다 (카드 지시서 — 캐릭터 5개 보존).
+      migrate: (persisted) => persisted as ProjectSave,
       // 저장된 모양을 그대로 믿지 않고 coerce로 닦는다 — 반쯤 깨진 옛 저장도
-      // 빈 칸으로 채워 복원하고, 완전히 깨졌으면 빈 상태로 시작한다.
+      // 빈 칸으로 채워 복원하고, 완전히 깨졌으면 빈 상태로 시작한다. 옛(v1)
+      // 캐릭터는 같은 경로에서 새 모양으로 승격된다(멱등 — 재복원에도 안전).
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<ProjectSave>;
         const characters = coerceCharacters(p.characters);
@@ -649,7 +948,7 @@ export const useProjectStore = create<ProjectState>()(
           characters.some((c) => c.id === p.selectedCharacterId)
             ? p.selectedCharacterId
             : null;
-        const selectedClipId = isClipId(p.selectedClipId)
+        const selectedClipId = isClipSlotId(p.selectedClipId)
           ? p.selectedClipId
           : current.selectedClipId;
         return {

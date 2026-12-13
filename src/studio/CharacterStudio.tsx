@@ -37,12 +37,16 @@ import {
   type ViewOptions,
 } from "./playback";
 import {
-  CLIP_IDS,
+  CLIP_SLOT_IDS,
+  DEFAULT_CLIP_FPS,
+  DEFAULT_LOOP,
   DIRECTIONS_SHEET,
   WALK_SHEET,
   clipLabel,
+  clipSlot,
+  emptyClip,
   useProjectStore,
-  type ClipId,
+  type ClipSlotId,
 } from "../state/projectStore";
 import {
   approvalTransition,
@@ -58,7 +62,6 @@ import {
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   referenceFillMessage,
-  regenApproveTransition,
   regenDenoise,
   regenPrompt,
   t4ProgressText,
@@ -205,8 +208,9 @@ type StudioApi = {
   selectCandidate: (id: string | null) => void;
   // 프로젝트 데이터(projectStore 위임)
   character: ReturnType<typeof useProjectStore.getState>["characters"][number] | null;
-  clipId: ClipId;
-  selectClip: (id: ClipId) => void;
+  /// (과도기) 8-칸 주소 — base·directions 는 정의 슬롯이다(clipSlot 보기).
+  clipId: ClipSlotId;
+  selectClip: (id: ClipSlotId) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
   addCharacter: (name: string) => void;
@@ -268,7 +272,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     [characters, selectedCharacterId],
   );
   const clipId = selectedClipId;
-  const clip = character ? character.clips[clipId] ?? null : null;
+  // (정의/파생 분리 — 과도기) base·directions 는 정의에서 풀어 읽는다(clipSlot 보기).
+  // 이 컨테이너의 만들기·승인 흐름 재건은 다음 카드('선택 기반 인스펙터 껍데기') 몫.
+  const clip = character ? clipSlot(character, clipId) : null;
   const clipKey = character ? `${character.id}:${clipId}` : "";
 
   // 재생·보기 상태 — 부모(이 컨테이너)만이 갖는다.
@@ -387,9 +393,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       setPlayback(initialPlayback(0));
       return;
     }
-    setPlayback(initialPlaybackFor(ch.clips[clipId]));
+    setPlayback(initialPlaybackFor(clipSlot(ch, clipId) ?? emptyClip()));
     if (clipId === "directions" || clipId === "walk") {
-      const def = ch.clips.base.approvedPath ?? "";
+      const def = ch.definition.basePosePath ?? "";
       const key = `${ch.id}:${clipId}`;
       setReferenceMap((m) => ((m[key] ?? "").trim() === "" && def !== "" ? { ...m, [key]: def } : m));
     }
@@ -438,8 +444,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     let live = true;
     (async () => {
       for (const ch of characters) {
-        for (const id of CLIP_IDS) {
-          const p = ch.clips[id]?.approvedPath;
+        for (const id of CLIP_SLOT_IDS) {
+          const p = clipSlot(ch, id)?.approvedPath;
           if (!p || verifiedRef.current[p] !== undefined) continue;
           try {
             await invoke("image_preview", { path: p, maxEdge: 16 });
@@ -476,7 +482,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     return () => un?.();
   }, []);
 
-  const sheetForClip = (id: ClipId): SheetSpec | null =>
+  const sheetForClip = (id: ClipSlotId): SheetSpec | null =>
     id === "directions" ? DIRECTIONS_SHEET : id === "walk" ? WALK_SHEET : null;
 
   async function finishGenerate(dataUrl: string, seed: number | null, v: Verdict) {
@@ -513,7 +519,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       return;
     }
     // 빈 프롬프트 차단 (정정 2건) — 기본·방향·걷기 세 동작 모두 같은 판정.
-    if (!promptReady(character.prompt)) {
+    if (!promptReady(character.definition.description)) {
       log(label, PROMPT_REQUIRED_MESSAGE);
       return;
     }
@@ -533,7 +539,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       if (clipId === "base") {
         const dims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
         const params: Record<string, unknown> = {
-          prompt: character.prompt,
+          prompt: character.definition.description,
           negative: args.negative,
           width: dims.width,
           height: dims.height,
@@ -551,7 +557,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         // 유물이라 제거 — 축소 규격은 다음 카드('내보내기 축소 규격') 몫이다.
         const r = await invoke<T4ReportWire>("t4_generate_sheet", {
           masterStillPath: referencePath.trim(),
-          characterPrompt: character.prompt.trim(),
+          characterPrompt: character.definition.description.trim(),
           negative: null,
           seed: null,
           cellSize: DIRECTIONS_SHEET.cell,
@@ -578,7 +584,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         // 신원은 '기본' 승인본(기본 한 장) 하나를 프레임마다 같이 참조한다.
         // 소스 시트는 비워 보낸다 — 백엔드가 t5(4walk 폴백, 존치)를 한 번
         // 구동해 512² 원본을 생산하고 출처를 리포트에 기록한다.
-        const masterStill = character.clips.base?.approvedPath?.trim() ?? "";
+        const masterStill = character.definition.basePosePath?.trim() ?? "";
         if (masterStill === "") {
           log(
             label,
@@ -590,7 +596,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         }
         const r = await invoke<WalkHdWire>("walk_generate_hd_sheet", {
           masterStillPath: masterStill,
-          characterPrompt: character.prompt.trim(),
+          characterPrompt: character.definition.description.trim(),
           sourceSheetPath: null,
           negative: null,
           seed: null,
@@ -642,7 +648,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       // 승인 기록 속도·반복은 동작 칸의 값이다 (정정 3건) — 뷰포트 재생 상태
       // (playback)는 미리보기 전용이라 승인에 들어가지 않는다. 칸 값을 두 호출에
       // 그대로 넘긴다(approvalTransition 내부도 칸 값을 쓴다).
-      const cur = ch.clips[clipId];
+      const cur = clipSlot(ch, clipId) ?? emptyClip();
       const t = approvalTransition(ch, clipId, r.path, spec);
       useProjectStore.getState().approveClip(character.id, clipId, r.path, spec, cur.fps, cur.loop);
       log(label, `승인 — 저장: ${r.path} (원본은 버전으로 남는다)`);
@@ -690,7 +696,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     seedText: string;
   }) {
     if (!character) return;
-    const basePath = character.clips.base.approvedPath ?? null;
+    const basePath = character.definition.basePosePath;
     if (!reachable) {
       log(REGEN_LABEL, "생성을 막았다 — ComfyUI 가 꺼져 있다", "설정 화면에서 기동한 뒤 다시 누른다.");
       return;
@@ -707,7 +713,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       log(REGEN_LABEL, "승인본이 없다 — 부분 재생성은 항상 승인본 원본 + 마스크에서 시작한다");
       return;
     }
-    const fullPrompt = regenPrompt(character.prompt, args.partPrompt);
+    const fullPrompt = regenPrompt(character.definition.description, args.partPrompt);
     if (fullPrompt === "") {
       log(REGEN_LABEL, "프롬프트가 비어 있다 — 캐릭터 프롬프트 또는 이 부분에 넣을 것을 쓴다");
       return;
@@ -774,15 +780,14 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         label: clipLabel("base"),
       });
       const ch = characters.find((c) => c.id === character.id) ?? character;
-      // 승인→승인 전이는 store 가드(없음→만듦→승인)를 우회할 수 없다 — 순수 합성
-      // regenApproveTransition(vitest 계약: AC#3)과 같은 세 전이를 store 액션으로
-      // 순서대로 통과시킨다. 속도·반복은 합성 결과(버리기 전 칸 값)에서 읽는다.
-      // 원본 승인본 파일은 그대로 남는다 — 칸의 경로만 바뀐다.
-      const updated = regenApproveTransition(ch, r.path);
-      const st = useProjectStore.getState();
-      st.discardClip(ch.id, "base");
-      st.markGenerated(ch.id, "base", r.path, null, fileExists);
-      st.approveClip(ch.id, "base", r.path, null, updated.clips.base.fps, updated.clips.base.loop);
+      // (정의/파생 분리 — 과도기) 정의 슬롯은 가드가 없다 — 기준 자세 승인 한 번으로
+      // 승인→승인 교체가 된다(옛 regenApproveTransition 세 전이 합성은 clips.base 가
+      // 사라져 철수됐다). 속도·반복은 기준 자세 슬롯에 자리가 없어 기본값을 쓴다.
+      // 원본 승인본 파일은 그대로 남는다 — 정의의 경로만 새 승인본으로 바뀐다.
+      // 이 다시 그리기 섹션 재건은 다음 카드('선택 기반 인스펙터 껍데기') 몫.
+      useProjectStore
+        .getState()
+        .approveClip(ch.id, "base", r.path, null, DEFAULT_CLIP_FPS, DEFAULT_LOOP);
       // 옛 승인본의 마스크는 이제 오래됐다 — 새 승인본에서 다시 고르게 안내한다.
       setMaskResult(null);
       setMaskForPath(null);
@@ -975,7 +980,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setMattePreview(null);
   }, [character?.id, clipId]);
 
-  const selectClip = useCallback((id: ClipId) => {
+  const selectClip = useCallback((id: ClipSlotId) => {
     useProjectStore.getState().selectClip(id);
   }, []);
   const selectCharacter = useCallback((id: string) => {
@@ -1083,7 +1088,7 @@ export function CharacterCenter() {
   // 마스크 도구는 '기본' 동작의 승인본이 살아 있을 때만 연다 — 부분 재생성은 항상
   // 기본 한 장 위에서 한다(설계 §13.2·카드 설계 결정). 후보를 크게 보고 있을 때는
   // 승인본이 아니므로 열지 않는다.
-  const baseApprovedPath = s.character?.clips.base.approvedPath ?? null;
+  const baseApprovedPath = s.character?.definition.basePosePath ?? null;
   const maskAvailable =
     s.clipId === "base" &&
     baseApprovedPath !== null &&

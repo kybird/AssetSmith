@@ -9,7 +9,7 @@
 // 승인본·시트 파일은 작업 폴더에 남는다(kindsLogic.REMOVE_CONFIRM_MESSAGE).
 
 import { useState } from "react";
-import { CLIP_CATALOG, clipLabel, useProjectStore, type ClipId } from "../state/projectStore";
+import { CLIP_CATALOG, clipLabel, clipSlot, useProjectStore, type ClipSlotId } from "../state/projectStore";
 import { useStudio } from "./CharacterStudio";
 import { useKindStudio } from "./kinds/KindStudio";
 import { KindLibrarySearch } from "./kinds/KindLibrary";
@@ -88,7 +88,7 @@ export function ProjectTree({ onScreen, screen }: Props) {
     setConfirming(null);
   };
 
-  const onClipClick = (characterId: string, id: ClipId, ready: boolean) => {
+  const onClipClick = (characterId: string, id: ClipSlotId, ready: boolean) => {
     if (!ready) {
       setHint(`'${clipLabel(id)}' — 아직 이 동작은 만들 수 없습니다`);
       return;
@@ -164,7 +164,7 @@ export function ProjectTree({ onScreen, screen }: Props) {
                       setOpenId(open ? null : c.id);
                       s.selectCharacter(c.id);
                     }}
-                    title={c.prompt !== "" ? c.prompt : undefined}
+                    title={c.definition.description !== "" ? c.definition.description : undefined}
                   >
                     <span className="tree-caret">{open ? "▾" : "▸"}</span>
                     <span className="tree-label">{c.name || "(이름 없음)"}</span>
@@ -202,7 +202,9 @@ export function ProjectTree({ onScreen, screen }: Props) {
             {open && (
               <div className="tree-clips">
                 {CLIP_CATALOG.map((info) => {
-                  const clip = c.clips[info.id];
+                  // (정의/파생 분리 — 과도기) 기본·방향은 정의 슬롯 보기(clipSlot)로 읽는다.
+                  // 트리 구조(캐릭터 → 설정(v1) → 동작들) 재건은 다음 카드 몫.
+                  const clip = clipSlot(c, info.id);
                   const status = clip ? treeClipStatus(clip, s.verifiedExists) : "none";
                   return (
                     <button
