@@ -74,6 +74,8 @@ import {
 } from "./studioLogic";
 import { useConsoleStore } from "../state/consoleStore";
 import { useInspectorStore } from "../state/inspectorStore";
+import { cellTarget } from "./sheetLogic";
+import { SheetView } from "./SheetView";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { MethodsRow } from "../components/MethodCard";
@@ -1099,6 +1101,12 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
 export function CharacterCenter() {
   const s = useStudio();
   const count = frameCount(s.spec);
+  // 인스펙터 대상 — 정의·시트 칸·종류 대상에서는 뷰포트가 설정 시트 그 자체다
+  // (설계 §3 — '뷰포트 = 설정 시트'). 동작 칸 대상은 기존 재생·마스크·후보 흐름을
+  // 그대로 쓴다(재생 부품·마스크 로직 계약 불변 — 재건 카드들 몫).
+  const target = useInspectorStore((st) => st.target);
+  const sheetMode =
+    target.kind === "definition" || target.kind === "kinds" || target.kind === "sheetCell";
   // 마스크 도구는 '기본' 동작의 승인본이 살아 있을 때만 연다 — 부분 재생성은 항상
   // 기본 한 장 위에서 한다(설계 §13.2·카드 설계 결정). 후보를 크게 보고 있을 때는
   // 승인본이 아니므로 열지 않는다.
@@ -1109,7 +1117,7 @@ export function CharacterCenter() {
     s.selectedCandidateId === null &&
     s.verifiedExists(baseApprovedPath);
   return (
-    <div className={s.genBusy ? "viewport-stack viewport-stack--gen" : "viewport-stack"}>
+    <div className={s.genBusy && !sheetMode ? "viewport-stack viewport-stack--gen" : "viewport-stack"}>
       {s.maskOpen && s.image ? (
         <MaskTool
           image={s.image}
@@ -1135,6 +1143,20 @@ export function CharacterCenter() {
           }}
           onClose={s.closeMaskTool}
         />
+      ) : sheetMode && s.character !== null ? (
+        // 설정 시트 — 칸 클릭이 선택이다(inspectorStore 로 인스펙터에 전달, 설계 §3).
+        <SheetView
+          character={s.character}
+          onCellClick={(cell) => {
+            useInspectorStore.getState().setTarget(cellTarget(cell));
+          }}
+          onOpenDefinition={() => {
+            useInspectorStore.getState().setTarget({ kind: "definition" });
+          }}
+          onOpenBaseClip={() => {
+            s.selectClip("base");
+          }}
+        />
       ) : (
         <Viewport
           image={s.image}
@@ -1147,21 +1169,23 @@ export function CharacterCenter() {
       )}
       {/* 만드는 중 (정정 4건) — 빈 상태 글 대신 단계 글·진행 막대를 뷰포트 안
           위쪽 가운데에 얹는다. 이미 있는 시트는 가리지 않게 위쪽에만. */}
-      {s.genBusy && (
+      {s.genBusy && !sheetMode && (
         <div className="vp-gen-overlay" role="status">
           <span className="vp-gen-stage">{s.stageText ?? "만드는 중…"}</span>
           {s.progress && <ProgressBar p={s.progress} />}
         </div>
       )}
-      {/* 마스크 열기 단추 — 뷰포트 컨트롤 위 한 줄(설계 §13.2). 편집 중에는 숨긴다. */}
-      {!s.maskOpen && maskAvailable && (
+      {/* 마스크 열기 단추 — 뷰포트 컨트롤 위 한 줄(설계 §13.2). 편집 중에는 숨긴다.
+          시트 모드에서는 마스크 칠하기가 아니라 칸 클릭이 주된 동작이라 숨긴다 —
+          마스크를 시트 안으로 들이는 것은 '눈자리 마스크' 카드 몫이다. */}
+      {!s.maskOpen && !sheetMode && maskAvailable && (
         <div className="mask-open-row">
           <button type="button" className="mask-btn" onClick={s.openMaskTool}>
             다시 그릴 부분 고르기
           </button>
         </div>
       )}
-      {!s.maskOpen && (
+      {!s.maskOpen && !sheetMode && (
         <ViewportControls
           playback={s.playback}
           onPlayback={s.onPlayback}
@@ -1170,32 +1194,34 @@ export function CharacterCenter() {
           count={count}
         />
       )}
-      {s.statusLine !== "" && <p className="muted vp-status">{s.statusLine}</p>}
-      <div className="candidate-strip-wrap">
-        <div className="candidate-head">
-          <span className="tree-note">후보 {s.candidates.length}</span>
-          <span className="muted">
-            {s.candidates.length > 0
-              ? "눌러 크게 본다 · 승인은 오른쪽 인스펙터에서"
-              : "이번에 만든 결과가 여기에 모인다"}
-          </span>
-        </div>
-        {s.candidates.length > 0 && (
-          <div className="candidate-strip">
-            {s.candidates.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
-                onClick={() => s.selectCandidate(c.id === s.selectedCandidateId ? null : c.id)}
-                title={c.label}
-              >
-                <img src={c.dataUrl} alt={c.label} />
-              </button>
-            ))}
+      {!sheetMode && s.statusLine !== "" && <p className="muted vp-status">{s.statusLine}</p>}
+      {!sheetMode && (
+        <div className="candidate-strip-wrap">
+          <div className="candidate-head">
+            <span className="tree-note">후보 {s.candidates.length}</span>
+            <span className="muted">
+              {s.candidates.length > 0
+                ? "눌러 크게 본다 · 승인은 오른쪽 인스펙터에서"
+                : "이번에 만든 결과가 여기에 모인다"}
+            </span>
           </div>
-        )}
-      </div>
+          {s.candidates.length > 0 && (
+            <div className="candidate-strip">
+              {s.candidates.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
+                  onClick={() => s.selectCandidate(c.id === s.selectedCandidateId ? null : c.id)}
+                  title={c.label}
+                >
+                  <img src={c.dataUrl} alt={c.label} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

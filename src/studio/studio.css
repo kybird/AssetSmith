@@ -369,6 +369,137 @@ body.resizer-active {
   display: inline-block;
 }
 
+/* 설정 시트 ('뷰포트 = 설정 시트' 카드) — 뷰포트가 시트 그 자체다: 기준 자세 칸 +
+   방향 뷰 칸들 + 색 표 + 소품 줄. 칸 클릭이 선택이다. */
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px;
+  overflow: auto;
+  height: 100%;
+}
+
+.sheet--incubating {
+  justify-content: center;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 1px solid #2c3340;
+  padding-bottom: 6px;
+}
+
+.sheet-title {
+  font-weight: 700;
+}
+
+.sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.sheet-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: none;
+  border: 1px solid #2c3340;
+  border-radius: 6px;
+  padding: 6px;
+  cursor: pointer;
+  color: inherit;
+  text-align: left;
+}
+
+.sheet-cell:hover {
+  border-color: #5b8def;
+}
+
+.sheet-cell-label {
+  font-size: 0.75rem;
+  color: #9aa4b2;
+}
+
+.sheet-cell-art {
+  aspect-ratio: 1 / 1;
+  display: block;
+  background: repeating-conic-gradient(#1a1e26 0% 25%, #22272f 0% 50%) 0 / 16px 16px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.sheet-cell-img {
+  width: 100%;
+  height: 100%;
+  background-repeat: no-repeat;
+  background-size: contain;
+  background-position: center;
+  image-rendering: pixelated;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sheet-cell-img--loading,
+.sheet-cell-img--missing {
+  font-size: 0.7rem;
+  color: #77808f;
+}
+
+.sheet-cell-img--missing {
+  color: #d08a8a;
+}
+
+.sheet-cell-empty {
+  color: #77808f;
+  font-size: 0.7rem;
+}
+
+.sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px dashed #2c3340;
+  padding-top: 8px;
+}
+
+.sheet-row-label {
+  font-weight: 700;
+  font-size: 0.78rem;
+  color: #9aa4b2;
+  min-width: 40px;
+}
+
+.sheet-palette {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sheet-palette-chip {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  border: 1px solid #2c3340;
+  display: inline-block;
+}
+
+.sheet-incubating-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 16px;
+  margin: 0;
+}
+
+.sheet-step-btn {
+  padding: 6px 10px;
+}
+
 .insp-approve {
   flex: 1;
 }

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { isAssetKind, type AssetKindId } from "./projectStore";
+import { isAssetKind, isViewName, type AssetKindId, type ViewName } from "./projectStore";
 
 // 인스펙터 대상 — 선택 기반 껍데기('선택 기반 인스펙터 껍데기' 카드)가 무엇을
 // 보여줄지 정하는 화면 상태다. **projectStore(캐릭터·동작 선택 = 데이터 선택)과
@@ -8,12 +8,18 @@ import { isAssetKind, type AssetKindId } from "./projectStore";
 // 동작 칸의 id 는 projectStore.selectedClipId 가 진실이라 여기에 복사하지 않는다
 // (이중 선택 금지) — target.kind === "clip" 인 동안 인스펙터는 그 선택을 따른다.
 
+/// 설정 시트 칸 — 기준 자세 + 방향 뷰들('뷰포트 = 설정 시트' 카드). 칸 클릭이
+/// 이 대상으로 인스펙터에 전달된다(설계 §3 — 칸 클릭이 선택이다).
+export type SheetCell = "basePose" | ViewName;
+
 /// 인스펙터가 보여줄 패널 종류 (설계 §3 — 선택이 바뀌면 내용이 통째로 바뀐다).
 export type InspectorTarget =
   /// 캐릭터·설정(v1) 노드 — 정의 조작(설명문·규격·필요 동작 목록·팔레트).
   | { kind: "definition" }
   /// 동작 칸 — 그 칸의 생성·내보내기(칸은 projectStore.selectedClipId).
   | { kind: "clip" }
+  /// 설정 시트 칸 — 그 칸(기준 자세·방향 뷰)의 조작.
+  | { kind: "sheetCell"; cell: SheetCell }
   /// 종류 노드 — 자리만 확보(생성 폼 이식은 나중 — 기존 종류 화면으로 안내).
   | { kind: "kinds"; assetKind: AssetKindId };
 
@@ -24,6 +30,9 @@ export function coerceInspectorTarget(raw: unknown): InspectorTarget {
   if (typeof raw !== "object" || raw === null) return DEFAULT_INSPECTOR_TARGET;
   const r = raw as Record<string, unknown>;
   if (r.kind === "clip") return { kind: "clip" };
+  if (r.kind === "sheetCell" && (r.cell === "basePose" || isViewName(r.cell))) {
+    return { kind: "sheetCell", cell: r.cell as SheetCell };
+  }
   if (r.kind === "kinds" && isAssetKind(r.assetKind)) {
     return { kind: "kinds", assetKind: r.assetKind };
   }

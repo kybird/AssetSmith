@@ -19,7 +19,7 @@ import { VerdictSummary } from "../components/VerdictSummary";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { canRunSteps } from "../state/workStore";
 import { useUIStore } from "../state/uiStore";
-import { useInspectorStore, type InspectorTarget } from "../state/inspectorStore";
+import { useInspectorStore, type InspectorTarget, type SheetCell } from "../state/inspectorStore";
 import {
   CLIP_IDS,
   clipLabel,
@@ -43,6 +43,7 @@ import {
   validExportCellSizes,
   type RegenStrength,
 } from "./studioLogic";
+import { SHEET_VIEW_LABEL } from "./sheetLogic";
 import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
 type Ins = StudioApi;
@@ -75,6 +76,7 @@ export function InspectorView({ s, target }: { s: Ins; target: InspectorTarget }
   // 패널 계약상 도달하지 않는다(inspectorPanelFor 가 캐릭터 없음을 '비었다'로 푼다) — 방어.
   if (character === null) return null;
   if (panel.panel === "definition") return <DefinitionPanel s={s} character={character} />;
+  if (panel.panel === "sheetCell") return <SheetCellPanel s={s} character={character} cell={panel.cell} />;
   return <ClipPanel s={s} character={character} clipId={panel.clipId} />;
 }
 
@@ -144,6 +146,53 @@ function DefinitionPanel({ s, character }: { s: Ins; character: Character }) {
         </div>
         <p className="muted">동작을 만들려면 트리에서 동작 칸을 고른다.</p>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 설정 시트 칸 — 기준 자세·방향 뷰 한 칸의 조작 ('뷰포트 = 설정 시트' 카드).
+// 뷰포트의 칸 클릭(cellTarget)이 이 패널로 전환한다 — 그 칸을 만드는 길을 연다.
+// ---------------------------------------------------------------------------
+
+function SheetCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
+  const d = character.definition;
+  if (cell === "basePose") {
+    const p = d.basePosePath;
+    return (
+      <div className="inspector">
+        <div className="insp-node">
+          <span className="insp-node-kind">시트</span>
+          <span className="insp-node-name">기준 자세</span>
+          <span className="tree-status">{p !== null ? "✓ 승인" : "○ 없음"}</span>
+        </div>
+        <p className="muted">
+          이 칸은 캐릭터의 기준 자세다 — 설명문(동결 문장)을 기준으로 한 장을 만들어 승인하면
+          시트의 첫 칸이 되고, 방향·걷기의 기준 한 장으로 쓰인다.
+        </p>
+        {p !== null && <ImagePreview path={p} maxEdge={128} alt="기준 자세 승인본" />}
+        <button type="button" onClick={() => s.selectClip("base")}>
+          기본 칸 열기 — 만들기·승인·다시 그리기
+        </button>
+        <p className="muted">설명문은 정의 패널에서도 고칠 수 있다.</p>
+      </div>
+    );
+  }
+  const filled = d.views.find((x) => x.view === cell)?.imagePath ?? null;
+  return (
+    <div className="inspector">
+      <div className="insp-node">
+        <span className="insp-node-kind">시트</span>
+        <span className="insp-node-name">{SHEET_VIEW_LABEL[cell]} 뷰</span>
+        <span className="tree-status">{filled !== null ? "✓ 채움" : "○ 비었음"}</span>
+      </div>
+      <p className="muted">
+        방향 뷰는 방향 시트(앞·왼·오른·뒤 4행)에서 이 칸으로 채워진다 — 뷰포트가 그 시트에서
+        잘라 보여 준다. 기준 자세를 기준으로 만든다.
+      </p>
+      <button type="button" onClick={() => s.selectClip("directions")}>
+        방향 칸 열기 — 방향 시트 만들기·승인
+      </button>
     </div>
   );
 }

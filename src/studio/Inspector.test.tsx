@@ -143,6 +143,28 @@ describe("선택 전환 — 인스펙터 내용이 통째로 바뀐다 (AC #2)",
     // 종류 패널은 캐릭터 데이터를 그리지 않는다.
     expect(html).not.toContain("a knight in silver armor");
   });
+
+  it("시트 칸(기준 자세) 클릭 대상 → 그 칸의 조작 패널이 열린다 (AC #2 — '뷰포트 = 설정 시트')", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "walk")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+    );
+    expect(html).toContain("시트");
+    expect(html).toContain("기준 자세");
+    // 그 칸을 만드는 길 — 기본 칸으로 연다.
+    expect(html).toContain("기본 칸 열기");
+    // 동작 패널이 아니다 — 내용이 통째로 바뀐다.
+    expect(html).not.toContain("네거티브");
+  });
+
+  it("시트 칸(방향 뷰) 클릭 대상 → 그 뷰의 조작 패널이 열린다 (AC #2)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "walk")} target={{ kind: "sheetCell", cell: "left" }} />,
+    );
+    expect(html).toContain("왼쪽 뷰");
+    // 그 뷰를 채우는 길 — 방향 칸으로 연다.
+    expect(html).toContain("방향 칸 열기");
+    expect(html).not.toContain("기본 칸 열기");
+  });
 });
 
 describe("고정 4섹션 스택의 흔적이 없다 (AC #1)", () => {

@@ -650,7 +650,8 @@ function coerceClip(raw: unknown): Clip {
 //   동작 칸(walk..skill)은 그대로 옮긴다 — 파생 상태 보존
 // ---------------------------------------------------------------------------
 
-function isViewName(value: unknown): value is ViewName {
+/// 뷰 이름 판정 — 뷰 칸 주소(sheetCell)의 저장 복원·계약 검증이 쓴다.
+export function isViewName(value: unknown): value is ViewName {
   return typeof value === "string" && VIEW_ORDER.includes(value as ViewName);
 }
 

@@ -13,7 +13,7 @@ import {
   type ClipId,
   type ClipSlotId,
 } from "../state/projectStore";
-import type { InspectorTarget } from "../state/inspectorStore";
+import type { InspectorTarget, SheetCell } from "../state/inspectorStore";
 
 /// 인스펙터가 그릴 패널 — target 을 사람이 보는 내용 종류로 풀어 쓴 것.
 export type InspectorPanel =
@@ -23,13 +23,16 @@ export type InspectorPanel =
   | { panel: "definition" }
   /// 동작 칸 — 그 칸의 생성·내보내기.
   | { panel: "clip"; clipId: ClipSlotId }
+  /// 설정 시트 칸 — 기준 자세·방향 뷰 한 칸의 조작 ('뷰포트 = 설정 시트' 카드).
+  | { panel: "sheetCell"; cell: SheetCell }
   /// 종류 노드 — 자리만(이식은 나중 — 기존 종류 화면 안내).
   | { panel: "kinds"; assetKind: AssetKindId };
 
 /// 선택 → 패널. 규칙:
-/// - 캐릭터가 없으면 정의·동작 대상은 모두 '비었다' 안내가 이긴다(내용을 그릴
-///   대상 자체가 없다). 종류 대상만 캐릭터와 무관하다.
+/// - 캐릭터가 없으면 정의·동작·시트 칸 대상은 모두 '비었다' 안내가 이긴다(내용을
+///   그릴 대상 자체가 없다). 종류 대상만 캐릭터와 무관하다.
 /// - 동작 대상의 칸 id 는 projectStore.selectedClipId(진실 하나 — 이중 선택 금지).
+/// - 시트 칸 대상은 cell 그대로 — SheetView 의 칸 클릭이 이 대상을 남긴다.
 export function inspectorPanelFor(
   target: InspectorTarget,
   character: Character | null,
@@ -38,6 +41,7 @@ export function inspectorPanelFor(
   if (target.kind === "kinds") return { panel: "kinds", assetKind: target.assetKind };
   if (character === null) return { panel: "empty" };
   if (target.kind === "definition") return { panel: "definition" };
+  if (target.kind === "sheetCell") return { panel: "sheetCell", cell: target.cell };
   return { panel: "clip", clipId: selectedClipId };
 }
 
