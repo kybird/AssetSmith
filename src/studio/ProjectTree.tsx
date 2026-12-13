@@ -10,6 +10,7 @@
 
 import { useState } from "react";
 import { CLIP_CATALOG, clipLabel, clipSlot, useProjectStore, type ClipSlotId } from "../state/projectStore";
+import { useInspectorStore } from "../state/inspectorStore";
 import { useStudio } from "./CharacterStudio";
 import { useKindStudio } from "./kinds/KindStudio";
 import { KindLibrarySearch } from "./kinds/KindLibrary";
@@ -45,6 +46,8 @@ export function ProjectTree({ onScreen, screen }: Props) {
   const removeCharacter = useProjectStore((st) => st.removeCharacter);
   const renameCharacter = useProjectStore((st) => st.renameCharacter);
   const removeKindItem = useProjectStore((st) => st.removeKindItem);
+  // 인스펙터 대상 — 설정 노드의 '지금 보고 있다' 표시에 쓴다(껍데기 전용 상태).
+  const inspectorTarget = useInspectorStore((st) => st.target);
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
@@ -95,8 +98,17 @@ export function ProjectTree({ onScreen, screen }: Props) {
     }
     setHint(null);
     s.selectCharacter(characterId);
-    s.selectClip(id);
+    s.selectClip(id); // 동작 선택은 동작 패널 전환까지 같이 간다(inspectorStore 연결)
     if (screen !== "character") onScreen("character"); // 다른 종류 화면에서 골랐다 — 캐릭터 화면으로
+  };
+
+  /** 캐릭터·설정(v1) 노드 선택 — 인스펙터를 정의 조작 패널로 바꾼다 (설계 §3).
+   *  단추 클릭 = 선택 — 펼침은 캐럿과 분리다(Case 96 오니언 무반응 해소). */
+  const onCharacterClick = (characterId: string) => {
+    setHint(null);
+    s.selectCharacter(characterId);
+    useInspectorStore.getState().setTarget({ kind: "definition" });
+    if (screen !== "character") onScreen("character");
   };
 
   const onKindItemClick = (kindScreen: ScreenId, itemId: string) => {
@@ -157,16 +169,21 @@ export function ProjectTree({ onScreen, screen }: Props) {
                 </span>
               ) : (
                 <>
+                  {/* 펼침은 캐럿으로만 — 단추 클릭은 곧 선택이다 (Case 96 해소) */}
+                  <button
+                    type="button"
+                    className="tree-caret-btn"
+                    onClick={() => setOpenId(open ? null : c.id)}
+                    aria-label={`${c.name || "(이름 없음)"} ${open ? "접기" : "펼치기"}`}
+                  >
+                    <span className="tree-caret">{open ? "▾" : "▸"}</span>
+                  </button>
                   <button
                     type="button"
                     className={c.id === s.character?.id ? "tree-char tree-char--on" : "tree-char"}
-                    onClick={() => {
-                      setOpenId(open ? null : c.id);
-                      s.selectCharacter(c.id);
-                    }}
+                    onClick={() => onCharacterClick(c.id)}
                     title={c.definition.description !== "" ? c.definition.description : undefined}
                   >
-                    <span className="tree-caret">{open ? "▾" : "▸"}</span>
                     <span className="tree-label">{c.name || "(이름 없음)"}</span>
                   </button>
                   <span className="tree-tools">
@@ -201,9 +218,20 @@ export function ProjectTree({ onScreen, screen }: Props) {
             {confirmRow("char", c.id)}
             {open && (
               <div className="tree-clips">
+                {/* 설정(v1) 노드 — 인스펙터 정의 패널로 전환 (설계 §3: 캐릭터 → 설정(v1) → 동작들) */}
+                <button
+                  type="button"
+                  className={
+                    "tree-clip tree-settings" +
+                    (c.id === s.character?.id && inspectorTarget.kind === "definition" ? " tree-clip--on" : "")
+                  }
+                  onClick={() => onCharacterClick(c.id)}
+                  title={`캐릭터 정의 — 설정 v${c.definition.version}`}
+                >
+                  <span className="tree-label">설정 v{c.definition.version}</span>
+                </button>
                 {CLIP_CATALOG.map((info) => {
-                  // (정의/파생 분리 — 과도기) 기본·방향은 정의 슬롯 보기(clipSlot)로 읽는다.
-                  // 트리 구조(캐릭터 → 설정(v1) → 동작들) 재건은 다음 카드 몫.
+                  // (정의/파생 분리) 기본·방향은 정의 슬롯 보기(clipSlot)로 읽는다.
                   const clip = clipSlot(c, info.id);
                   const status = clip ? treeClipStatus(clip, s.verifiedExists) : "none";
                   return (
@@ -213,7 +241,12 @@ export function ProjectTree({ onScreen, screen }: Props) {
                       className={
                         "tree-clip" +
                         (info.ready ? "" : " tree-clip--dim") +
-                        (info.ready && c.id === s.character?.id && info.id === s.clipId ? " tree-clip--on" : "")
+                        (info.ready &&
+                        c.id === s.character?.id &&
+                        info.id === s.clipId &&
+                        inspectorTarget.kind === "clip"
+                          ? " tree-clip--on"
+                          : "")
                       }
                       onClick={() => onClipClick(c.id, info.id, info.ready)}
                       title={TREE_STATUS_LABEL[status]}

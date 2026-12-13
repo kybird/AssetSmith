@@ -515,6 +515,23 @@ export function applySetClipFps(
   return withClip(character, clipId, { ...clip, fps });
 }
 
+/// 필요 동작 목록 기록 — 정의(definition.requiredClips)를 바꾼다. ④ 동작 단계는
+/// 여기 체크한 동작만 칸으로 만든다(설계 §1 — 칸 생성 연결은 '확정·동작·내보내기'
+/// 카드). 계약: 모르는 id 는 버리고, 순서는 CLIP_IDS 순으로 정규화하고, 중복은 한
+/// 번만 남긴다. 버전 승격(설정을 고치면 v2)은 확정 흐름의 계약 — 여기서 올리지
+/// 않는다(체크·해제가 곧 버전이라는 착각을 만들지 않는다).
+export function applySetRequiredClips(
+  character: Character,
+  clips: ClipId[],
+): Character {
+  const wanted = new Set(clips);
+  const cleaned = CLIP_IDS.filter((id) => wanted.has(id));
+  return {
+    ...character,
+    definition: { ...character.definition, requiredClips: cleaned },
+  };
+}
+
 /// 승인본 파일 경로 — 승인 전이면 null (workStore.masterPathFor 와 같은 역할).
 /// (과도기) base·directions 는 정의에서 풀어 읽는다(clipSlot).
 export function approvedFilePath(
@@ -833,6 +850,8 @@ type ProjectState = {
   ) => void;
   setClipFps: (characterId: string, clipId: ClipSlotId, fps: number) => void;
   discardClip: (characterId: string, clipId: ClipSlotId) => void;
+  /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다.
+  setRequiredClips: (characterId: string, clips: ClipId[]) => void;
   selectCharacter: (id: string | null) => void;
   selectClip: (clipId: ClipSlotId) => void;
   /// 종류 항목 추가 — 새 항목 id 를 돌려준다.
@@ -912,6 +931,12 @@ export const useProjectStore = create<ProjectState>()(
         set((st) => ({
           characters: st.characters.map((c) =>
             c.id === characterId ? applyDiscard(c, clipId) : c,
+          ),
+        })),
+      setRequiredClips: (characterId, clips) =>
+        set((st) => ({
+          characters: st.characters.map((c) =>
+            c.id === characterId ? applySetRequiredClips(c, clips) : c,
           ),
         })),
       selectCharacter: (id) => set({ selectedCharacterId: id }),

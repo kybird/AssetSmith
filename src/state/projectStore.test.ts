@@ -10,6 +10,7 @@ import {
   applyDiscard,
   applyMarkGenerated,
   applySetClipFps,
+  applySetRequiredClips,
   approvedFilePath,
   BASE_SHEET,
   CLIP_CATALOG,
@@ -30,6 +31,7 @@ import {
   WALK_SHEET,
   type Character,
   type Clip,
+  type ClipId,
   type ProjectSave,
 } from "./projectStore";
 
@@ -394,6 +396,40 @@ describe("정의 슬롯 — 기준 자세·뷰 승인·버리기 (정의/파생 
     const c = characterWithBasePose("D:\\base_ok.png");
     expect(applySetClipFps(c, "base", 12)).toBe(c);
     expect(applySetClipFps(c, "directions", 12)).toBe(c);
+  });
+});
+
+describe("필요 동작 목록 기록 — 정의(definition.requiredClips)", () => {
+  it("목록을 통째로 기록한다 — 순서는 카탈로그 순으로 정규화되고 중복은 한 번만", () => {
+    const c = newCharacter("기사", "");
+    const set = applySetRequiredClips(c, ["skill", "walk", "skill", "walk"]);
+    expect(set.definition.requiredClips).toEqual(["walk", "skill"]);
+    expect(set.definition.version).toBe(1); // 버전 승격은 확정 카드 계약 — 여기선 안 올린다
+  });
+
+  it("모르는 id 는 버린다 — CLIP_IDS 안의 값만 남는다", () => {
+    const c = newCharacter("기사", "");
+    const set = applySetRequiredClips(c, ["walk", "없는-동작" as ClipId]);
+    expect(set.definition.requiredClips).toEqual(["walk"]);
+  });
+
+  it("빈 목록도 옳은 기록이다 — 체크를 모두 해제하면 비운다", () => {
+    const c = applySetRequiredClips(newCharacter("기사", ""), ["walk"]);
+    const emptied = applySetRequiredClips(c, []);
+    expect(emptied.definition.requiredClips).toEqual([]);
+  });
+
+  it("스토어 액션 — 없는 캐릭터 id로 누르면 아무 일도 없다", () => {
+    useProjectStore.setState({
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+    });
+    const id = useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().setRequiredClips(id, ["walk", "sit"]);
+    expect(useProjectStore.getState().characters[0].definition.requiredClips).toEqual(["walk", "sit"]);
+    useProjectStore.getState().setRequiredClips("없는-id", ["death"]);
+    expect(useProjectStore.getState().characters[0].definition.requiredClips).toEqual(["walk", "sit"]);
   });
 });
 

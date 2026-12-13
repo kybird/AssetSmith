@@ -1,20 +1,36 @@
-// 인스펙터 — 만들기 · 결과 · 내보내기 세 섹션 (설계 §4.3, 결합 카드 AC#3).
-// 방법(동작)을 고르면 필요한 입력만 보인다: 기본 한 장은 프롬프트·네거티브·
-// 시드·크기·참조, 방향은 기준 한 장·셀 프리셋, 걷기는 기준 한 장.
-// 생성 invoke 명령·인자는 지워진 src/screens/Character.tsx 에서 그대로다.
-// 화면 문자열은 용어 규칙(§9)을 따른다 — T번호·모델 내부 이름은 없다.
+// 인스펙터 — 선택 기반 껍데기 ('선택 기반 인스펙터 껍데기' 카드, 설계 §3).
+//
+// **고정 섹션이 없다.** 옛 4섹션 스택(만들기·다시 그리기·결과·내보내기)은 폐기 —
+// 선택이 바뀌면 내용이 통째로 바뀐다:
+//   트리에서 캐릭터·설정(v1) 노드 → 정의 조작(설명문·규격·팔레트·필요 동작 목록)
+//   트리에서 동작 칸 → 그 칸의 생성·승인·내보내기 한 흐름
+//   종류 노드 → 자리만(생성 폼 이식은 나중 — 기존 종류 화면 안내)
+// 대상 상태는 uiStore 계열(inspectorStore) — projectStore(캐릭터·동작 선택)와 분리.
+// Case 95 반면교사: 실행 단추는 입력 바로 아래, 결과는 그 근처에 둔다.
+// 생성 invoke 명령 이름·인자는 결합 컨테이너(CharacterStudio)가 소유 — 이 파일은
+// 배치만 바꾼다(계약 불변).
 
 import { useEffect, useRef, useState } from "react";
-import { useStudio } from "./CharacterStudio";
-import { methodsForScreen } from "../catalog/methods";
-import { MethodCard } from "../components/MethodCard";
+import { useStudio, type StudioApi } from "./CharacterStudio";
 import { BrowseField } from "../components/BrowseField";
 import { ImagePreview } from "../components/ImagePreview";
 import { ProgressBar } from "../components/ProgressBar";
 import { VerdictSummary } from "../components/VerdictSummary";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { canRunSteps } from "../state/workStore";
-import { CLIP_CATALOG, clipSlot, isApprovedFileMissing, type ClipSlotId } from "../state/projectStore";
+import { useUIStore } from "../state/uiStore";
+import { useInspectorStore, type InspectorTarget } from "../state/inspectorStore";
+import {
+  CLIP_IDS,
+  clipLabel,
+  clipSlot,
+  isApprovedFileMissing,
+  type AssetKindId,
+  type Character,
+  type ClipId,
+  type ClipSlotId,
+} from "../state/projectStore";
+import { kindLabel } from "./kinds/kindsLogic";
 import {
   BASE_DIMS,
   defaultExportCell,
@@ -23,45 +39,28 @@ import {
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   REGEN_STRENGTHS,
+  treeClipStatus,
   validExportCellSizes,
   type RegenStrength,
 } from "./studioLogic";
+import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
-const METHODS = methodsForScreen("character");
+type Ins = StudioApi;
 
+/// 연결부 — store 읽기만 한다(선택 대상·결합 상태를 뷰에 꽂는다).
 export function Inspector() {
   const s = useStudio();
-  const character = s.character;
-  // (정의/파생 분리 — 과도기) base·directions 는 정의에서 풀어 읽는다(clipSlot 보기).
-  // 인스펙터 통째 전환은 다음 카드('선택 기반 인스펙터 껍데기') 몫.
-  const clip = character ? clipSlot(character, s.clipId) : null;
-  const [genSettings] = useGenerationSettings();
-  const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
-  // 다시 그리기 섹션 — 마스크를 확정하면 그 섹션으로 굴려 보낸다. 칠하기(뷰포트)와
-  // 실행 단추(인스펙터 아래)가 시선 흐름에서 떨어져 있던 Case 95 후속.
-  const regenSectionRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    if (s.maskResult && !s.maskOpen) regenSectionRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [s.maskResult, s.maskOpen]);
+  const target = useInspectorStore((st) => st.target);
+  return <InspectorView s={s} target={target} />;
+}
 
-  // 만들기 폼의 지역 값 — 동작이 바뀌면 시드만 비운다(재현 입력 초기화).
-  const [negative, setNegative] = useState(genSettings.negative);
-  const [seedText, setSeedText] = useState("");
-  const [widthText, setWidthText] = useState(String(baseDims.width));
-  const [heightText, setHeightText] = useState(String(baseDims.height));
-  useEffect(() => setSeedText(""), [s.clipId, character?.id]);
+/// 순수 뷰 — 선택 대상에 따라 패널을 통째로 바꾼다(고정 섹션 없음, AC #1).
+/// store 읽기가 없어 렌더 전환 테스트(Inspector.test.tsx)가 같은 함수를 props 로
+/// 증명한다 — zustand 없이도 '선택 변경 → 렌더 내용 바뀜'을 본다.
+export function InspectorView({ s, target }: { s: Ins; target: InspectorTarget }) {
+  const panel = inspectorPanelFor(target, s.character, s.clipId);
 
-  // 다시 그리기 폼의 지역 값 — 부분 프롬프트는 캐릭터가 바뀌면 비운다.
-  const [partPrompt, setPartPrompt] = useState("");
-  const [strength, setStrength] = useState<RegenStrength>("much");
-  const [regenCount, setRegenCount] = useState(2);
-  const [regenSeedText, setRegenSeedText] = useState("");
-  useEffect(() => {
-    setPartPrompt("");
-    setRegenSeedText("");
-  }, [character?.id]);
-
-  if (!character || !clip) {
+  if (panel.panel === "empty") {
     return (
       <div className="inspector">
         <p className="muted insp-empty">
@@ -70,62 +69,146 @@ export function Inspector() {
       </div>
     );
   }
+  if (panel.panel === "kinds") return <KindsPanel assetKind={panel.assetKind} />;
 
-  const gate = canRunSteps(s.referencePath);
-  const method = METHODS.find((m) => m.id === s.methodId) ?? METHODS[0];
-  const fileMissing = isApprovedFileMissing(clip, s.verifiedExists);
-  // 승인된 동작은 기록이 얼어 있다(projectStore 가드 — 되돌림은 버리기로만).
-  // 다시 만들려면 먼저 버리게 안내한다 — 승인 뒤 무의미한 재생성·재승인 막기.
-  // 예외(정정 4건): 승인본 파일이 실제로 없으면('파일 없음') 보호할 승인본이
-  // 없으므로 [생성]을 다시 누를 수 있다.
-  const approved = clip.status === "approved" && !fileMissing;
-  // 빈 프롬프트 차단 (정정 2건) — 공백만 있어도 막는다(trim 뒤 기준).
+  const character = s.character;
+  // 패널 계약상 도달하지 않는다(inspectorPanelFor 가 캐릭터 없음을 '비었다'로 푼다) — 방어.
+  if (character === null) return null;
+  if (panel.panel === "definition") return <DefinitionPanel s={s} character={character} />;
+  return <ClipPanel s={s} character={character} clipId={panel.clipId} />;
+}
+
+// ---------------------------------------------------------------------------
+// 정의 조작 — 캐릭터·설정(v1) 노드의 내용 (설계 §3)
+// ---------------------------------------------------------------------------
+
+function DefinitionPanel({ s, character }: { s: Ins; character: Character }) {
+  const d = character.definition;
+  const toggleClip = (id: ClipId) => {
+    s.setRequiredClips(character.id, toggleRequiredClip(d.requiredClips, id));
+  };
+  return (
+    <div className="inspector">
+      <div className="insp-node">
+        <span className="insp-node-kind">캐릭터 정의</span>
+        <span className="insp-node-name">{character.name || "(이름 없음)"}</span>
+        <span className="tree-status tree-status--ok">설정 v{d.version}</span>
+      </div>
+
+      <label className="field">
+        <span>설명문 — 이 문장이 이 캐릭터의 모든 동작 생성에 붙는다 (동결 문장)</span>
+        <textarea
+          rows={3}
+          value={d.description}
+          onChange={(e) => s.updatePrompt(e.currentTarget.value)}
+          disabled={!s.reachable || s.genBusy}
+          placeholder="a chibi knight in silver armor…"
+        />
+      </label>
+
+      <div className="insp-block">
+        <span className="insp-block-label">규격</span>
+        <pre className="muted insp-spec">
+          {`셀 ${d.spec.cell}px · 방향 ${d.spec.directionCount}개(앞·왼·오른·뒤) · 게임 크기 ${
+            d.spec.gameSize ?? "미정"
+          }`}
+        </pre>
+      </div>
+
+      <div className="insp-block">
+        <span className="insp-block-label">색 팔레트</span>
+        {d.palette.length > 0 ? (
+          <span className="insp-palette">
+            {d.palette.map((hex) => (
+              <span key={hex} className="insp-palette-chip" style={{ background: hex }} title={hex} />
+            ))}
+          </span>
+        ) : (
+          <p className="muted">아직 비었다 — 확정에서 고정된다.</p>
+        )}
+      </div>
+
+      <div className="insp-block">
+        <span className="insp-block-label">필요 동작 목록 — 체크한 동작만 칸을 만든다</span>
+        <div className="insp-required">
+          {CLIP_IDS.map((id) => (
+            <label key={id} className="insp-required-row">
+              <input
+                type="checkbox"
+                checked={d.requiredClips.includes(id)}
+                onChange={() => toggleClip(id)}
+              />
+              {clipLabel(id)}
+            </label>
+          ))}
+        </div>
+        <p className="muted">동작을 만들려면 트리에서 동작 칸을 고른다.</p>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 동작 칸 — 그 칸의 생성·승인·내보내기 한 흐름 (실행 단추는 입력 바로 아래, AC #3)
+// ---------------------------------------------------------------------------
+
+function ClipPanel({ s, character, clipId }: { s: Ins; character: Character; clipId: ClipSlotId }) {
+  const [genSettings] = useGenerationSettings();
+  const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
+  // 만들기 폼의 지역 값 — 동작이 바뀌면 시드만 비운다(재현 입력 초기화).
+  const [negative, setNegative] = useState(genSettings.negative);
+  const [seedText, setSeedText] = useState("");
+  const [widthText, setWidthText] = useState(String(baseDims.width));
+  const [heightText, setHeightText] = useState(String(baseDims.height));
+  useEffect(() => setSeedText(""), [s.clipId, character.id]);
+  // 다시 그리기 폼의 지역 값 — 캐릭터가 바뀌면 비운다.
+  const [partPrompt, setPartPrompt] = useState("");
+  const [strength, setStrength] = useState<RegenStrength>("much");
+  const [regenCount, setRegenCount] = useState(2);
+  const [regenSeedText, setRegenSeedText] = useState("");
+  useEffect(() => {
+    setPartPrompt("");
+    setRegenSeedText("");
+  }, [character.id]);
+  // 다시 그리기 섹션 — 마스크를 확정하면 그 자리로 굴려 보낸다.
+  const regenRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (s.maskResult && !s.maskOpen) regenRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [s.maskResult, s.maskOpen]);
+
+  // 승인본 보기 — base·directions 는 정의 슬롯이라 없을 수 있다(없음 상태).
+  // 승인 기록이 없어도 만들기 흐름은 그려야 한다 — 빈 상태로 가리지 않는다.
+  const clip = clipSlot(character, clipId);
+  const fileMissing = clip !== null && isApprovedFileMissing(clip, s.verifiedExists);
+  const status = clip ? treeClipStatus(clip, s.verifiedExists) : "none";
+  const approved = clip !== null && clip.status === "approved" && !fileMissing;
   const promptOk = promptReady(character.definition.description);
-  // 마스크 신선도 — 마스크를 올린 승인본이 지금 기준 자세(정의 승인본)와 같을 때만 유효하다.
-  const maskFresh = maskIsFresh(s.maskForPath, character.definition.basePosePath);
-  // 내보내기 셀 크기(카드 '내보내기 축소 규격') — 이 규격에서 정수로 나눠
-  // 떨어지는 값만 고를 수 있다. 저장된 값이 지금 규격에 안 맞으면 기본값으로
-  // 부리낸 셈이 보인다(선택 목록이 곧 진실 — 속이지 않는다).
-  const cellOptions = validExportCellSizes(clip.sheet);
+  const baseApprovedPath = character.definition.basePosePath;
+  const gate = canRunSteps(s.referencePath);
+  const cellOptions = validExportCellSizes(clip?.sheet ?? null);
   const cellSize = cellOptions.includes(s.exportCellSize)
     ? s.exportCellSize
-    : defaultExportCell(clip.sheet);
-
+    : defaultExportCell(clip?.sheet ?? null);
   const dimsOk =
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
+  const isBase = clipId === "base";
+  const regenPossible = isBase && baseApprovedPath !== null && !fileMissing;
 
   return (
     <div className="inspector">
-      {/* --- 만들기 --- */}
-      <section className="insp-section">
-        <div className="insp-title">만들기</div>
-        <div className="field-row">
-          <label className="field small">
-            <span>동작</span>
-            <select value={s.clipId} onChange={(e) => s.selectClip(e.currentTarget.value as ClipSlotId)}>
-              {CLIP_CATALOG.filter((c) => c.ready).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field small">
-            <span>방법</span>
-            <select value={s.methodId} onChange={(e) => s.setMethodId(e.currentTarget.value)}>
-              {METHODS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.step}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {method && <MethodCard method={method} selected onSelect={s.setMethodId} />}
+      <div className="insp-node">
+        <span className="insp-node-kind">동작</span>
+        <span className="insp-node-name">{clipLabel(clipId)}</span>
+        <span className="tree-status" title={`상태: ${status}${fileMissing ? " · 승인본 파일 없음" : ""}`}>
+          {fileMissing ? "파일 없음" : status === "approved" ? "✓ 승인" : status === "generated" ? "◐ 만듦" : "○ 없음"}
+        </span>
+      </div>
 
-        {s.clipId === "base" ? (
+      {/* --- 입력 — 실행 단추는 이 입력 바로 아래에 있다 (Case 95, AC #3) --- */}
+      {isBase ? (
+        <>
           <label className="field">
-            <span>프롬프트 (이 캐릭터의 모든 동작이 공유)</span>
+            <span>설명문 (이 캐릭터의 모든 동작이 공유)</span>
             <textarea
               rows={3}
               value={character.definition.description}
@@ -134,110 +217,135 @@ export function Inspector() {
               placeholder="a chibi knight in silver armor…"
             />
           </label>
-        ) : (
           <label className="field">
-            <span>프롬프트 (기본 한 장과 공유 — 기본 동작에서 고친다)</span>
-            <input value={character.definition.description} readOnly />
+            <span>네거티브</span>
+            <input
+              value={negative}
+              onChange={(e) => setNegative(e.currentTarget.value)}
+              disabled={!s.reachable || s.genBusy}
+            />
           </label>
-        )}
-
-        {s.clipId === "base" ? (
-          <>
-            <label className="field">
-              <span>네거티브</span>
+          <div className="field-row">
+            <label className="field small">
+              <span>시드 (비우면 무작위)</span>
               <input
-                value={negative}
-                onChange={(e) => setNegative(e.currentTarget.value)}
+                value={seedText}
+                onChange={(e) => setSeedText(e.currentTarget.value)}
+                placeholder="123"
                 disabled={!s.reachable || s.genBusy}
               />
             </label>
-            <div className="field-row">
-              <label className="field small">
-                <span>시드 (비우면 무작위)</span>
+            <label className="field small">
+              <span>크기</span>
+              <span className="size-pair">
                 <input
-                  value={seedText}
-                  onChange={(e) => setSeedText(e.currentTarget.value)}
-                  placeholder="123"
+                  value={widthText}
+                  onChange={(e) => setWidthText(e.currentTarget.value)}
                   disabled={!s.reachable || s.genBusy}
+                  inputMode="numeric"
                 />
-              </label>
-              <label className="field small">
-                <span>크기</span>
-                <span className="size-pair">
-                  <input
-                    value={widthText}
-                    onChange={(e) => setWidthText(e.currentTarget.value)}
-                    disabled={!s.reachable || s.genBusy}
-                    inputMode="numeric"
-                  />
-                  ×
-                  <input
-                    value={heightText}
-                    onChange={(e) => setHeightText(e.currentTarget.value)}
-                    disabled={!s.reachable || s.genBusy}
-                    inputMode="numeric"
-                  />
-                </span>
-              </label>
-            </div>
-            <BrowseField
-              label="참조 이미지 경로 (선택 — 넣으면 생김새를 고정하는 참조 방식)"
-              value={s.referencePath}
-              onChange={s.setReferencePath}
-              placeholder="D:\path\to\reference.png"
-              filters={[{ name: "이미지", extensions: ["png", "jpg", "jpeg", "webp"] }]}
-              disabled={!s.reachable || s.genBusy}
-            />
-            {s.referencePath.trim() !== "" && (
-              <ImagePreview path={s.referencePath.trim()} alt="참조 이미지 미리보기" />
-            )}
-          </>
-        ) : (
-          <>
-            <BrowseField
-              label="기본 한 장 경로 (기본 동작 승인본이 기본값)"
-              value={s.referencePath}
-              onChange={s.setReferencePath}
-              placeholder="D:\game\curated\master-still.png"
-              filters={[{ name: "이미지", extensions: ["png"] }]}
-              disabled={!s.reachable || s.genBusy}
-            />
-            {s.referencePath.trim() !== "" && (
-              <ImagePreview path={s.referencePath.trim()} alt="기준 한 장 미리보기" />
-            )}
-            {!gate.ok && <p className="message">생성을 실행하려면 기본 한 장이 필요하다 — {gate.reason}</p>}
-            {s.clipId === "directions" ? (
-              <p className="muted">
-                셀 1024 · 4행(방향) 시트를 만든다 — 각 방향을 기본 한 장과 같은 해상도(1024²)로 따로 그린다.
-              </p>
-            ) : (
-              <p className="muted">셀 32 · 4행(방향) × 4열(프레임) 시트를 만든다.</p>
-            )}
-          </>
-        )}
+                ×
+                <input
+                  value={heightText}
+                  onChange={(e) => setHeightText(e.currentTarget.value)}
+                  disabled={!s.reachable || s.genBusy}
+                  inputMode="numeric"
+                />
+              </span>
+            </label>
+          </div>
+          <BrowseField
+            label="참조 이미지 경로 (선택 — 넣으면 생김새를 고정하는 참조 방식)"
+            value={s.referencePath}
+            onChange={s.setReferencePath}
+            placeholder="D:\path\to\reference.png"
+            filters={[{ name: "이미지", extensions: ["png", "jpg", "jpeg", "webp"] }]}
+            disabled={!s.reachable || s.genBusy}
+          />
+          {s.referencePath.trim() !== "" && (
+            <ImagePreview path={s.referencePath.trim()} alt="참조 이미지 미리보기" />
+          )}
+        </>
+      ) : (
+        <>
+          <BrowseField
+            label="기준 한 장 경로 (기준 자세 승인본이 기본값)"
+            value={s.referencePath}
+            onChange={s.setReferencePath}
+            placeholder="D:\game\curated\master-still.png"
+            filters={[{ name: "이미지", extensions: ["png"] }]}
+            disabled={!s.reachable || s.genBusy}
+          />
+          {s.referencePath.trim() !== "" && (
+            <ImagePreview path={s.referencePath.trim()} alt="기준 한 장 미리보기" />
+          )}
+          {!gate.ok && <p className="message">생성을 실행하려면 기준 한 장이 필요하다 — {gate.reason}</p>}
+          {clipId === "directions" ? (
+            <p className="muted">
+              셀 1024 · 4행(방향) 시트를 만든다 — 각 방향을 기준 한 장과 같은 해상도(1024²)로 따로 그린다.
+            </p>
+          ) : (
+            <p className="muted">셀 32 · 4행(방향) × 4열(프레임) 시트를 만든다.</p>
+          )}
+        </>
+      )}
 
+      <button
+        type="button"
+        className="insp-generate"
+        onClick={() => s.generate({ negative, seedText })}
+        disabled={!s.reachable || s.genBusy || !promptOk || approved || (!isBase && !gate.ok) || (isBase && !dimsOk)}
+      >
+        {s.genBusy ? "생성 중…" : "생성"}
+      </button>
+      {!promptOk && <p className="message">{PROMPT_REQUIRED_MESSAGE}</p>}
+      {approved && <p className="muted">승인된 동작이다 — 다시 만들려면 먼저 버리기로 비운다.</p>}
+      {s.progress && s.genBusy && <ProgressBar p={s.progress} />}
+      {s.stageText && s.genBusy && <p className="message">{s.stageText}</p>}
+      {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
+      {!dimsOk && isBase && <p className="message">크기는 16 이상의 숫자여야 한다.</p>}
+
+      {/* --- 결과 — 실행 단추 바로 아래 근처에 둔다 (Case 95) --- */}
+      {s.verdict ? (
+        <VerdictSummary human={s.verdict.human} detail={s.verdict.detail} />
+      ) : (
+        s.genBusy && <p className="message">만드는 중…</p>
+      )}
+      <div className="field-row">
         <button
           type="button"
-          onClick={() => s.generate({ negative, seedText })}
-          disabled={!s.reachable || s.genBusy || !promptOk || approved || (s.clipId !== "base" && !gate.ok) || (s.clipId === "base" && !dimsOk)}
+          onClick={s.discard}
+          disabled={clip === null || clip.status === "none" || s.approveBusy || s.genBusy}
         >
-          {s.genBusy ? "생성 중…" : "생성"}
+          버리기
         </button>
-        {!promptOk && <p className="message">{PROMPT_REQUIRED_MESSAGE}</p>}
-        {approved && <p className="muted">승인된 동작이다 — 다시 만들려면 먼저 버리기로 비운다.</p>}
-        {s.progress && s.genBusy && <ProgressBar p={s.progress} />}
-        {s.stageText && s.genBusy && <p className="message">{s.stageText}</p>}
-        {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
-        {!dimsOk && s.clipId === "base" && <p className="message">크기는 16 이상의 숫자여야 한다.</p>}
-      </section>
+        <button
+          type="button"
+          className="insp-approve"
+          onClick={s.approve}
+          disabled={!s.lastResult || s.approveBusy || s.genBusy || approved}
+          title="승인 기록 속도·반복은 동작 칸의 값 — 뷰포트 재생 속도는 미리보기 전용"
+        >
+          {s.approveBusy ? "승인 중…" : "승인 →"}
+        </button>
+      </div>
+      <p className="muted">
+        {clip !== null && clip.status === "approved"
+          ? fileMissing
+            ? "승인본 파일이 없다 — 다시 만들거나 버린다."
+            : "승인했다 — 트리에 ✓, 다음 동작의 기준 한 장으로 쓴다."
+          : "승인하면 트리에 ✓ 이 붙는다."}
+      </p>
+      {clip !== null && clip.approvedPath && !fileMissing && (
+        <div className="insp-approved">
+          <ImagePreview path={clip.approvedPath} maxEdge={128} alt="승인본 썸네일" />
+          <span className="muted">승인본</span>
+        </div>
+      )}
 
-      {/* --- 다시 그리기 (기본 동작 — 승인본 위의 부분 재생성, 설계 §13.2) ---
-          늘 승인본 원본 + 마스크에서 시작한다(Case 55). 마스크는 뷰포트 도구가
-          컨텍스트에 올려 둔 것(maskResult) — 승인본이 바뀌면 오래된 것으로
-          안내하고 다시 고르게 한다. */}
-      {s.clipId === "base" && (
-        <section className="insp-section" ref={regenSectionRef}>
-          <div className="insp-title">다시 그리기</div>
+      {/* --- 승인본 위 부분 재생성 — 기준 자세 칸에서만, 마스크가 있는 자리에서 --- */}
+      {regenPossible && (
+        <div className="insp-block" ref={regenRef}>
           {!s.maskResult ? (
             s.maskOpen ? (
               <p className="message">
@@ -245,10 +353,10 @@ export function Inspector() {
               </p>
             ) : (
               <p className="muted">
-                뷰포트 위 '다시 그릴 부분 고르기'로 다시 그릴 부분을 칠한다 — 칠한 부분만 새 그림으로 바꾸고 나머지는 원본 그대로다.
+                뷰포트 위 '다시 그릴 부분 고르기'로 칠한다 — 칠한 부분만 새 그림으로 바꾸고 나머지는 원본 그대로다.
               </p>
             )
-          ) : !maskFresh ? (
+          ) : !maskIsFresh(s.maskForPath, baseApprovedPath) ? (
             <p className="message">
               승인본이 바뀌어 마스크가 오래됐다 — 뷰포트 위 '다시 그릴 부분 고르기'로 부분을 다시 고른다.
             </p>
@@ -258,7 +366,7 @@ export function Inspector() {
                 다시 그릴 부분 — 넓이 {s.maskResult.areaPercent.toFixed(1)}% · 승인본 위에 칠한 마스크
               </p>
               <label className="field">
-                <span>이 부분에 넣을 것 (비우면 캐릭터 프롬프트를 유지한다)</span>
+                <span>이 부분에 넣을 것 (비우면 캐릭터 설명문을 유지한다)</span>
                 <input
                   value={partPrompt}
                   onChange={(e) => setPartPrompt(e.currentTarget.value)}
@@ -300,16 +408,13 @@ export function Inspector() {
                   <input
                     value={regenSeedText}
                     onChange={(e) => setRegenSeedText(e.currentTarget.value)}
-                    placeholder="123"
                     disabled={!s.reachable || s.genBusy}
                   />
                 </label>
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText })
-                }
+                onClick={() => s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText })}
                 disabled={!s.reachable || s.genBusy}
               >
                 {s.genBusy ? "다시 그리는 중…" : "이 부분만 다시 그리기"}
@@ -326,13 +431,13 @@ export function Inspector() {
                       className="insp-approve"
                       onClick={s.approveRegen}
                       disabled={s.approveBusy || s.genBusy}
-                      title="고른 후보(뷰포트 아래)를 새 승인본으로 기록한다 — 원본 승인본은 파일로 남는다"
+                      title="고른 후보(뷰포트 아래)를 새 기준 자세로 기록한다 — 원본 승인본은 파일로 남는다"
                     >
                       {s.approveBusy ? "승인 중…" : "승인 →"}
                     </button>
                   </div>
                   <p className="muted">
-                    뷰포트 아래에서 후보를 눌러 크게 본다 — 승인하면 새 승인본이 되고 트리 ✓ 이 그대로 유지된다.
+                    뷰포트 아래에서 후보를 눌러 크게 본다 — 승인하면 새 기준 자세가 되고 트리 ✓ 은 유지된다.
                   </p>
                 </>
               ) : (
@@ -340,87 +445,40 @@ export function Inspector() {
               )}
             </>
           )}
-        </section>
+        </div>
       )}
 
-      {/* --- 결과 --- */}
-      <section className="insp-section">
-        <div className="insp-title">결과</div>
-        {s.verdict ? (
-          <VerdictSummary human={s.verdict.human} detail={s.verdict.detail} />
-        ) : s.genBusy ? (
-          <p className="message">만드는 중…</p>
-        ) : (
-          <p className="muted">만들면 판정이 여기에 보인다. 마음에 들면 승인한다.</p>
-        )}
-        <div className="field-row">
-          <button
-            type="button"
-            onClick={s.discard}
-            disabled={clip.status === "none" || s.approveBusy || s.genBusy}
-          >
-            버리기
-          </button>
-          <button
-            type="button"
-            className="insp-approve"
-            onClick={s.approve}
-            disabled={!s.lastResult || s.approveBusy || s.genBusy || approved}
-            title="승인 기록 속도·반복은 동작 칸의 값(아래 내보내기 섹션에서 고친다) — 뷰포트 재생 속도는 미리보기 전용"
-          >
-            {s.approveBusy ? "승인 중…" : "승인 →"}
-          </button>
-        </div>
-        <p className="muted">
-          {clip.status === "approved"
-            ? fileMissing
-              ? "승인본 파일이 없다 — 다시 만들거나 버린다."
-              : "승인했다 — 트리에 ✓, 다음 동작의 기준 한 장으로 쓴다."
-            : "승인하면 트리에 ✓ 이 붙는다."}
-        </p>
-        {clip.approvedPath && !fileMissing && (
-          <div className="insp-approved">
-            <ImagePreview path={clip.approvedPath} maxEdge={128} alt="승인본 썸네일" />
-            <span className="muted">승인본</span>
-          </div>
-        )}
-      </section>
-
-      {/* --- 내보내기 --- */}
-      <section className="insp-section">
-        <div className="insp-title">내보내기</div>
-        <BrowseField
-          label="출력 폴더 (비워 두면 앱 데이터 작업 폴더)"
-          directory
-          value={s.exportDir}
-          onChange={s.setExportDir}
-          placeholder="D:\game\assets"
-          disabled={s.exportBusy}
-        />
-        {/* 동작 속도 (정정 3건) — 결과물에 기록되는 값은 이 동작 칸의 것. 뷰포트
-            속도는 미리보기 전용이라 여기에 반영되지 않는다. */}
-        <label className="field small">
-          <span>동작 속도 (이 값이 meta·manifest와 승인 기록에 들어간다)</span>
-          <span className="size-pair">
-            <input
-              type="number"
-              min={1}
-              step={1}
-              inputMode="numeric"
-              value={clip.fps}
-              onChange={(e) => s.setClipFps(Number(e.currentTarget.value))}
-              disabled={s.exportBusy}
-            />
-            <span className="muted">fps</span>
-          </span>
-        </label>
-        <pre className="muted insp-spec">{exportSummary(clip.sheet, clip.fps, cellSize).join("\n")}</pre>
-        {clip.sheet ? (
-          clip.approvedPath ? (
+      {/* --- Unity 내보내기 — 시트가 있는 동작(방향·걷기)만, 그 칸의 결과물 --- */}
+      <div className="insp-block">
+        {clip?.sheet ? (
+          clip.approvedPath && !fileMissing ? (
             <>
-              {/* 내보내기 축소(카드 '내보내기 축소 규격') — 승인 원본은 크게 유지
-                  하고 내보낼 때만 셀 크기(32·64·128·256, 기본 32 = 기존 계약)를
-                  골라 정수 축소한다. 재생·미리보기는 원본 그대로다. */}
+              <BrowseField
+                label="출력 폴더 (비워 두면 앱 데이터 작업 폴더)"
+                directory
+                value={s.exportDir}
+                onChange={s.setExportDir}
+                placeholder="D:\game\assets"
+                disabled={s.exportBusy}
+              />
+              {/* 동작 속도 — 결과물에 기록되는 값은 이 동작 칸의 것. 뷰포트 속도는
+                  미리보기 전용이라 여기에 반영되지 않는다. */}
+              <label className="field small">
+                <span>동작 속도 (이 값이 meta·manifest와 승인 기록에 들어간다)</span>
+                <span className="size-pair">
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    inputMode="numeric"
+                    value={clip.fps}
+                    onChange={(e) => s.setClipFps(Number(e.currentTarget.value))}
+                    disabled={s.exportBusy}
+                  />
+                  <span className="muted">fps</span>
+                </span>
+              </label>
+              <pre className="muted insp-spec">{exportSummary(clip.sheet, clip.fps, cellSize).join("\n")}</pre>
               <label className="field small">
                 <span>내보내기 셀 크기 (정수 축소 — 기본 32, 기존 계약)</span>
                 <select
@@ -482,7 +540,7 @@ export function Inspector() {
             <p className="muted">승인본이 생기면 내보낼 수 있다.</p>
           )
         ) : (
-          <p className="muted">기본 한 장은 시트가 아니어서 내보내지 않는다 — 방향·걷기를 고른다.</p>
+          <p className="muted">기준 자세는 시트가 아니어서 Unity 클립으로 내보내지 않는다 — 방향·걷기 칸을 고른다.</p>
         )}
         {s.exportNote && (
           <p
@@ -492,10 +550,34 @@ export function Inspector() {
             {s.exportNote.text}
           </p>
         )}
-        <p className="muted">
-          내보내면 납품 3종(시트·Unity 메타·목록)이 한 폴더에 묶인다 — 내보낸 묶음은 하단 '내보내기' 탭 목록에.
-        </p>
-      </section>
+        {clip?.sheet && (
+          <p className="muted">
+            내보내면 납품 3종(시트·Unity 메타·목록)이 한 폴더에 묶인다 — 내보낸 묶음은 하단 목록에.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 종류 노드 — 자리만 확보 (생성 폼 이식은 나중 — 카드 지시서)
+// ---------------------------------------------------------------------------
+
+function KindsPanel({ assetKind }: { assetKind: AssetKindId }) {
+  const setScreen = useUIStore((st) => st.setScreen);
+  return (
+    <div className="inspector">
+      <div className="insp-node">
+        <span className="insp-node-kind">종류</span>
+        <span className="insp-node-name">{kindLabel(assetKind)}</span>
+      </div>
+      <p className="muted">
+        종류 생성 폼은 캐릭터 재건 뒤에 이식된다 — 지금은 기존 종류 화면을 쓴다(같은 뒷단 명령).
+      </p>
+      <button type="button" onClick={() => setScreen(assetKind)}>
+        기존 {kindLabel(assetKind)} 화면 열기
+      </button>
     </div>
   );
 }

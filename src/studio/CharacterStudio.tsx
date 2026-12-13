@@ -46,6 +46,7 @@ import {
   clipSlot,
   emptyClip,
   useProjectStore,
+  type ClipId,
   type ClipSlotId,
 } from "../state/projectStore";
 import {
@@ -72,6 +73,7 @@ import {
   type WalkHdProgress,
 } from "./studioLogic";
 import { useConsoleStore } from "../state/consoleStore";
+import { useInspectorStore } from "../state/inspectorStore";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { MethodsRow } from "../components/MethodCard";
@@ -176,7 +178,7 @@ type Verdict = { human: string; detail: string };
 
 // --- 컨테이너가 갖는 상태와 내려보내는 API -----------------------------------
 
-type StudioApi = {
+export type StudioApi = {
   reachable: boolean;
   // 재생·보기 — 하나의 상태(Viewport·Timeline·Controls 가 공유한다)
   playback: Playback;
@@ -210,9 +212,12 @@ type StudioApi = {
   character: ReturnType<typeof useProjectStore.getState>["characters"][number] | null;
   /// (과도기) 8-칸 주소 — base·directions 는 정의 슬롯이다(clipSlot 보기).
   clipId: ClipSlotId;
+  /// 동작 선택 — 동작 패널(inspector 대상 'clip')도 함께 연다.
   selectClip: (id: ClipSlotId) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
+  /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다(정의 패널).
+  setRequiredClips: (characterId: string, clips: ClipId[]) => void;
   addCharacter: (name: string) => void;
   verified: Record<string, boolean>;
   /** 트리 '파일 없음' 판정 — isApprovedFileMissing 에 연결하는 파일 존재 술어. */
@@ -253,7 +258,9 @@ type StudioApi = {
   log: (target: string, result: string, detail?: string) => void;
 };
 
-const StudioCtx = createContext<StudioApi | null>(null);
+/// 컨텍스트 — 결합 상태 하나. 렌더 전환 테스트(Inspector.test.tsx)가 같은 값을
+/// props 로 직접 꽂아 본다(InspectorView) — zustand 없이 순수 렌더를 증명하는 자리.
+export const StudioCtx = createContext<StudioApi | null>(null);
 
 export function useStudio(): StudioApi {
   const v = useContext(StudioCtx);
@@ -655,7 +662,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       if (t.next) {
         const st = useProjectStore.getState();
         st.selectCharacter(character.id);
-        st.selectClip(t.next.clipId);
+        // 다음 동작 자동 채움 — 동작 패널이 그대로 이어진다(선택 기반 껍데기).
+        selectClip(t.next.clipId);
         setReferenceMap((m) => ({
           ...m,
           [`${character.id}:${t.next!.clipId}`]: t.next!.referencePath ?? "",
@@ -982,6 +990,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
 
   const selectClip = useCallback((id: ClipSlotId) => {
     useProjectStore.getState().selectClip(id);
+    // 선택 기반 껍데기 — 동작을 고르면 동작 패널이 열린다(대상 상태는 inspectorStore).
+    useInspectorStore.getState().setTarget({ kind: "clip" });
   }, []);
   const selectCharacter = useCallback((id: string) => {
     useProjectStore.getState().selectCharacter(id);
@@ -1000,8 +1010,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   );
   const setMethodId = useCallback((id: string) => {
     const clip = METHOD_CLIP[id];
-    if (clip) useProjectStore.getState().selectClip(clip);
-  }, []);
+    // 방법 ↔ 동작은 같은 선택의 두 보기 — selectClip 경로로 열어 대상 전환까지 같게.
+    if (clip) selectClip(clip);
+  }, [selectClip]);
 
   const image =
     selectedCandidate?.dataUrl ??
@@ -1044,6 +1055,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     selectClip,
     selectCharacter,
     updatePrompt,
+    setRequiredClips: (characterId, clips) => {
+      useProjectStore.getState().setRequiredClips(characterId, clips);
+    },
     addCharacter,
     verified,
     verifiedExists: fileExists,
