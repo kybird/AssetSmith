@@ -2,11 +2,23 @@
 // 요약·잘하는 것·한계가 비어 있지 않다. T4Direction1024(실험 변형)는
 // user_facing 규칙에 따라 카탈로그에 없다.
 import { describe, expect, it } from "vitest";
+import { WALK_SHEET } from "../state/projectStore";
 import {
   KNOWN_COMMANDS,
   METHODS,
   methodsForScreen,
 } from "./methods";
+// 화면 소스(읽기 전용 — appCss.test.ts 의 ?raw 패턴) — 카탈로그 command 가
+// 화면이 실제로 부르는 명령인지 정적 문자열 대조한다. 근거: 2026-12-13 카드
+// '걷기 방법 카드 설명 갱신' — 걷기 카드가 옛 t5 경로를 안내했으나 화면은
+// walk_generate_hd_sheet 를 invoke 한다.
+import studioSrc from "../studio/CharacterStudio.tsx?raw";
+
+const invokedInStudio = new Set(
+  [...studioSrc.matchAll(/\binvoke\s*(?:<[^()'"]*>)?\(\s*"([a-z_0-9]+)"/g)].map(
+    (m) => m[1],
+  ),
+);
 
 describe("방법 카탈로그 무결성", () => {
   it("모든 항목이 존재하는 백엔드 명령을 가리킨다", () => {
@@ -46,12 +58,25 @@ describe("방법 카탈로그 무결성", () => {
     expect(steps).toEqual(["① 기본 한 장", "② 방향", "③ 걷기"]);
   });
 
-  it("걷기 방법은 참고용임을 명시한다 (M5 실측 한계)", () => {
+  it("걷기 카드는 고해상도 경로 계약을 고정한다 (walk_generate_hd_sheet)", () => {
     const walk = METHODS.find((m) => m.id === "character-walk");
-    expect(walk?.summary).toContain("참고용");
-    expect(
-      walk?.limits.some((l) => l.includes("참고용") || l.includes("Case 50")),
-    ).toBe(true);
+    expect(walk?.command).toBe("walk_generate_hd_sheet");
+    // 카드 기본 해상도 == 화면 invoke 가 실제 보내는 셀 크기(WALK_SHEET.cell)
+    expect(walk?.defaultDims).toEqual({
+      width: WALK_SHEET.cell,
+      height: WALK_SHEET.cell,
+    });
+    expect(walk?.summary).not.toContain("참고용");
+  });
+
+  it("캐릭터 카드의 command 는 화면이 실제로 부르는 명령과 같다", () => {
+    for (const m of methodsForScreen("character")) {
+      const base = m.command.match(/^([a-z_]+)\(/)?.[1] ?? m.command;
+      expect(invokedInStudio, `${m.id} → ${base}`).toContain(base);
+    }
+    // 옛 4방향 참고용 경로는 화면이 부르지 않는다 — 백엔드 폴백 소유
+    // (CharacterStudio.tsx 주석 "프론트는 걷기 HD 본대만 안다").
+    expect(invokedInStudio.has("t5_generate_walksheet")).toBe(false);
   });
 
   it("실험 변형(t4_direction_1024)은 카탈로그에 없다 (user_facing 규칙)", () => {

@@ -131,22 +131,26 @@ export const METHODS: Method[] = [
     id: "character-walk",
     screen: "character",
     step: "③ 걷기",
-    command: "t5_generate_walksheet",
-    summary: "4방향×4프레임 걷기 시트를 만든다 — 참고용",
-    how: "기본 한 장 위에 칸 안내를 겹쳐 참조로 넣어 16프레임을 한 번에 만들고, 행별로 자르고 정렬·팔레트 통일 후 시트로 조립한다.",
+    command: "walk_generate_hd_sheet",
+    summary: "4방향×4프레임 걷기 시트를 프레임마다 크게 그려 만든다",
+    how: "걷기 동작의 뼈대를 잡아 16프레임을 한 장씩 1024² 크기로 그려 4×4 시트로 모은다. 각 프레임은 기본 한 장(① 승인본)을 함께 참조해 생김새를 유지한다.",
     goodFor: [
-      "16프레임 걷기 시트를 한 번의 생성으로",
-      "4방향이 한 팔레트를 공유",
-      // 출처: t5.rs 파일 헤더 "시트 통생성 → 행 분할 → register_row_frames → shared 팔레트"
+      "프레임이 1024² 고해상도 — 게임 크기로 줄여도 디테일이 살아 있다",
+      "프레임별 성공·실패가 낱낱이 기록된다",
+      // 출처: what-is-implemented.md 대조표(2026-12-13) "walk_generate_hd_sheet —
+      // 1024² 프레임 16장 → 4096² 시트(4walk 생성은 폴백으로 존치)" + CharacterStudio
+      // WalkHdWire 주석 "프레임별 상태·뼈대 잉크(‰)가 전부 남는다(조용한 누락 금지)"
     ],
     limits: [
-      "참고용 — 자동 검사에서 보행 신호가 약하면 화면에 표시된다",
-      "뒤방향 프레임은 머리 장식에 가려 몸 변화가 약한 경향",
+      "프레임 16장을 한 장씩 그려 몇 분 소요된다",
+      "왼쪽·오른쪽 방향은 어긋나 섞일 수 있다 — 포즈는 자세를 고정하지만 방향까지는 못 한다",
       "기본 한 장(① 단계)이 먼저 필요하다",
-      // 출처: M5 12시드 실측(Case 50) — walk_status best-effort 상한
+      // 출처: Case 88 실측(255s/16프레임 · "left/right 행은 측면·3/4·뒷면 혼합" ·
+      // "포즈 뼈대는 자세·보행을 강제하지만 방향까지는 못 한다") + CharacterStudio
+      // masterStillPath 빈값 검사 "걷기 HD는 기본 승인본이 필요하다"
     ],
     needs: "없음 — 바로 만들 수 있다 (기본 한 장만 먼저)",
-    defaultDims: { width: 512, height: 512 },
+    defaultDims: { width: 1024, height: 1024 },
     sample: sampleUrl("character-walk"),
     sampleSeed: 4205,
   },
@@ -225,11 +229,14 @@ export function methodsForScreen(screen: ScreenId): Method[] {
 }
 
 /// 명령이 실제 존재하는지 검증용 — 백엔드 invoke 이름 목록.
+/// t5_generate_walksheet 는 백엔드 폴백으로 존재한다 — 화면이 부르는 건 아니다
+/// (what-is-implemented.md 2026-12-13: "프론트는 걷기 HD 본대만 안다").
 export const KNOWN_COMMANDS = [
   "comfy_generate",
   "batch_generate_icons",
   "t4_generate_sheet",
   "t5_generate_walksheet",
+  "walk_generate_hd_sheet",
   "t6_generate_tileset",
   "t7_generate_texture",
   "t8_generate_vfx",
