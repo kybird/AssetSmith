@@ -817,6 +817,36 @@ export function parseProject(json: string): ProjectSave {
   }
 }
 
+/// persist merge(재수화 병합) 몸통 — 통합 시험이 직접 때리는 단위(카드
+/// 'zustand persist merge 승격 경로 무직접 커버'). zustand merge 계약 그대로:
+/// 저장된 지문(persisted — localStorage 값의 state 필드)을 coerce 로 닦아
+/// 내보낸다. 옛(v1) 캐릭터의 '기본 승인본 → 설정 v1' 승격도 이 경로에서
+/// 일어난다(멱등 — 재복원에도 안전). 스토어의 merge 옵션은 이 함수에 위임한다.
+export function mergePersisted(
+  persisted: unknown,
+  current: Pick<ProjectState, "selectedClipId">,
+): Pick<
+  ProjectState,
+  "characters" | "selectedCharacterId" | "selectedClipId" | "kindItems"
+> {
+  const p = (persisted ?? {}) as Partial<ProjectSave>;
+  const characters = coerceCharacters(p.characters);
+  const selectedCharacterId =
+    typeof p.selectedCharacterId === "string" &&
+    characters.some((c) => c.id === p.selectedCharacterId)
+      ? p.selectedCharacterId
+      : null;
+  const selectedClipId = isClipSlotId(p.selectedClipId)
+    ? p.selectedClipId
+    : current.selectedClipId;
+  return {
+    characters,
+    selectedCharacterId,
+    selectedClipId,
+    kindItems: coerceKindItems(p.kindItems),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 스토어 — 액션은 위의 순수 함수를 씌운 것뿐이다.
 // ---------------------------------------------------------------------------
@@ -966,25 +996,10 @@ export const useProjectStore = create<ProjectState>()(
       // 저장된 모양을 그대로 믿지 않고 coerce로 닦는다 — 반쯤 깨진 옛 저장도
       // 빈 칸으로 채워 복원하고, 완전히 깨졌으면 빈 상태로 시작한다. 옛(v1)
       // 캐릭터는 같은 경로에서 새 모양으로 승격된다(멱등 — 재복원에도 안전).
-      merge: (persisted, current) => {
-        const p = (persisted ?? {}) as Partial<ProjectSave>;
-        const characters = coerceCharacters(p.characters);
-        const selectedCharacterId =
-          typeof p.selectedCharacterId === "string" &&
-          characters.some((c) => c.id === p.selectedCharacterId)
-            ? p.selectedCharacterId
-            : null;
-        const selectedClipId = isClipSlotId(p.selectedClipId)
-          ? p.selectedClipId
-          : current.selectedClipId;
-        return {
-          ...current,
-          characters,
-          selectedCharacterId,
-          selectedClipId,
-          kindItems: coerceKindItems(p.kindItems),
-        };
-      },
+      merge: (persisted, current) => ({
+        ...current,
+        ...mergePersisted(persisted, current),
+      }),
     },
   ),
 );

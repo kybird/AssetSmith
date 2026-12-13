@@ -21,6 +21,7 @@ import {
   emptyProjectSave,
   isApprovedFileMissing,
   isClipReady,
+  mergePersisted,
   nextClipFor,
   newCharacter,
   parseProject,
@@ -769,6 +770,91 @@ describe("저장·복원 — 버전을 찍고, 실패하면 빈 상태 (AC #2)",
     const restored = parseProject(json);
     expect(restored.selectedCharacterId).toBeNull();
     expect(restored.characters).toHaveLength(1);
+  });
+});
+
+describe("persist merge 재수화 병합 — 옛 localStorage 지문이 merge 를 거쳐 승격된다 (통합)", () => {
+  /// 옛 형태(v1) localStorage 지문 — zustand persist 가 실제로 담는 봉투
+  /// ({ state, version }) 그대로. merge 는 봉투를 풀어 나온 state 를 받는다.
+  /// 위 parseProject 시험과 같은 옛 캐릭터 모양(prompt + clips{base·directions·walk}).
+  const legacyFingerprint = JSON.stringify({
+    state: {
+      characters: [
+        {
+          id: "char-merge-knight",
+          name: "기사",
+          prompt: "a knight in silver armor",
+          clips: {
+            base: {
+              status: "approved",
+              generatedPath: "D:\\기사\\base_gen.png",
+              approvedPath: "D:\\기사\\base_ok.png",
+              sheet: null,
+              fps: 8,
+              loop: "loop",
+            },
+            directions: {
+              status: "approved",
+              generatedPath: "D:\\기사\\dir_gen.png",
+              approvedPath: "D:\\기사\\dir_sheet.png",
+              sheet: { rows: 4, cols: 1, cell: 1024 },
+              fps: 8,
+              loop: "loop",
+            },
+            walk: {
+              status: "approved",
+              generatedPath: "D:\\기사\\walk_gen.png",
+              approvedPath: "D:\\기사\\walk_ok.png",
+              sheet: { rows: 4, cols: 4, cell: 1024 },
+              fps: 10,
+              loop: "pingpong",
+            },
+          },
+        },
+      ],
+      selectedCharacterId: "char-merge-knight",
+      selectedClipId: "base",
+    },
+    version: 1,
+  });
+
+  it("옛(v1) 지문이 merge 를 거쳐 '기본 승인본 → 설정 v1'로 승격된다", () => {
+    // node 에는 localStorage 가 없다 — 봉투를 직접 풀어 merge 계약
+    // (persisted, current)으로 때린다. 스토어의 merge 옵션은 이 함수에 위임한다.
+    const envelope = JSON.parse(legacyFingerprint) as { state: unknown };
+    const merged = mergePersisted(envelope.state, { selectedClipId: "walk" });
+    expect(merged.characters).toHaveLength(1);
+    const c = merged.characters[0];
+    // 기본 승인본 → 정의의 기준 자세 (설정 v1 승격 — parseProject 와 같은 계약).
+    expect(c.definition.version).toBe(1);
+    expect(c.definition.basePosePath).toBe("D:\\기사\\base_ok.png");
+    expect(c.definition.description).toBe("a knight in silver armor");
+    expect(c.definition.views.every((v) => v.imagePath === "D:\\기사\\dir_sheet.png")).toBe(true);
+    // 동작 칸(파생)은 여섯 키로 옮겨진다 — base·directions 키는 없다.
+    expect(Object.keys(c.clips)).toEqual(["walk", "death", "sit", "lie", "sleep", "skill"]);
+    expect(approvedFilePath(c, "walk")).toBe("D:\\기사\\walk_ok.png");
+    // 저장된 선택(캐릭터·'base' 칸)은 그대로 산다.
+    expect(merged.selectedCharacterId).toBe("char-merge-knight");
+    expect(merged.selectedClipId).toBe("base");
+  });
+
+  it("저장에 selectedClipId 가 없으면 현재(current) 값을 지킨다 — merge 계약", () => {
+    const envelope = JSON.parse(legacyFingerprint) as {
+      state: Record<string, unknown>;
+    };
+    delete envelope.state.selectedClipId;
+    const merged = mergePersisted(envelope.state, { selectedClipId: "walk" });
+    expect(merged.selectedClipId).toBe("walk");
+  });
+
+  it("깨진 지문(characters 문자열·모양이 안 맞는 항목)은 버려서 복원한다", () => {
+    const merged = mergePersisted(
+      { characters: "깨짐", selectedCharacterId: 42, kindItems: [{}] },
+      { selectedClipId: "base" },
+    );
+    expect(merged.characters).toEqual([]);
+    expect(merged.selectedCharacterId).toBeNull();
+    expect(merged.kindItems).toEqual([]);
   });
 });
 
