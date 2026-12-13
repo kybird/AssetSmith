@@ -10,9 +10,10 @@ use serde::Serialize;
 use serde_json::Map;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 const DEFAULT_RUNTIME_ROOT: &str = r"D:\Project\ComfyUI\ComfyUI-Easy-Install";
 const DEFAULT_PORT: u16 = 8188;
@@ -65,6 +66,30 @@ pub struct GenResult {
 /// then the generation is parked as `held`). sprite-gen's max-passes 3 is a
 /// reference value only; the plan's max 2 wins here (card note).
 pub const MAX_RETRIES: u32 = 2;
+
+/// 크래시 자동 재기동 상한 — 작업(generate() 호출)당 1회(계획 §6 M4 카드 ③:
+/// 무한 재기동 금지). 재기동 대기 시간의 상한은 start() 의
+/// STARTUP_TIMEOUT_SECS(120s) 이 그대로 적용된다 — 대기 시계와 재시도 시계는
+/// 분리돼 있어 재기동 대기가 다음 시도의 600s 폴링 상한을 소모하지 않는다.
+pub const CRASH_RESTARTS_PER_TASK: u32 = 1;
+
+/// 크래시 자동 재기동 시도의 결과 — 기록·UI 알림·테스트 단언의 증거
+/// (조용한 복구 금지, 카드 ④).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartOutcome {
+    /// 서버가 살아 있었다 — 이 실패의 원인은 서버 밖(타임아웃 등). 재기동
+    /// 대상이 아니므로 시도하지 않고 작업의 재기동 예산도 소모하지 않는다.
+    ServerAlive,
+    /// 앱이 직접 띄운 인스턴스였다 — 좀비 pid 정리 후 재기동해 준비 완료.
+    Restarted { pid: u32 },
+    /// 재기동을 시도했지만 준비 상한(STARTUP_TIMEOUT_SECS) 내에 뜨지 않았다.
+    /// 이후 재시도는 죽은 서버를 향해 진행되어 정직하게 held 로 끝난다.
+    RestartFailed(String),
+    /// 사용자가 따로 띄운 인스턴스(attach)였다 — 소유하지 않은 프로세스다.
+    /// 정책: 함부로 재기동하지 않는다(stop() 이 남의 인스턴스를 죽이지 않는
+    /// 것과 같은 계약). 실패는 재시도→held 로 이어진다.
+    NotOwned,
+}
 
 /// Internal failure taxonomy — the retry/non-retry bifurcation as a type.
 #[derive(Debug, Clone)]
@@ -192,6 +217,38 @@ where
             }
         }
     }
+}
+
+/// 재기동 사실의 UI 알림 — 기존 comfy-progress 이벤트를 재사용한다(프론트
+/// 변경 없음). kind 는 ws_closed: 진행 줄의 기존 문구 "연결이 닫혔다 — 결과를
+/// 기다리는 중" 이 재기동 대기 중의 실제 상태와 일치하고, 재기동되면 다음
+/// 시도의 execution_start 가 이어진다. 원문 진단은 message 에 실린다.
+/// 툴바의 ComfyUI 상태 배지는 기존 3초 comfy_status 폴링이 사망→복구를
+/// 그대로 반영한다. 상세 기록은 restart_after_crash 의 eprintln 이 담당.
+fn notify_restart<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &RestartOutcome) {
+    let message = match outcome {
+        RestartOutcome::ServerAlive => return, // 알림 대상 아님 — 재기동하지 않았다
+        RestartOutcome::Restarted { pid } => {
+            format!("server crashed — auto-restarted (pid {pid}), task resumes on retry")
+        }
+        RestartOutcome::RestartFailed(reason) => {
+            format!("server crashed — auto-restart failed: {reason}")
+        }
+        RestartOutcome::NotOwned => {
+            "server crashed — attached instance is not auto-restarted (user-started ComfyUI)".into()
+        }
+    };
+    let _ = app.emit(
+        progress::EVENT_NAME,
+        progress::ProgressEvent {
+            kind: "ws_closed".into(),
+            node: None,
+            value: None,
+            max: None,
+            prompt_id: None,
+            message: Some(message),
+        },
+    );
 }
 
 pub struct ComfyManager {
@@ -339,6 +396,46 @@ impl ComfyManager {
             }
         }
     }
+
+    /// M4 크래시 자동 재기동 — 서버 사망(연결 거부)이 확인된 지점에서만 불린다.
+    /// 사망 판정은 객관적 프로브(/system_stats 전송 실패)로 하며, 살아 있는
+    /// 서버(원인이 서버 밖인 실패 — 타임아웃 등)는 재기동하지 않는다(카드 ③:
+    /// 재기동해도 소용없는 원인은 Fatal 그대로). 앱이 직접 띄운 인스턴스만
+    /// 재기동한다 — 좀비 pid(포트는 닫혔는데 pid 가 살아 있음)는 stop() 의
+    /// taskkill /T /F 계약을 재사용해 정리하고 start()(attach 우선·준비 상한
+    /// STARTUP_TIMEOUT_SECS)로 다시 띄운다. attach(사용자 인스턴스)는 소유하지
+    /// 않은 프로세스다 — 재기동하지 않고 NotOwned 로 사실만 기록한다(정책).
+    /// 모든 분기가 eprintln 로 기록된다 — 조용한 복구 금지(카드 ④).
+    pub async fn restart_after_crash(&self) -> RestartOutcome {
+        if self.status().await.reachable {
+            eprintln!("assetsmith: comfy failure with server alive — no restart (cause is outside the server)");
+            return RestartOutcome::ServerAlive;
+        }
+        let owned = self.child_pid.lock().unwrap().is_some();
+        if !owned {
+            eprintln!(
+                "assetsmith: comfy crash detected — attached instance, not ours to restart (policy: user-started ComfyUI is never auto-restarted)"
+            );
+            return RestartOutcome::NotOwned;
+        }
+        // 좀비 정리 — 이미 죽은 pid 의 taskkill 은 실패가 정상이므로 결과는
+        // 기록만 하고 진행한다.
+        if let Err(e) = self.stop() {
+            eprintln!("assetsmith: comfy zombie cleanup skipped: {e}");
+        }
+        eprintln!("assetsmith: comfy crash detected — auto-restarting (app-spawned instance)");
+        match self.start().await {
+            Ok(_) => {
+                let pid = self.child_pid.lock().unwrap().unwrap_or(0);
+                eprintln!("assetsmith: comfy restarted and ready (pid {pid}) — task will resume on the next retry");
+                RestartOutcome::Restarted { pid }
+            }
+            Err(e) => {
+                eprintln!("assetsmith: comfy restart failed within the startup bound: {e}");
+                RestartOutcome::RestartFailed(e)
+            }
+        }
+    }
 }
 
 impl ComfyManager {
@@ -360,6 +457,11 @@ impl ComfyManager {
             .get("seed")
             .and_then(|v| v.as_u64())
             .unwrap_or_else(random_seed);
+        // M4 크래시 자동 재기동 예산 — 작업당 CRASH_RESTARTS_PER_TASK(1) 회.
+        // ServerAlive 는 시도가 아니므로 예산을 소모하지 않는다(이후 시도에서
+        // 실제 사망을 볼 수 있다). 클로저는 한 작업 안에서 순차 호출되므로
+        // 읽기→증가 사이 경합은 없다.
+        let restarts_done = Arc::new(AtomicU32::new(0));
         run_with_retry(initial_seed, MAX_RETRIES, move |seed| {
             let mut params = params.clone();
             params.insert("seed".into(), serde_json::json!(seed));
@@ -374,10 +476,23 @@ impl ComfyManager {
                 client_id.clone(),
             ));
             let reference = reference_path.clone();
+            let notice_app = app.clone();
+            let restarts_done = restarts_done.clone();
             async move {
                 let result = self
                     .generate_inner(template, &mut params, &client_id, reference)
                     .await;
+                // M4 크래시 자동 재기동 — Retryable 실패 뒤에만, 그리고 서버가
+                // 실제로 죽어 있을 때만(객관적 프로브). run_with_retry 본문의
+                // 재시도 횟수·시드 갱신 계약은 그대로다(카드: 최소 변경).
+                if result.is_err() && restarts_done.load(Ordering::SeqCst) < CRASH_RESTARTS_PER_TASK {
+                    let outcome = self.restart_after_crash().await;
+                    if !matches!(outcome, RestartOutcome::ServerAlive) {
+                        // 시도(또는 정책 판정)가 1회분 — 예산 소진, 무한 재기동 금지.
+                        restarts_done.fetch_add(1, Ordering::SeqCst);
+                        notify_restart(&notice_app, &outcome);
+                    }
+                }
                 // Per-attempt teardown ("실패는 아무것도 남기지 않는다"): the
                 // failed attempt's WS subscription and seed die with it — no
                 // app-side artifact survives into the next attempt that a
@@ -879,6 +994,57 @@ mod tests {
         assert_eq!(err.attempts, 2);
     }
 
+    // ── M4 크래시 자동 재기동 — 정책 단위 시험(외부 프로세스 부작용 없음) ──
+
+    /// 닫힌 포트(127.0.0.1:1 — 연결 거부 즉시 반환) + 존재할 수 없는 런타임
+    /// 경로 — 재기동 시도가 상한 안에서 정직하게 실패하는 것을 증명하는 안전장치.
+    /// pid 는 살아 있을 수 없는 값(Windows 의 pid 할당 범위 밖).
+    fn manager_that_cannot_start(spawned: bool) -> ComfyManager {
+        ComfyManager {
+            root: PathBuf::from(r"Z:\assetsmith-test-nonexistent"),
+            port: 1,
+            use_sage_attention: false,
+            child_pid: Mutex::new(spawned.then_some(2_147_483_647)),
+        }
+    }
+
+    #[tokio::test]
+    async fn crash_restart_policy_leaves_attached_instances_alone() {
+        // 카드 ② — 사용자가 띄운 인스턴스(attach)는 재기동하지 않는다.
+        let mgr = manager_that_cannot_start(false);
+        assert_eq!(mgr.restart_after_crash().await, RestartOutcome::NotOwned);
+        // child_pid 는 그대로 None — 아무 프로세스도 만지지 않았다.
+        assert!(mgr.child_pid.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn crash_restart_attempt_is_bounded_and_honest_on_failure() {
+        // 카드 ①·③ — 소유 인스턴스는 재기동을 시도한다(좀비 정리 → start()).
+        // 런타임 경로가 없으면 start() 사전 검사가 즉시 실패한다 — 상한 밖
+        // 대기 없이 RestartFailed 로 정직하게 끝난다.
+        let mgr = manager_that_cannot_start(true);
+        match mgr.restart_after_crash().await {
+            RestartOutcome::RestartFailed(reason) => assert!(
+                reason.contains("python not found"),
+                "bound failure must carry start()'s reason: {reason}"
+            ),
+            other => panic!("expected RestartFailed, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn crash_restart_probe_spares_live_servers() {
+        // 카드 ③ — 서버가 살아 있는 실패(타임아웃·GPU 밖 원인)는 재기동하지
+        // 않는다. 환경 적응형 단언: 8188 관측 결과와 분기가 일치해야 한다.
+        let mgr = ComfyManager::default();
+        let alive = mgr.status().await.reachable;
+        assert_eq!(
+            mgr.restart_after_crash().await,
+            if alive { RestartOutcome::ServerAlive } else { RestartOutcome::NotOwned },
+            "probe outcome must match the observed liveness"
+        );
+    }
+
     /// Find the ComfyUI PID listening on `port` and taskkill its tree.
     fn kill_comfyui_on_port(port: u16) -> Option<u32> {
         let out = std::process::Command::new("netstat").args(["-ano"]).output().ok()?;
@@ -961,5 +1127,67 @@ mod tests {
             "[live-retry] held after {} attempts — last_error={}",
             err.attempts, err.last_error
         );
+    }
+
+    // M4 AC#1 라이브 실증 — 앱이 직접 띄운 ComfyUI 를 작업 실행 중에 죽이면
+    // (이 시험은 우리 pid 로만 죽인다 — 사용자 인스턴스에 붙어 있으면 시작을
+    // 거부한다) 자동 재기동 후 재시도가 이어져 작업이 완료된다.
+    // Run: cargo test -- --ignored comfy::tests::live_crash_autorestart --nocapture
+    #[tokio::test]
+    #[ignore = "spawns and kills its own ComfyUI on 127.0.0.1:8188; cold restart can take minutes"]
+    async fn live_crash_autorestart_resumes_task() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let mgr = ComfyManager::default();
+        let started = mgr.start().await.expect("ComfyUI must start");
+        assert!(started.reachable, "start() must end reachable: {started:?}");
+        let pid_before = mgr
+            .child_pid
+            .lock()
+            .unwrap()
+            .expect("test requires an APP-SPAWNED instance — stop user-started ComfyUI on 8188 first");
+        println!("[live-restart] ComfyUI ready — app-spawned pid {pid_before}");
+
+        let mgr = Arc::new(mgr);
+        let params = t3_kill_params();
+        let job = {
+            let mgr = mgr.clone();
+            let handle = handle.clone();
+            let params = params.clone();
+            tokio::spawn(async move {
+                mgr.generate(TemplateKind::T3MasterStill, params, handle, None)
+                    .await
+            })
+        };
+        // POST 완료·실행 중 타이밍에 우리 pid 로 크래시 시뮬레이션. stop() 을
+        // 쓰지 않는다 — pid 소유 기록(child_pid)이 사라지면 재기동 정책이
+        // attach 로 오인한다(실제 크래시는 기록을 남긴 채 프로세스만 죽는다).
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let kill = Command::new("taskkill")
+            .args(["/PID", &pid_before.to_string(), "/T", "/F"])
+            .output()
+            .expect("taskkill runs");
+        assert!(
+            kill.status.success(),
+            "expected to kill our own pid {pid_before}: {}",
+            String::from_utf8_lossy(&kill.stderr)
+        );
+        println!("[live-restart] killed pid {pid_before} mid-generation — waiting for auto-restart");
+
+        let ok = job
+            .await
+            .expect("task join")
+            .expect("task must resume on the auto-restarted server and complete");
+        println!("[live-restart] task resumed and completed — seed {}", ok.seed);
+
+        // 재기동의 객관적 증거: 소유 pid 가 새 인스턴스로 교체됐고 서버가 떠 있다.
+        let pid_after = mgr
+            .child_pid
+            .lock()
+            .unwrap()
+            .expect("restart must record a new owned pid");
+        assert_ne!(pid_after, pid_before, "restart must spawn a fresh instance");
+        assert!(mgr.status().await.reachable, "restarted server must be reachable");
+        println!("[live-restart] auto-restart verified — pid {pid_before} -> {pid_after}");
     }
 }
