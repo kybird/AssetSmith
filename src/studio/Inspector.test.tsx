@@ -15,6 +15,7 @@ import { InspectorView } from "./Inspector";
 import type { StudioApi } from "./CharacterStudio";
 import { newCharacter, type Character } from "../state/projectStore";
 import type { InspectorTarget } from "../state/inspectorStore";
+import type { MaskResult } from "./mask";
 
 function knightCharacter(): Character {
   const c = newCharacter("기사", "a knight in silver armor");
@@ -316,5 +317,76 @@ describe("실행 단추는 입력 바로 아래, 결과는 그 근처다 (AC #3,
     const iGenerate = html.indexOf(">생성<");
     expect(iReference).toBeGreaterThan(-1);
     expect(iGenerate).toBeGreaterThan(iReference);
+  });
+});
+
+// ── 마스크 — 자국 유지·한 자리 확정 ('눈자리 마스크' 카드) ──────────────────────
+
+describe("부분 다시 그리기 — 기준 자세 칸에서 한 자리로 끝난다 ('눈자리 마스크' AC #2)", () => {
+  const target = { kind: "sheetCell", cell: "basePose" } as const;
+  const mask: MaskResult = {
+    maskPng: "data:image/png;base64,QUJD",
+    areaPercent: 4.2,
+    width: 832,
+    height: 1216,
+  };
+
+  it("확정된 기준 자세 + 칠한 자국 — 안내·실행·후보·확정이 같은 패널에 있다", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "base", {
+          reachable: true,
+          maskResult: mask,
+          maskForPath: knight.definition.basePosePath, // 신선 — 칠했던 바로 그 승인본
+        })}
+        target={target}
+      />,
+    );
+    // 자국 상태 안내 — 넓이가 보인다(확정 뒤에도 남는다는 문구와 함께).
+    expect(html).toContain("칠한 자국이 뷰포트 기준 자세 칸에 남아 있다");
+    expect(html).toContain("4.2%");
+    // 실행 단추(이 부분만 다시 그리기) — 입력(이 부분에 넣을 것) 바로 아래.
+    const iPartPrompt = html.indexOf("이 부분에 넣을 것");
+    const iStrength = html.indexOf("바꾸는 정도");
+    const iRun = html.indexOf("이 부분만 다시 그리기");
+    const iCandidatesNote = html.indexOf("결과는 위 후보 띠에 모인다");
+    expect(iPartPrompt).toBeGreaterThan(-1);
+    expect(iStrength).toBeGreaterThan(iPartPrompt);
+    expect(iRun).toBeGreaterThan(iStrength);
+    expect(iCandidatesNote).toBeGreaterThan(iRun);
+    // 후보·확정은 같은 패널의 공용 자리(위 후보 띠·확정 →)를 쓴다 — 다른 패널로 가지 않는다.
+    expect(html).toContain("확정 →");
+    expect(html).not.toContain("필요 동작 목록");
+  });
+
+  it("기준 자세가 바뀌어 자국이 오래됐으면 다시 칠하라고 말한다 — 실행은 그래도 그 자리", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "base", {
+          reachable: true,
+          maskResult: mask,
+          maskForPath: "D:\작업\옛_승인본.png", // 지금 기준 자세와 다르다 — 오래됨
+        })}
+        target={target}
+      />,
+    );
+    expect(html).toContain("자국이 오래됐다");
+    // 폼·실행 단추는 여전히 같은 자리에 있다.
+    expect(html).toContain("이 부분만 다시 그리기");
+  });
+
+  it("자국이 없으면 칠하기 안내가 나오고(실행 전 상태), 확정 전 캐릭터엔 블록이 아예 없다", () => {
+    const confirmedHtml = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base", { reachable: true })} target={target} />,
+    );
+    // 칠하기 안내 — SSR 은 홑따옴표를 &#x27; 로 이스케이프하므로 문장 끝부분으로 잡는다.
+    expect(confirmedHtml).toContain("로 칠한다");
+    expect(confirmedHtml).toContain("자국은 확정 뒤에도 남는다");
+
+    const fresh = newCharacter("신규", "a fresh knight");
+    const incubatingHtml = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(fresh, "base")} target={target} />,
+    );
+    expect(incubatingHtml).not.toContain("이 부분만 다시 그리기");
   });
 });

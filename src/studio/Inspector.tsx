@@ -197,6 +197,8 @@ function SheetCellPanel({ s, character, cell }: { s: Ins; character: Character; 
 }
 
 /// 기준 자세 칸 — 착상(설명·참고 그림·시드·크기) → 후보 비교 → 확정.
+/// 확정된 뒤에는 부분 다시 그리기(마스크) 흐름이 같은 패널에서 이어진다
+/// ('눈자리 마스크' 카드 — 칠하기·후보·확정이 한 자리, AC #2).
 function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const [genSettings] = useGenerationSettings();
   const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
@@ -204,11 +206,23 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const [seedText, setSeedText] = useState("");
   const [widthText, setWidthText] = useState(String(baseDims.width));
   const [heightText, setHeightText] = useState(String(baseDims.height));
+  // 다시 그리기 폼의 지역 값 — 캐릭터가 바뀌면 비운다.
+  const [partPrompt, setPartPrompt] = useState("");
+  const [strength, setStrength] = useState<RegenStrength>("much");
+  const [regenCount, setRegenCount] = useState(2);
+  const [regenSeedText, setRegenSeedText] = useState("");
+  useEffect(() => {
+    setPartPrompt("");
+    setRegenSeedText("");
+  }, [character.id]);
   const d = character.definition;
   const confirmed = d.basePosePath !== null;
   const promptOk = promptReady(d.description);
   const dimsOk =
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
+  const basePosePath = d.basePosePath;
+  // 마스크 — 칠해 둔 자국 상태·신선도(maskFlow 계약과 같은 판정).
+  const maskFresh = maskIsFresh(s.maskForPath, basePosePath);
   return (
     <div className="inspector">
       <div className="insp-node">
@@ -309,8 +323,98 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
           확정된 기준 자세가 있다 — 다시 만들어 확정하면 칸이 새 장으로 바뀐다(이전본은 파일로 남는다).
         </p>
       )}
-      <button type="button" onClick={() => s.selectClip("base")} title="부분 재생성(마스크)은 아직 동작 패널에 산다">
-        기본 칸 열기 — 부분 재생성(마스크)
+
+      {/* --- 부분 다시 그리기(마스크) — 확정된 기준 자세 위, 같은 패널에서 끝난다
+              ('눈자리 마스크' 카드 AC #2: 칠하기는 뷰포트 칸 안, 실행·후보·확정은
+              여기 — 후보 띠·확정 단추는 위와 같은 자리를 공유한다). --- */}
+      {confirmed && (
+        <div className="insp-block">
+          <div className="insp-block-label">부분 다시 그리기</div>
+          {s.maskResult ? (
+            maskFresh ? (
+              <p className="muted">
+                칠한 자국이 뷰포트 기준 자세 칸에 남아 있다 — 넓이 {s.maskResult.areaPercent.toFixed(1)}%
+                (확정 뒤에도 유지된다)
+              </p>
+            ) : (
+              <p className="message">
+                기준 자세가 바뀌어 자국이 오래됐다 — 뷰포트 기준 자세 칸의 '다시 그릴 부분 고르기'로 다시 칠한다.
+              </p>
+            )
+          ) : (
+            <p className="muted">
+              뷰포트 기준 자세 칸 위 '다시 그릴 부분 고르기'로 칠한다 — 칠한 부분만 새 그림으로 바꾸고
+              나머지는 원본 그대로다. 자국은 확정 뒤에도 남는다.
+            </p>
+          )}
+          <label className="field">
+            <span>이 부분에 넣을 것 (비우면 캐릭터 설명문을 유지한다)</span>
+            <input
+              value={partPrompt}
+              onChange={(e) => setPartPrompt(e.currentTarget.value)}
+              placeholder="the cape is crimson red"
+              disabled={!s.reachable || s.genBusy}
+            />
+          </label>
+          <div className="field-row">
+            <label className="field small">
+              <span>바꾸는 정도</span>
+              <select
+                value={strength}
+                onChange={(e) => setStrength(e.currentTarget.value as RegenStrength)}
+                disabled={!s.reachable || s.genBusy}
+              >
+                {REGEN_STRENGTHS.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field small">
+              <span>후보 수</span>
+              <select
+                value={regenCount}
+                onChange={(e) => setRegenCount(Number(e.currentTarget.value))}
+                disabled={!s.reachable || s.genBusy}
+              >
+                {[2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n}장
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field small">
+              <span>시드 (비우면 후보마다 다르게)</span>
+              <input
+                value={regenSeedText}
+                onChange={(e) => setRegenSeedText(e.currentTarget.value)}
+                disabled={!s.reachable || s.genBusy}
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText })
+            }
+            disabled={!s.reachable || s.genBusy}
+          >
+            {s.genBusy ? "다시 그리는 중…" : "이 부분만 다시 그리기"}
+          </button>
+          {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
+          <p className="muted">
+            결과는 위 후보 띠에 모인다 — 눌러 크게 보고 골라 '확정 →' 로 끝낸다(이전본은 파일로 남는다).
+          </p>
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={() => s.selectClip("base")}
+        title="옛 동작 칸(재생·내보내기·부분 재생성 폼) — 재생은 이쪽이 담당한다"
+      >
+        기본 칸 열기 — 재생·내보내기
       </button>
     </div>
   );

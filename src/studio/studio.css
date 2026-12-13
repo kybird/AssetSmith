@@ -371,6 +371,29 @@ body.resizer-active {
 
 /* 설정 시트 ('뷰포트 = 설정 시트' 카드) — 뷰포트가 시트 그 자체다: 기준 자세 칸 +
    방향 뷰 칸들 + 색 표 + 소품 줄. 칸 클릭이 선택이다. */
+/* 시트 모드 래퍼('눈자리 마스크' 카드) — viewport-stack 자식이 vp-root 가 아니게
+   되면서 flex: 1 을 잃지 않게 채운다. */
+.sheet-with-mask {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sheet-with-mask > .sheet {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 기준 자세 칸 래퍼 — 칠하기 단추를 칸 버튼의 형제로 두는 기준점('눈자리 마스크'). */
+.sheet-cell-wrap {
+  position: relative;
+}
+
+.sheet-cell-wrap > .sheet-cell {
+  width: 100%;
+}
+
 .sheet {
   display: flex;
   flex-direction: column;
@@ -427,9 +450,44 @@ body.resizer-active {
 .sheet-cell-art {
   aspect-ratio: 1 / 1;
   display: block;
+  position: relative; /* 자국 오버레이·칠하기 단추의 기준점 */
   background: repeating-conic-gradient(#1a1e26 0% 25%, #22272f 0% 50%) 0 / 16px 16px;
   border-radius: 4px;
   overflow: hidden;
+}
+
+/* 마스크 자국 오버레이 — 칸 그림(background-size: contain·가운데)과 같은 변환으로
+   얹는다(object-fit: contain 이 contain 배경과 같은 배치 수학이다). 어긋나면
+   크롭이 밀린다(카드 지시서). 확정 뒤에도 maskFlow 가 지우지 않는 한 남는다. */
+.sheet-cell-mask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* 칠하기 진입 — 마스크는 별도 모드가 아니라 칸 안의 동작이다. */
+.sheet-cell-paint {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  padding: 3px 6px;
+  font-size: 0.72rem;
+  text-align: center;
+  background: #1c2030;
+  border: 1px solid #3a4356;
+  border-radius: 4px;
+  cursor: pointer;
+  color: #c7d0de;
+}
+
+.sheet-cell-paint:hover {
+  border-color: #5b8def;
 }
 
 .sheet-cell-img {

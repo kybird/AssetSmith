@@ -36,6 +36,15 @@
   image-rendering: pixelated; /* AC#4 — 픽셀 보정 금지 */
 }
 
+/* 마스크 자국 오버레이 — 캔버스 위 vp-stage 안('눈자리 마스크' 카드). 배치
+   (어디에 얹을지)는 MaskOverlay 가 drawFrame 과 같은 framePlacement 로 계산한다 —
+   CSS 는 겹침만 담당한다(포인터 이벤트는 받지 않는 표시물). */
+.mask-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .vp-empty {
   position: absolute;
   inset: 0;

@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SheetView } from "./SheetView";
+import type { MaskResult } from "./mask";
 import { newCharacter, type Character } from "../state/projectStore";
 
 function knightWithSheet(): Character {
@@ -105,5 +106,67 @@ describe("착상 전 — placeholder 가 아니라 착상 안내 상태다 (카�
     // (콜백 실행은 DOM 없이는 불가하므로) 컨테이너 연결이 계약을 지키는지는
     // 아래 '컨테이너 연결' 테스트(inspectorStore 실경로)가 증명한다.
     expect(opened).toEqual([]); // 렌더만으로는 콜백이 돌지 않는다(정상)
+  });
+});
+
+describe("마스크 — 시트 안 동작, 자국은 확정 뒤에도 칸에 남는다 ('눈자리 마스크' 카드 AC #1)", () => {
+  const mask: MaskResult = {
+    maskPng: "data:image/png;base64,QUJD",
+    areaPercent: 4.2,
+    width: 832,
+    height: 1216,
+  };
+
+  it("칠해 둔 자국이 기준 자세 칸 그림 위에 얹혀 렌더된다 — 방향 뷰 칸에는 없다", () => {
+    const html = renderToStaticMarkup(
+      <SheetView
+        character={knightWithSheet()}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={noop}
+        mask={{ overlay: mask, canPaint: true, onPaint: noop }}
+      />,
+    );
+    // 자국 오버레이 — 기준 자세 칸(art 안, 칸 그림과 같은 contain 변환)에만 1장.
+    expect(html).toContain("sheet-cell-mask");
+    expect(html).toContain(mask.maskPng);
+    // 칠하기 진입 — 칸 안의 동작(별개 모드가 아니다).
+    expect(html).toContain("다시 그릴 부분 고르기");
+  });
+
+  it("자국이 없으면(칠하기 전·직후 닫기) 오버레이가 그려지지 않는다", () => {
+    const html = renderToStaticMarkup(
+      <SheetView
+        character={knightWithSheet()}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={noop}
+        mask={{ overlay: null, canPaint: true, onPaint: noop }}
+      />,
+    );
+    expect(html).not.toContain("sheet-cell-mask");
+    expect(html).toContain("다시 그릴 부분 고르기"); // 칠하기 진입은 살아 있다
+  });
+
+  it("칠하기 진입은 canPaint(승인본 파일 확인 뒤)일 때만 — 후보 크게 보는 중엔 숨는다", () => {
+    const html = renderToStaticMarkup(
+      <SheetView
+        character={knightWithSheet()}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={noop}
+        mask={{ overlay: null, canPaint: false, onPaint: noop }}
+      />,
+    );
+    expect(html).not.toContain("다시 그릴 부분 고르기");
+    expect(html).not.toContain("sheet-cell-mask");
+  });
+
+  it("마스크 프롭이 없으면(옛 호출부) 시트는 그대로 — 오버레이·칠하기 없음", () => {
+    const html = renderToStaticMarkup(
+      <SheetView character={knightWithSheet()} onCellClick={noCellClick} onOpenDefinition={noop} onOpenBaseClip={noop} />,
+    );
+    expect(html).not.toContain("sheet-cell-mask");
+    expect(html).not.toContain("다시 그릴 부분 고르기");
   });
 });

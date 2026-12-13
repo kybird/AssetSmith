@@ -76,6 +76,7 @@ import { useConsoleStore } from "../state/consoleStore";
 import { useInspectorStore, type SheetCell } from "../state/inspectorStore";
 import { cellTarget } from "./sheetLogic";
 import { sheetCellSlot } from "./ideationFlow";
+import { maskApplied, maskAfterApprove, maskOnSelectionChange, maskVisible } from "./maskFlow";
 import { SheetView } from "./SheetView";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
@@ -301,6 +302,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const [maskOpen, setMaskOpen] = useState(false);
   const [maskResult, setMaskResult] = useState<MaskResult | null>(null);
   const [maskForPath, setMaskForPath] = useState<string | null>(null);
+  // 직전 캐릭터 — 자국 유지 판정(maskFlow.maskOnSelectionChange)이 캐릭터 변경만
+  // 소거하고 같은 캐릭터의 칸 왕복은 유지한다(왕복마다 지우면 이 카드 결함 재현).
+  const prevCharacterRef = useRef<string | null>(null);
 
   // 후보 — 이번 세션에서 만든 결과(클릭하면 크게 본다).
   const [candidatesMap, setCandidatesMap] = useState<Record<string, Candidate[]>>({});
@@ -399,9 +403,18 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setSelectedCandidateId(null);
     setProgress(null);
     setStageText(null);
-    setMaskOpen(false); // 마스크 편집도 대상이 바뀌면 닫는다 — 다른 그림 위에 겹쳐 두지 않게
-    setMaskResult(null);
-    setMaskForPath(null);
+    setMaskOpen(false); // 편집 창은 닫는다 — 칠한 자국(상태)은 유지 판정에 따른다
+    // 자국 유지 ('눈자리 마스크' 카드 — Case 96): 캐릭터가 바뀌면 지우고, 같은
+    // 캐릭터의 칸 왕복(동작 칸·정의 패널)은 그대로 둔다. 표시는 maskVisible 이
+    // 현재 승인본과 그림 경로가 같을 때만 얹는다.
+    const kept = maskOnSelectionChange(
+      { result: maskResult, forPath: maskForPath },
+      prevCharacterRef.current,
+      selectedCharacterId,
+    );
+    prevCharacterRef.current = selectedCharacterId;
+    setMaskResult(kept.result);
+    setMaskForPath(kept.forPath);
     const ch = characters.find((c) => c.id === selectedCharacterId) ?? null;
     if (!ch) {
       setPlayback(initialPlayback(0));
@@ -413,7 +426,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       const key = `${ch.id}:${clipId}`;
       setReferenceMap((m) => ((m[key] ?? "").trim() === "" && def !== "" ? { ...m, [key]: def } : m));
     }
-    // characters 의존은 뺀다 — 선택이 바뀔 때만 초기화한다.
+    // characters·마스크 상태 의존은 뺀다 — 선택이 바뀔 때만 초기화한다(자국은
+    // 마운트 후 최신값을 ref 로 읽는다 — deps 에 넣으면 왕복마다 지워진다).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCharacterId, clipId]);
 
@@ -665,6 +679,14 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       const cur = clipSlot(ch, clipId) ?? emptyClip();
       const t = approvalTransition(ch, clipId, r.path, spec);
       useProjectStore.getState().approveClip(character.id, clipId, r.path, spec, cur.fps, cur.loop);
+      // 자국 기준 갱신 ('눈자리 마스크'): 기준 자세 승인(착상 확정·부분 재생성 확정
+      // 모두) 뒤에도 자국은 유지한다 — maskForPath 만 새 승인본으로 갱신해 신선도를
+      // 이어 간다(방향·걷기 승인은 기준 자세가 안 바뀌니 건드리지 않는다).
+      if (clipId === "base") {
+        const kept = maskAfterApprove({ result: maskResult, forPath: maskForPath }, r.path);
+        setMaskResult(kept.result);
+        setMaskForPath(kept.forPath);
+      }
       log(label, `승인 — 저장: ${r.path} (원본은 버전으로 남는다)`);
       if (t.next) {
         const st = useProjectStore.getState();
@@ -807,10 +829,13 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       useProjectStore
         .getState()
         .approveClip(ch.id, "base", r.path, null, DEFAULT_CLIP_FPS, DEFAULT_LOOP);
-      // 옛 승인본의 마스크는 이제 오래됐다 — 새 승인본에서 다시 고르게 안내한다.
-      setMaskResult(null);
-      setMaskForPath(null);
-      log(REGEN_LABEL, `승인 — 저장: ${r.path} (원본 승인본은 파일로 남는다)`);
+      // 자국 유지 ('눈자리 마스크' 카드 — AC #1): 승인 뒤에도 칠한 자국은 뷰포트에
+      // 남는다. 기준(maskForPath)만 새 승인본 경로로 갱신한다 — 신선도 판정이 새
+      // 승인본 기준으로 자국을 다시 쓰게 한다(오래된 자국 표시는 남기지 않는다).
+      const kept = maskAfterApprove({ result: maskResult, forPath: maskForPath }, r.path);
+      setMaskResult(kept.result);
+      setMaskForPath(kept.forPath);
+      log(REGEN_LABEL, `승인 — 저장: ${r.path} (원본 승인본은 파일로 남는다 · 칠한 자국은 남는다)`);
     } catch (e) {
       log(REGEN_LABEL, `승인 실패: ${firstLine(String(e))}`, String(e));
     } finally {
@@ -1147,14 +1172,15 @@ export function CharacterCenter() {
           // '없을 때'가 정답: 부위 목록·안내가 모두 보이지 않는다(AC#3).
           parts={[]}
           onApply={(r) => {
-            s.setMaskResult(r);
-            // 마스크는 지금 보이는 승인본 위에 칠한다 — 신선도 판정 기준을 여기서
-            // 찍는다(승인본이 바뀌면 오래된 마스크로 안내한다).
-            s.setMaskForPath(r ? baseApprovedPath : null);
+            // 마스크 확정 — maskFlow 전이: 자국을 올리고 기준(승인본 경로)을 찍는다.
+            // 비우고 닫으면(null) 자국이 지워진다(전체 지우기·빈 채 닫기).
+            const next = maskApplied(r, baseApprovedPath);
+            s.setMaskResult(next.result);
+            s.setMaskForPath(next.forPath);
             s.log(
               "마스크",
               r
-                ? `다시 그릴 부분을 골랐다 — 넓이 ${r.areaPercent.toFixed(1)}%`
+                ? `다시 그릴 부분을 골랐다 — 넓이 ${r.areaPercent.toFixed(1)}% (확정 뒤에도 자국은 남는다)`
                 : "고른 부분을 비우고 닫았다",
             );
           }}
@@ -1162,22 +1188,40 @@ export function CharacterCenter() {
         />
       ) : sheetMode && s.character !== null ? (
         // 설정 시트 — 칸 클릭이 선택이다(inspectorStore 로 인스펙터에 전달, 설계 §3).
-        <SheetView
-          character={s.character}
-          onCellClick={(cell) => {
-            useInspectorStore.getState().setTarget(cellTarget(cell));
-          }}
-          onOpenDefinition={() => {
-            useInspectorStore.getState().setTarget({ kind: "definition" });
-          }}
-          onOpenBaseClip={() => {
-            // 착상 안내의 첫 만들기 진입 — 옛 클립 패널(selectClip("base"))이 아니라
-            // 새 착상 폼(sheetCell basePose)으로 간다(실압 반송: 착상 전엔 시트 칸이
-            // 렌더되지 않아 칸 클릭으로는 이 폼에 도달할 수 없었다). 착상 폼 안에
-            // 옛 클립 진입(부분 재생성·마스크 보조 단추)이 이미 남아 있다.
-            useInspectorStore.getState().setTarget({ kind: "sheetCell", cell: "basePose" });
-          }}
-        />
+        // 마스크 칠하기는 별개 모드가 아니라 시트 안의 동작이다(이 카드): 기준 자세
+        // 칸 위에 '다시 그릴 부분 고르기'가 열리고, 칠한 자국이 확정 뒤에도
+        // 기준 자세 칸 그림 위에 남는다(자국 유지 — maskFlow).
+        <div className="sheet-with-mask">
+          <SheetView
+            character={s.character}
+            onCellClick={(cell) => {
+              useInspectorStore.getState().setTarget(cellTarget(cell));
+            }}
+            onOpenDefinition={() => {
+              useInspectorStore.getState().setTarget({ kind: "definition" });
+            }}
+            onOpenBaseClip={() => {
+              // 착상 안내의 첫 만들기 진입 — 옛 클립 패널(selectClip("base"))이 아니라
+              // 새 착상 폼(sheetCell basePose)으로 간다(실압 반송: 착상 전엔 시트 칸이
+              // 렌더되지 않아 칸 클릭으로는 이 폼에 도달할 수 없었다). 착상 폼 안에
+              // 옛 클립 진입(부분 재생성·마스크 보조 단추)이 이미 남아 있다.
+              useInspectorStore.getState().setTarget({ kind: "sheetCell", cell: "basePose" });
+            }}
+            mask={{
+              // 자국 표시 판정(maskFlow.maskVisible) — 자국을 칠했던 바로 그 승인본을
+              // 보일 때만 얹는다(다른 그림에 얹으면 크롭 착시).
+              overlay: maskVisible(
+                { result: s.maskResult, forPath: s.maskForPath },
+                baseApprovedPath,
+              )
+                ? s.maskResult
+                : null,
+              // 칠하기 진입 — 기준 자세가 살아 있고 후보 크게 보기가 아닐 때.
+              canPaint: maskAvailable,
+              onPaint: s.openMaskTool,
+            }}
+          />
+        </div>
       ) : (
         <Viewport
           image={s.image}
@@ -1186,6 +1230,13 @@ export function CharacterCenter() {
           onPlayback={s.onPlayback}
           view={s.view}
           onView={s.onView}
+          // 자국 오버레이(클립 모드) — 기본 칸(자국을 칠했던 기준 자세)을 보일 때만.
+          overlayMask={
+            s.clipId === "base" &&
+            maskVisible({ result: s.maskResult, forPath: s.maskForPath }, baseApprovedPath)
+              ? s.maskResult
+              : null
+          }
         />
       )}
       {/* 만드는 중 (정정 4건) — 빈 상태 글 대신 단계 글·진행 막대를 뷰포트 안

@@ -16,6 +16,8 @@ import {
   type SheetSpec,
   type ViewOptions,
 } from "./playback";
+import { MaskOverlay } from "./MaskOverlay";
+import type { MaskResult } from "./mask";
 import "./studio-playback.css";
 
 export type ViewportProps = {
@@ -26,6 +28,10 @@ export type ViewportProps = {
   onPlayback: (next: Playback) => void;
   view: ViewOptions;
   onView: (next: ViewOptions) => void;
+  /** 마스크 자국 오버레이 ('눈자리 마스크' 카드) — 칠해 둔 마스크를 승인본 위에
+   *  같은 배치(framePlacement)로 얹는다. 그리기 계약(drawFrame)은 불변 — 추가
+   *  렌더일 뿐이다. null 이면 아무 것도 얹지 않는다. */
+  overlayMask?: MaskResult | null;
 };
 
 /** 휠 한 칸당 배율 — 4/3 배·3/4 배(부드러운 단계). */
@@ -36,7 +42,7 @@ const ZOOM_MAX = 16;
 /** 탭 복귀 등으로 rAF 가 오래 멈췄을 때 한 틱이 최대로 진행할 시간(초). */
 const MAX_TICK_DT = 0.25;
 
-export function Viewport({ image, sheet, playback, onPlayback, view, onView }: ViewportProps) {
+export function Viewport({ image, sheet, playback, onPlayback, view, onView, overlayMask }: ViewportProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -174,6 +180,18 @@ export function Viewport({ image, sheet, playback, onPlayback, view, onView }: V
           <div className="vp-empty">
             {image ? "시트 이미지를 읽는 중…" : "시트 이미지가 없다 — 오른쪽에서 만들기를 누르세요."}
           </div>
+        )}
+        {/* 마스크 자국 — drawFrame 과 같은 contentW/H(시트면 셀, 한 장이면 원본
+            픽셀)·zoom 으로 framePlacement 를 쓴다(어긋나면 크롭이 밀린다 — 카드). */}
+        {overlayMask && sheetImage && (
+          <MaskOverlay
+            mask={overlayMask}
+            contentWidth={sheet ? sheet.cell : sheetImage.width}
+            contentHeight={sheet ? sheet.cell : sheetImage.height}
+            width={size.w}
+            height={size.h}
+            zoom={zoom}
+          />
         )}
       </div>
       {/* 현재 배율 — 휠로 바꾸면 단추(1×·2×…) 어느 것도 켜지지 않아 지금 몇 배인지

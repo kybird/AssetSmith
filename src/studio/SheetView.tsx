@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { VIEW_ORDER, type Character } from "../state/projectStore";
 import type { SheetCell } from "../state/inspectorStore";
+import type { MaskResult } from "./mask";
 import {
   isIncubating,
   SHEET_VIEW_LABEL,
@@ -29,6 +30,13 @@ type Props = {
   onOpenDefinition: () => void;
   /// 착상 안내의 두 번째 걸음 — 기본 칸(기준 자세 만들기·승인)으로 보낸다.
   onOpenBaseClip: () => void;
+  /// 마스크 — 뷰포트(시트) 안 동작 ('눈자리 마스크' 카드). 칠해 둔 자국을 기준
+  /// 자세 칸 그림 위에 얹고(확정 뒤에도 남는다), 칠하기 단추를 그 칸에 둔다.
+  mask?: {
+    overlay: MaskResult | null;
+    canPaint: boolean;
+    onPaint: () => void;
+  };
 };
 
 type Loaded = { url: string } | "error";
@@ -84,7 +92,7 @@ function CellImage({
   );
 }
 
-export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBaseClip }: Props) {
+export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBaseClip, mask }: Props) {
   const d = character.definition;
 
   // 칸에 필요한 경로 — 기준 자세 + 뷰들의 고유 경로(과도기엔 뷰들이 시트 1장을 공유).
@@ -130,22 +138,44 @@ export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBase
 
       {/* --- 칸들 — 클릭이 선택이다 --- */}
       <div className="sheet-grid">
-        <button
-          type="button"
-          className="sheet-cell"
-          data-cell="basePose"
-          onClick={() => onCellClick("basePose")}
-          title="기준 자세 — 이 칸의 조작을 연다"
-        >
-          <span className="sheet-cell-label">기준 자세</span>
-          <span className="sheet-cell-art">
-            {d.basePosePath === null ? (
-              <span className="sheet-cell-empty">비었음</span>
-            ) : (
-              <CellImage loaded={baseLoaded} />
-            )}
-          </span>
-        </button>
+        <div className="sheet-cell-wrap">
+          <button
+            type="button"
+            className="sheet-cell"
+            data-cell="basePose"
+            onClick={() => onCellClick("basePose")}
+            title="기준 자세 — 이 칸의 조작을 연다"
+          >
+            <span className="sheet-cell-label">기준 자세</span>
+            <span className="sheet-cell-art">
+              {d.basePosePath === null ? (
+                <span className="sheet-cell-empty">비었음</span>
+              ) : (
+                <CellImage loaded={baseLoaded} />
+              )}
+              {/* 마스크 자국 — 칸 그림(background contain·가운데)과 같은 변환
+                  (object-fit contain)으로 얹는다. 확정('이 부분으로 확정') 뒤에도
+                  컨테이너의 자국 유지 전이(maskFlow)가 지우지 않는 한 남는다(AC #1). */}
+              {mask?.overlay && d.basePosePath !== null && (
+                <img
+                  className="sheet-cell-mask"
+                  src={mask.overlay.maskPng}
+                  alt=""
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          </button>
+          {/* 칠하기 진입 — 마스크는 별개 모드가 아니라 이 칸 안의 동작이다.
+              칸 버튼의 형제로 둔다(버튼 안에 버튼을 못 두니까) — 눌러도 칸 선택이
+              아니라 칠하기만 일어난다. 후보를 크게 보는 중이 아니고 승인본 파일이
+              살아 있을 때만 연다(컨테이너 maskAvailable). */}
+          {mask?.canPaint && (
+            <button type="button" className="sheet-cell-paint" onClick={mask.onPaint}>
+              다시 그릴 부분 고르기
+            </button>
+          )}
+        </div>
         {VIEW_ORDER.map((view) => {
           const img = viewImage(d.views, view);
           const cellLoaded = img !== null ? loaded[img.path] : undefined;
