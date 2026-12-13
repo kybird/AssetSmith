@@ -4,7 +4,7 @@
 // 생성 invoke 명령·인자는 지워진 src/screens/Character.tsx 에서 그대로다.
 // 화면 문자열은 용어 규칙(§9)을 따른다 — T번호·모델 내부 이름은 없다.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStudio } from "./CharacterStudio";
 import { methodsForScreen } from "../catalog/methods";
 import { MethodCard } from "../components/MethodCard";
@@ -35,6 +35,12 @@ export function Inspector() {
   const clip = character ? character.clips[s.clipId] : null;
   const [genSettings] = useGenerationSettings();
   const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
+  // 다시 그리기 섹션 — 마스크를 확정하면 그 섹션으로 굴려 보낸다. 칠하기(뷰포트)와
+  // 실행 단추(인스펙터 아래)가 시선 흐름에서 떨어져 있던 Case 95 후속.
+  const regenSectionRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (s.maskResult && !s.maskOpen) regenSectionRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [s.maskResult, s.maskOpen]);
 
   // 만들기 폼의 지역 값 — 동작이 바뀌면 시드만 비운다(재현 입력 초기화).
   const [negative, setNegative] = useState(genSettings.negative);
@@ -228,12 +234,18 @@ export function Inspector() {
           컨텍스트에 올려 둔 것(maskResult) — 승인본이 바뀌면 오래된 것으로
           안내하고 다시 고르게 한다. */}
       {s.clipId === "base" && (
-        <section className="insp-section">
+        <section className="insp-section" ref={regenSectionRef}>
           <div className="insp-title">다시 그리기</div>
           {!s.maskResult ? (
-            <p className="muted">
-              뷰포트 위 '다시 그릴 부분 고르기'로 다시 그릴 부분을 칠한다 — 칠한 부분만 새 그림으로 바꾸고 나머지는 원본 그대로다.
-            </p>
+            s.maskOpen ? (
+              <p className="message">
+                지금 칠하는 중이다 — 다 그렸으면 도구 줄 맨 오른쪽 '이 부분으로 확정'을 누른다. 칠한 넓이는 도구 줄에 보인다.
+              </p>
+            ) : (
+              <p className="muted">
+                뷰포트 위 '다시 그릴 부분 고르기'로 다시 그릴 부분을 칠한다 — 칠한 부분만 새 그림으로 바꾸고 나머지는 원본 그대로다.
+              </p>
+            )
           ) : !maskFresh ? (
             <p className="message">
               승인본이 바뀌어 마스크가 오래됐다 — 뷰포트 위 '다시 그릴 부분 고르기'로 부분을 다시 고른다.

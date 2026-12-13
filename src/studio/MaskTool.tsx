@@ -422,7 +422,7 @@ export function MaskTool({
           {busy ? "마스크를 만들고 있다…" : `넓이 ${area.toFixed(1)}%`}
         </span>
         <button type="button" className="mask-btn mask-btn--close" disabled={busy} onClick={close}>
-          닫기
+          이 부분으로 확정
         </button>
       </div>
     </div>
