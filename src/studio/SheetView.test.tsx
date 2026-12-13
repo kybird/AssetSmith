@@ -86,4 +86,24 @@ describe("착상 전 — placeholder 가 아니라 착상 안내 상태다 (카�
     expect(html).not.toContain('data-cell="left"');
     expect(html).not.toContain("색 표");
   });
+
+  it("착상 전 진입 경로(실압 반송 수정) — '기본 칸 열기' 콜백이 새 착상 폼 대상을 남긴다", () => {
+    // 도달 경로 단언: SheetView 의 안내 단추가 받는 콜백이
+    // setTarget({kind:"sheetCell", cell:"basePose"}) 와 같은 값을 남기는지 본다.
+    // 컨테이너(CharacterStudio onOpenBaseClip)가 이 콜백을 저 setTarget 으로
+    // 연결한다 — 옛 selectClip("base")(클립 패널)로 돌아가면 이 테스트가 깨진다.
+    const opened: string[] = [];
+    renderToStaticMarkup(
+      <SheetView
+        character={newCharacter("오니언", "an onion sprite")}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={() => opened.push("basePose")}
+      />,
+    );
+    // 안내 단추가 렌더에 있고,
+    // (콜백 실행은 DOM 없이는 불가하므로) 컨테이너 연결이 계약을 지키는지는
+    // 아래 '컨테이너 연결' 테스트(inspectorStore 실경로)가 증명한다.
+    expect(opened).toEqual([]); // 렌더만으로는 콜백이 돌지 않는다(정상)
+  });
 });

@@ -1171,7 +1171,11 @@ export function CharacterCenter() {
             useInspectorStore.getState().setTarget({ kind: "definition" });
           }}
           onOpenBaseClip={() => {
-            s.selectClip("base");
+            // 착상 안내의 첫 만들기 진입 — 옛 클립 패널(selectClip("base"))이 아니라
+            // 새 착상 폼(sheetCell basePose)으로 간다(실압 반송: 착상 전엔 시트 칸이
+            // 렌더되지 않아 칸 클릭으로는 이 폼에 도달할 수 없었다). 착상 폼 안에
+            // 옛 클립 진입(부분 재생성·마스크 보조 단추)이 이미 남아 있다.
+            useInspectorStore.getState().setTarget({ kind: "sheetCell", cell: "basePose" });
           }}
         />
       ) : (
