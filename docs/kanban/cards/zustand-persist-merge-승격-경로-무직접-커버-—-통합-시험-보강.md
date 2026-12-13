@@ -1,9 +1,11 @@
 ---
 title: zustand persist merge 승격 경로 무직접 커버 — 통합 시험 보강
-status: todo
+status: doing
 ordinal: 101000
 created: 2026-12-13
 milestone: 무소속
+claimed_by: 재건-작업자2
+claimed_at: 2026-12-13T23:06+09:00
 ---
 
 ## Goal
