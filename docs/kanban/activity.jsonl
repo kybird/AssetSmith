@@ -346,3 +346,7 @@
 {"ts":"2026-12-13T12:55:20.492Z","action":"created","title":"눈자리 마스크 — 자국 유지·한 자리 확정"}
 {"ts":"2026-12-13T12:55:20.858Z","action":"created","title":"확정·동작·내보내기 연결"}
 {"ts":"2026-12-13T12:55:21.209Z","action":"created","title":"이행·실사용 확인 — 오래된 캐릭터 5개 승격"}
+{"ts":"2026-12-13T12:56:48.928Z","action":"claimed","title":"캐릭터 데이터 재정의 — 설정(정의)과 동작(파생) 분리","actor":"재건-작업자1"}
+{"ts":"2026-12-13T13:20:34.816Z","action":"handoff","title":"캐릭터 데이터 재정의 — 설정(정의)과 동작(파생) 분리","detail":"완료보고: Character 를 CharacterDefinition(기준 자세·뷰·팔레트·설명문·규격·필요 동작·버전)과 동작 Clip(walk..skill 6개)으로 분리하고, 옛 v1 localStorage 캐릭터 5개를 '기본 승인본 → 설정 v1'으로 승격하는 parse/persist migrate 를 두었다(커밋 4ce1172). 검증: npx tsc --noEmit 0 오류 / npx vitest run → Tests 218 passed (218)."}
+{"ts":"2026-12-13T13:23:52.780Z","action":"done","title":"캐릭터 데이터 재정의 — 설정(정의)과 동작(파생) 분리"}
+{"ts":"2026-12-13T13:24:22.919Z","action":"created","title":"zustand persist merge 승격 경로 무직접 커버 — 통합 시험 보강"}
