@@ -1456,6 +1456,20 @@ mod tests {
         assert_eq!(seeds.len(), 16);
         let unique: std::collections::BTreeSet<u64> = seeds.iter().copied().collect();
         assert_eq!(unique.len(), 16, "16프레임 시드가 전부 달라야 한다: {seeds:?}");
+        // ('시트 후보 시드 노출' 카드) report.seeds 도 같은 시드를 **프레임 순서
+        // 그대로** 담는다 — 뮤테이션(역순 뒤집기)이 이 단언을 깨게 만든다.
+        assert_eq!(report.seeds, *seeds, "report.seeds = 프레임 순서대로");
+        // 성공 프레임 순서와의 일치 — 성공만 모였을 때도 프레임 순서가 유지된다.
+        let success_seeds: Vec<u64> = report
+            .frames
+            .iter()
+            .filter(|f| f.status == "success")
+            .filter_map(|f| f.seed)
+            .collect();
+        assert_eq!(success_seeds, report.seeds);
+        // 뮤테이션 감시 — 생성기 콜백이 기록한 **프레임 생성 순서의 시드**와
+        // report.seeds 가 정확히 같아야 한다. 역순·셔플이면 이 단언이 깨진다.
+        assert_eq!(report.seeds, *seeds);
     }
 }
 
