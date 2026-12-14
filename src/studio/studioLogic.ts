@@ -560,3 +560,18 @@ export function identicalBatchWarning(
     same(current.seedText, last.seedText);
   return identical ? IDENTICAL_BATCH_WARNING : null;
 }
+
+// --- 후보 그리드 — 배치 단위 ('후보 그리드' 카드, 설계 §3) -----------------------
+// 만들기 한 번 = 배치(시도) 1회: 후보 수 옵션(1·2·4·6·8)만큼 칸이 생기고, 완료
+// 순서는 병렬로 섞일 수 있다 — **칸 식별은 후보 id 로**(시드·순서로 식별 금지).
+// 자리표시 개수는 요청 수와 정확히 같다(뒷단 실패·held 도 칸으로 보인다).
+
+/// 후보 수 옵션 — 배치 칸 수가 따라가는 값(AC #1).
+export const BATCH_COUNTS = [1, 2, 4, 6, 8] as const;
+
+export type BatchCount = (typeof BATCH_COUNTS)[number];
+
+/// 후보 수 옵션 판정 — 목록 밖 값은 기본 1 로 되돌린다(loud reject 대신 안전 기본).
+export function isBatchCount(value: number): value is BatchCount {
+  return (BATCH_COUNTS as readonly number[]).includes(value);
+}

@@ -38,7 +38,6 @@ import {
   defaultExportCell,
   exportSummary,
   maskIsFresh,
-  seedBadge,
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   REGEN_STRENGTHS,
@@ -46,9 +45,11 @@ import {
   validExportCellSizes,
   type RegenStrength,
 } from "./studioLogic";
+import { CandidateGrid } from "./CandidateGrid";
 import { sheetTabs, SHEET_VIEW_LABEL } from "./sheetLogic";
 import { directionsReady, sheetCellSlot } from "./ideationFlow";
 import {
+  BATCH_COUNTS,
   identicalBatchWarning,
   seedReuseForm,
   variationLocksSeed,
@@ -188,39 +189,40 @@ function DefinitionPanel({ s, character }: { s: Ins; character: Character }) {
 // 패널)에 산다 — '눈자리 마스크' 카드가 시트 안으로 들인다.
 // ---------------------------------------------------------------------------
 
-/// 후보 띠 — 같은 배치(한 번의 생성으로 나온 후보들)를 나란히 비교한다.
-/// 칸을 눌러 크게 고르고(고르는 항목), 확정 단추가 고른 후보를 기록한다.
-/// ('크게 보기에 피드백' 카드) 누르면 큰 보기 배지가 뷰포트에 뜬다 — 무엇을
-/// 크게 보는지 화면이 말한다. 막연한 '곧 이 칸의 기준이 된다'는 폐기.
-function CellCandidates({ s, cell }: { s: Ins; cell: SheetCell }) {
-  if (s.candidates.length === 0) return <p className="muted">만들면 후보가 여기에 모인다 — 같은 배치로 나온 후보를 나란히 비교한다.</p>;
-  // 큰 보기 라벨·슬롯 — 이 패널의 칸이 곧 큰 보기의 이름이 된다.
-  const bigViewLabel = cell === "basePose" ? "기준 자세" : `${SHEET_VIEW_LABEL[cell]} 뷰`;
-  const bigViewSlot = sheetCellSlot(cell);
-  const toggle = (id: string | null) => {
-    s.selectCandidate(id);
-    // 큰 보기 표시 — 선택이 해제되면(null) 배지도 내린다.
-    s.setBigView(id === null ? null : { label: bigViewLabel, slot: bigViewSlot, cell: cell === "basePose" ? "basePose" : cell });
-  };
+/// 시트 칸의 후보 그리드 — 같은 배치(한 번의 생성으로 나온 후보들)를 나란히
+/// 비교한다('후보 그리드' 카드 — 후보 띠 복붙 금지, 공유 컴포넌트). 칸을 눌러
+/// 크게 고르고(큰 보기 배지는 뷰포트에), 확정 단추가 고른 후보를 기록한다.
+/// ('크게 보기에 피드백' 카드) 누르면 큰 보기 배지가 뷰포트에 뜬다.
+function CellCandidates({
+  s,
+  character,
+  cell,
+  onReuseSeed,
+}: {
+  s: Ins;
+  character: Character;
+  cell: SheetCell;
+  /// '이 시드로 다시' — 폼이 있는 패널(기준 자세)만 전달한다. 없으면 그리드는
+  /// 재사용 단추를 그리지 않는다(뷰 칸·방향 시트 패널은 시드 폼이 없다).
+  onReuseSeed?: (seed: number) => void;
+}) {
+  const stripKey = `${character.id}:${s.clipId}`;
+  const cells = s.batchCells && s.batchCells.clipKey === stripKey ? s.batchCells.cells : [];
+  const bigViewLabel = cell === "basePose" ? "기준 자세" : `${SHEET_VIEW_LABEL[cell as ViewName]} 뷰`;
   return (
-    <>
-      <div className="candidate-strip insp-candidates">
-        {s.candidates.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
-            onClick={() => toggle(c.id === s.selectedCandidateId ? null : c.id)}
-            title={`${c.label} — 눌러 크게 본다`}
-          >
-            <img src={c.dataUrl} alt={c.label} />
-            {/* 시드 배지 ('한 장 생성' 카드 AC #1) — 후보별 실제 생성 시드. */}
-            {seedBadge(c.seed) !== null && <span className="cand-seed">{seedBadge(c.seed)}</span>}
-          </button>
-        ))}
-      </div>
-      <p className="muted">눌러 크게 본다 — 큰 보기는 뷰포트에, 확정은 이 패널에서 한다.</p>
-    </>
+    <CandidateGrid
+      candidates={s.candidates}
+      selectedId={s.selectedCandidateId}
+      cells={cells}
+      emptyText="만들면 후보가 여기에 모인다 — 같은 배치로 나온 후보를 나란히 비교한다."
+      onSelect={(id) => {
+        s.selectCandidate(id);
+        // 큰 보기 표시 — 선택이 해제되면(null) 배지도 내린다.
+        s.setBigView(id === null ? null : { label: bigViewLabel, slot: sheetCellSlot(cell), cell: cell === "basePose" ? "basePose" : cell });
+      }}
+      onDiscard={(id) => s.discardCandidate(id)}
+      onReuseSeed={onReuseSeed}
+    />
   );
 }
 
@@ -280,6 +282,8 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   // 두 갈래로: 미세 변형(같은 시드 — 설명문 한 변수만 수정) / 새로 뽑기(무작위,
   // 기본 — 복불복이 기본이다). effectiveSeed 계약 불변: fine = 시드 고정.
   const [variation, setVariation] = useState<VariationMode>("fresh");
+  // 후보 수 ('후보 그리드' 카드 AC #1) — 배치(만들기 1회)가 만들 후보 장수.
+  const [batchCount, setBatchCount] = useState<number>(1);
   const [widthText, setWidthText] = useState(String(baseDims.width));
   const [heightText, setHeightText] = useState(String(baseDims.height));
   // 다시 그리기 폼의 지역 값 — 캐릭터가 바뀌면 비운다.
@@ -301,6 +305,10 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
     if (reuse === null) return;
     setSeedText(reuse.seedText);
     setVariation("fine"); // 재사용은 곧 미세 변형이다 — 같은 시드로 다시 그린다
+  };
+  const applyReuseFor = (seed: number) => {
+    setSeedText(String(seed));
+    setVariation("fine");
   };
   const d = character.definition;
   const confirmed = d.basePosePath !== null;
@@ -402,6 +410,23 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
           </span>
         </label>
       </div>
+      {/* 후보 수 ('후보 그리드' 카드 AC #1) — 배치 칸 수가 따라간다. */}
+      <div className="field small insp-batchcount">
+        <span>후보 수</span>
+        <div className="insp-batchcount-opts" role="radiogroup" aria-label="후보 수">
+          {BATCH_COUNTS.map((n) => (
+            <label key={n} className="insp-variation-opt">
+              <input
+                type="radio"
+                name="batchcount"
+                checked={batchCount === n}
+                onChange={() => setBatchCount(n)}
+              />
+              {n}장
+            </label>
+          ))}
+        </div>
+      </div>
       {/* 이 시드로 다시 ('한 장 생성' 카드 AC #3) — 선택 후보의 시드를 폼에
           대입하고 고정까지 켠다. 시드를 모르는 후보(시트 배치)면 단추가 없다. */}
       {reuse !== null && (
@@ -438,7 +463,16 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
       <button
         type="button"
         className="insp-generate"
-        onClick={() => s.generate({ negative, seedText, lockSeed: locked, batch: batchInputs })}
+        onClick={() =>
+          s.generateBatch({
+            negative,
+            seedText,
+            lockSeed: locked,
+            batch: batchInputs,
+            referencePath: s.referencePath,
+            count: batchCount,
+          })
+        }
         disabled={!s.reachable || s.genBusy || !promptOk || !dimsOk}
       >
         {s.genBusy ? "만드는 중…" : confirmed ? "다시 만들기" : "후보 만들기"}
@@ -450,7 +484,7 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
       {!dimsOk && <p className="message">크기는 16 이상의 숫자여야 한다.</p>}
 
       {/* --- 후보 비교 + 확정 — 결과는 실행 단추 근처에 (Case 95) --- */}
-      <CellCandidates s={s} cell="basePose" />
+      <CellCandidates s={s} character={character} cell="basePose" onReuseSeed={(seed) => applyReuseFor(seed)} />
       <button
         type="button"
         className="insp-approve"
@@ -666,7 +700,7 @@ function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; c
       {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
 
       {/* --- 후보 비교 + 승인 — 결과는 실행 단추 근처에 (Case 95) --- */}
-      <CellCandidates s={s} cell={cell} />
+      <CellCandidates s={s} character={character} cell={cell} />
       {singleActive ? (
         <button
           type="button"

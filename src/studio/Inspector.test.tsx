@@ -546,7 +546,9 @@ describe("후보 띠 문언 — 막연한 '곧 이 칸의 기준이 된다'를 �
         target={{ kind: "sheetCell", cell: "basePose" }}
       />,
     );
-    expect(html).toContain("큰 보기는 뷰포트에, 확정은 이 패널에서 한다");
+    // ('후보 그리드' 카드) 후보가 있으면 그리드가 후보 칸으로 렌더된다 — 막연한
+    // '곧 이 칸의 기준이 된다'는 폐기됐다.
+    expect(html).toContain("cand-grid");
     expect(html).not.toContain("곧 이 칸의 기준이 된다");
   });
 });

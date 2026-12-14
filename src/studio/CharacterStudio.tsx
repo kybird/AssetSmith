@@ -61,6 +61,7 @@ import {
   firstLine,
   gateVerdictText,
   initialPlaybackFor,
+  isBatchCount,
   kindForClip,
   maskIsFresh,
   PROMPT_REQUIRED_MESSAGE,
@@ -82,6 +83,7 @@ import { cellTarget, SHEET_VIEW_LABEL } from "./sheetLogic";
 import { sheetCellSlot } from "./ideationFlow";
 import { maskApplied, maskAfterApprove, maskOnSelectionChange, maskVisible } from "./maskFlow";
 import { SheetView } from "./SheetView";
+import type { GridCell } from "./CandidateGrid";
 import { canRunSteps } from "../state/workStore";
 import { dimsFor, useGenerationSettings } from "../components/GenerationSettings";
 import { MethodsRow } from "../components/MethodCard";
@@ -246,6 +248,22 @@ export type StudioApi = {
   /// 단일 방향 승인 — save_result 로 기록한 뒤 뷰 1칸만 교체한다(방향 시트 4칸
   /// 채움과 갈라 놓는다). 승인 단추의 바쁨 상태도 컨테이너가 갖는다.
   approveSingleView: (args: { characterId: string; view: ViewName; dataUrl: string }) => Promise<void>;
+  /// 배치 그리드의 자리표시 칸 ('후보 그리드' 카드) — 현재 칸(clipKey)의 진행
+  /// 상태만 담는다(단일 통일 — 칸마다 별도 금지와 같은 원칙).
+  batchCells: { clipKey: string; cells: GridCell[] } | null;
+  /// 배치 만들기 — 후보 수(1·2·4·6·8)만큼 comfy_generate 를 병렬 호출한다
+  /// (invoke 계약 불변 — 1회 1장). 완료 순서는 섞일 수 있다: 칸 식별은 후보 id.
+  generateBatch: (args: {
+    negative: string;
+    seedText: string;
+    lockSeed?: boolean;
+    batch: BatchInputs;
+    referencePath: string;
+    count: number;
+  }) => void;
+  /// 후보 하나만 세션 목록에서 제외한다(파일 개념 아님 — 보존 정책). 승인 경로는
+  /// 불변: 선택 중이던 후보면 선택·큰 보기도 함께 내린다.
+  discardCandidate: (candidateId: string) => void;
   setViewImage: (characterId: string, view: ViewName, imagePath: string) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
@@ -438,6 +456,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     if (st.selectedCharacterId) st.setClipFps(st.selectedCharacterId, st.selectedClipId, fps);
   }, []);
   const idRef = useRef(0);
+  // 배치 집계 — 끝났을 때 한 줄 요약(후보/실패)에 쓴다('후보 그리드' 카드).
+  const okCountRef = useRef(0);
+  const failCountRef = useRef(0);
 
   // 선택이 바뀌면 — 후보 선택 해제, 재생 초기화(동작 칸의 속도·반복), 기준 한 장 기본 채움.
   useEffect(() => {
@@ -556,6 +577,30 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
 
   const sheetForClip = (id: ClipSlotId): SheetSpec | null =>
     id === "directions" ? DIRECTIONS_SHEET : id === "walk" ? WALK_SHEET : null;
+
+  /// 배치 후보 1장 확보 — 후보 띠(그리드)에 넣고 선택·큰 보기·만듦 기록(경로
+  /// null — 보존 정책)까지, 그리고 **자리표시 칸 하나를 정확히 소비한다**.
+  /// 병렬 완료 순서는 섞일 수 있으나 칸은 동일 자리표시라 아무 것이든 소비해도
+  /// 화면이 틀리지 않다(후보 식별은 id — 카드 지시서).
+  function finishGenerateBatch(dataUrl: string, seed: number | null, key: string) {
+    const ch = characters.find((c) => c.id === selectedCharacterId) ?? null;
+    const cand: Candidate = {
+      id: `cand-${++idRef.current}`,
+      dataUrl,
+      label: clipLabel(selectedClipId),
+      seed,
+    };
+    setCandidatesMap((m) => ({ ...m, [key]: [...(m[key] ?? []), cand] }));
+    setSelectedCandidateId(cand.id);
+    okCountRef.current += 1;
+    if (ch) {
+      useProjectStore
+        .getState()
+        .markGenerated(ch.id, selectedClipId, null, sheetForClip(selectedClipId), fileExists);
+    }
+    setBatchCells((b) => (b && b.clipKey === key ? { ...b, cells: b.cells.slice(1) } : b));
+    log(cand.label, `후보 도착 — 시드 ${seed ?? "?"} (파일 없음 · 확정 시에만 기록)`);
+  }
 
   async function finishGenerate(dataUrl: string, seed: number | null, v: Verdict) {
     if (!character) return;
@@ -1097,6 +1142,102 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const openSheetCell = useCallback((cell: SheetCell) => {
     useInspectorStore.getState().setTarget(cellTarget(cell));
   }, []);
+  // 배치 그리드 자리표시 ('후보 그리드' 카드) — 현재 칸(clipKey)의 진행 칸만
+  // 담는다. 개수는 요청한 후보 수와 정확히 같다(실패·held 도 칸으로 보인다).
+  const [batchCells, setBatchCells] = useState<{
+    clipKey: string;
+    cells: GridCell[];
+  } | null>(null);
+  /// 후보 하나만 세션 목록에서 제외 — 다른 후보·확정 경로는 불변이다(AC #3).
+  const discardCandidate = useCallback(
+    (candidateId: string) => {
+      const key = `${selectedCharacterId}:${selectedClipId}`;
+      setCandidatesMap((m) => {
+        const list = m[key] ?? [];
+        return { ...m, [key]: list.filter((c) => c.id !== candidateId) };
+      });
+      if (selectedCandidateId === candidateId) {
+        // 크게 보던 후보를 버렸다 — 선택·큰 보기 배지도 함께 내린다.
+        setSelectedCandidateId(null);
+        useInspectorStore.getState().setBigView(null);
+      }
+    },
+    [selectedCharacterId, selectedClipId, selectedCandidateId],
+  );
+  /// 배치 만들기 — 후보 수만큼 comfy_generate 를 병렬 호출한다(invoke 계약
+  /// 불변 — 1회 1장, 시드는 effectiveSeed 로 고정/무작위 결정). 각 완료가
+  /// finishGenerate 로 후보가 되고, 자리표시 칸 하나를 정확히 소비한다.
+  const generateBatch = useCallback(
+    (args: {
+      negative: string;
+      seedText: string;
+      lockSeed?: boolean;
+      batch: BatchInputs;
+      referencePath: string;
+      count: number;
+    }) => {
+      const key = `${selectedCharacterId}:${selectedClipId}`;
+      if (!selectedCharacterId) return;
+      const count = isBatchCount(args.count) ? args.count : 1;
+      const cells = Array.from({ length: count }, () => ({
+        id: `cell-${++idRef.current}`,
+        status: "pending" as const,
+      }));
+      setBatchCells({ clipKey: key, cells });
+      setGenBusy(true);
+      beginDirect();
+      setProgress(null);
+      setLastBatch(args.batch ?? null);
+      const fixedSeed = effectiveSeed(args.seedText, args.lockSeed === true);
+      const dims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
+      log(
+        "배치",
+        `후보 ${count}장 만들기 시작${fixedSeed !== null ? ` — 시드 ${fixedSeed} 고정(미세 변형)` : " — 후보마다 무작위(새로 뽑기)"}`,
+      );
+      const reference = args.referencePath.trim();
+      const runOne = async () => {
+        try {
+          const params: Record<string, unknown> = {
+            prompt: args.batch.description.trim(),
+            negative: args.negative,
+            width: dims.width,
+            height: dims.height,
+          };
+          if (fixedSeed !== null) params.seed = fixedSeed;
+          if (reference !== "") params.reference_image = reference;
+          const r = await invoke<GenResult>("comfy_generate", {
+            template: "t3_master_still",
+            params,
+          });
+          finishGenerateBatch(r.image_data_url, r.seed, key);
+        } catch (err) {
+          const ge = err as Partial<{ status: string; message: string; attempts: number }>;
+          const reason =
+            typeof ge === "object" && ge !== null && ge.message
+              ? `${ge.status === "held" ? "보류" : "실패"} — ${ge.attempts ?? "?"}회 시도: ${ge.message}`
+              : firstLine(String(err));
+          // 실패·held 도 칸으로 보인다 — 자리표시가 조용히 사라지지 않게(카드).
+          setBatchCells((b) => {
+            if (!b || b.clipKey !== key) return b;
+            const idx = b.cells.findIndex((c) => c.status === "pending");
+            if (idx === -1) return b;
+            const next = b.cells.slice();
+            next[idx] = { ...next[idx], status: "failed" as const, reason };
+            return { ...b, cells: next };
+          });
+          log("배치", `후보 생성 실패 — ${firstLine(reason)}`, String(err));
+        }
+      };
+      void Promise.all(Array.from({ length: count }, () => runOne())).then(() => {
+        log("배치", `배치가 끝났다 — 후보 ${okCountRef.current}·실패 ${failCountRef.current}`);
+        okCountRef.current = 0;
+        failCountRef.current = 0;
+        setGenBusy(false);
+        endDirect();
+      });
+    },
+    [selectedCharacterId, selectedClipId, genSettings, log],
+  );
   /// 시트 칸 하나만 다시 그리기 — t4_direction_single 1회(기준 한 장 + Direction
   /// 1개 → 1024² 1장). 결과를 후보 띠에 넣고 선택·큰 보기까지 남긴다
   /// ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드 — 후보·확정 패턴은 방향 시트와 동일,
@@ -1214,6 +1355,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     selectClip,
     syncSheetCellSlot,
     openSheetCell,
+    batchCells,
+    generateBatch,
+    discardCandidate,
     generateSingleView,
     singleBusy,
     approveSingleView: (args) =>
