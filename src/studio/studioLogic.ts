@@ -497,3 +497,66 @@ export function seedReuseForm(
   if (selectedSeed === null || selectedSeed === undefined) return null;
   return { seedText: String(selectedSeed), locked: true };
 }
+
+// --- 변형 2단계 + 무의미 배치 경고 ('변형 2단계' 카드, 설계 §2.3·§2.5) ----------
+// 이미지 생성은 반복이 본질 — 변형은 사람 말 두 갈래로 보인다(설계 §3):
+//   미세 변형 = 시드 고정(설명문만 수정) / 새로 뽑기 = 무작위 배치(복불복).
+// '시드 고정' 체크박스 문언은 기술 용어라 사람 말 2단계가 정직하다. effectiveSeed
+// 계약(고정일 때만 폼 시드, 풀면 무작위)은 불변 — 이 모듈은 그 스위치의 어휘다.
+
+/// 변형 모드 — 사람 말 2단계.
+export type VariationMode =
+  /// 같은 시드 — 설명문 한 변수만 바꿔 재현·비교한다(effectiveSeed 고정).
+  | "fine"
+  /// 무작위 배치 — 후보마다 다른 시드(복불복, 기본값).
+  | "fresh";
+
+/// 변형 모드 → 시드 고정 여부(effectiveSeed lockSeed 인자로 그대로 넘긴다).
+/// 계약 불변: fine = locked, fresh = 무작위.
+export function variationLocksSeed(mode: VariationMode): boolean {
+  return mode === "fine";
+}
+
+/// 착상 폼 배치의 입력 지문 — '입력이 같다' 판정이 비교하는 필드(카드 지시서:
+/// 설명문+네거티브+크기+참고 경로(+시드)). **참고 그림 내용까지 비교하지 않는다**
+/// — 경로 문자열만 본다(내용 비교는 파일 읽기라 비용이고, 지시서가 금지했다).
+export type BatchInputs = {
+  description: string;
+  negative: string;
+  width: string;
+  height: string;
+  reference: string;
+  seedText: string;
+  locked: boolean;
+};
+
+/// 무의미 배치 경고 문언 — 정직 계약(Case 93): 같은 시드여도 GPU 비결정이라
+/// 100% 동일은 아니다 — '거의 같은 그림' 수준이라고 말한다.
+export const IDENTICAL_BATCH_WARNING =
+  "같은 그림이 나올 배치다 — 설명문을 고치거나 '새로 뽑기'로 바꾼다. 같은 시드여도 GPU 비결정이라 거의 같은 그림이 나온다(100% 동일은 아니다).";
+
+/// 무의미 배치 판정 — 차단이 아니라 **생성 단추 위 한 줄 경고**(설계 §2.5,
+/// InvokeAI Identical results 패턴). 규칙:
+/// - '새로 뽑기'(풀림)면 항상 null — 후보마다 다르니 배치가 무의미하지 않다.
+/// - 고정이어도 폼 시드가 없으면(null = 무작위) null — 마찬가지로 매번 달라진다.
+/// - 이전 배치가 없으면(세션 첫 생성) null — 비교 대상이 없다.
+/// - 그 밖에는 입력 지문이 같으면 경고 문언, 하나라도 다르면 null(AC #3 — 입력이
+///   바뀌면 경고가 사라진다). 문자열은 trim 후 비교한다(공백 차이는 변화가 아니다).
+export function identicalBatchWarning(
+  current: BatchInputs,
+  last: BatchInputs | null,
+): string | null {
+  if (!current.locked) return null;
+  if (parseSeedInput(current.seedText) === null) return null;
+  if (last === null) return null;
+  if (!last.locked) return null; // 이전 배치가 무작위였다면 '같은 배치'가 아니다
+  const same = (a: string, b: string) => a.trim() === b.trim();
+  const identical =
+    same(current.description, last.description) &&
+    same(current.negative, last.negative) &&
+    same(current.width, last.width) &&
+    same(current.height, last.height) &&
+    same(current.reference, last.reference) &&
+    same(current.seedText, last.seedText);
+  return identical ? IDENTICAL_BATCH_WARNING : null;
+}

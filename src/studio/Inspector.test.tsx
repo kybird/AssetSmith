@@ -573,12 +573,22 @@ describe("시드 실험 — 시드 배지·고정 체크·이 시드로 다시 (
     expect(html).not.toContain("seed 0");
   });
 
-  it("시드 고정 체크박스가 기본 해제로 렌더된다 (AC #2)", () => {
+  it("변형 2단계 — 미세 변형·새로 뽑기 두 갈래가 보이고 기본은 새로 뽑기다 (AC #1)", () => {
+    // ('변형 2단계' 카드) '시드 고정' 체크박스를 사람 말 두 갈래로 표현한다:
+    // 미세 변형 = 같은 시드(설명문 한 변수만 수정), 새로 뽑기 = 무작위(기본).
     const html = renderToStaticMarkup(
       <InspectorView s={fakeStudio(knight, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
     );
-    expect(html).toContain("시드 고정");
-    expect(html).not.toContain("checked"); // 기본 해제 — 복불복이 기본이다
+    expect(html).toContain('aria-label="변형 방식"');
+    expect(html).toContain("미세 변형 (같은 시드)");
+    expect(html).toContain("새로 뽑기 (무작위)");
+    // 기본은 새로 뽑기 — 복불복이 기본이다(고정 체크 기본 해제 계약의 후속).
+    expect(html).toContain('name="variation" checked=""'); // 새로 뽑기 라디오
+    // 착상 폼(변형 선택)에는 옛 '시드 고정' 체크박스가 없다 — regen 블록의
+    // 부분 재생성 체크박스만 남는다(이 카드 범위 밖).
+    const formPart = html.split("부분 다시 그리기")[0] ?? "";
+    expect(formPart).not.toContain("시드 고정");
+    expect(formPart).toContain('role="radiogroup"');
   });
 
   it("선택 후보의 시드로 '이 시드로 다시'가 렌더된다 — 단추에 시드가 보인다 (AC #3)", () => {

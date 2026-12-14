@@ -54,6 +54,7 @@ import {
   approvalTransition,
   defaultExportCell,
   effectiveSeed,
+  type BatchInputs,
   exportFailedNote,
   exportPlan,
   exportSavedNote,
@@ -267,7 +268,16 @@ export type StudioApi = {
   stageText: string | null;
   verdict: Verdict | null;
   lastResult: Candidate | null;
-  generate: (args: { negative: string; seedText: string; lockSeed?: boolean }) => void;
+  generate: (args: {
+    negative: string;
+    seedText: string;
+    lockSeed?: boolean;
+    /// 착상 폼 배치 지문 — 성공 시 lastBatch 로 남겨 무의미 배치 경고가 비교한다
+    /// ('변형 2단계' 카드). 시트 칸의 4방향 생성은 배치 비교가 없어 생략한다.
+    batch?: BatchInputs;
+  }) => void;
+  /// 마지막 생성의 배치 지문 — 착상 폼의 무의미 배치 경고가 비교한다(세션 상태).
+  lastBatch: BatchInputs | null;
   approve: () => void;
   discard: () => void;
   // 내보내기 — 출력 폴더(비우면 앱 데이터 작업 폴더)·동작 속도(동작 칸 기록값)
@@ -565,7 +575,14 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     log(label, "생성 성공 — 후보로 담았다 (파일 없음 · 확정 시에만 기록)");
   }
 
-  async function generate(args: { negative: string; seedText: string; lockSeed?: boolean }) {
+  const [lastBatch, setLastBatch] = useState<BatchInputs | null>(null);
+
+  async function generate(args: {
+    negative: string;
+    seedText: string;
+    lockSeed?: boolean;
+    batch?: BatchInputs;
+  }) {
     if (!character) {
       log("만들기", "먼저 트리에서 캐릭터를 고르거나 추가한다");
       return;
@@ -605,6 +622,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
         // 안 넘기면 뒷단이 후보마다 무작위(복불복) — invoke 계약 불변(seed 옵션).
         const fixedSeed = effectiveSeed(args.seedText, args.lockSeed === true);
         if (fixedSeed !== null) params.seed = fixedSeed;
+        // 배치 지문 기록 — 무의미 배치 경고의 비교 기준('변형 2단계' 카드).
+        setLastBatch(args.batch ?? null);
         if (referencePath.trim() !== "") params.reference_image = referencePath.trim();
         const r = await invoke<GenResult>("comfy_generate", { template: "t3_master_still", params });
         await finishGenerate(r.image_data_url, r.seed, {
@@ -1254,6 +1273,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     verdict,
     lastResult,
     generate: (args) => void generate(args),
+    lastBatch,
     approve: () => void approve(),
     discard,
     exportDir,

@@ -841,6 +841,27 @@ body.resizer-active {
   border-color: #d9a44f;
 }
 
+/* 변형 2단계 ('변형 2단계' 카드) — '시드 고정' 체크박스를 사람 말 두 갈래로:
+   미세 변형(같은 시드) / 새로 뽑기(무작위). */
+.insp-variation {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.insp-variation > span {
+  font-weight: 700;
+  color: #9aa4b2;
+}
+
+.insp-variation-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
 /* '다시 만들 필요' 표시 ('확정·동작·내보내기' 카드) — 설정 vN 이전 승인본.
    트리 칸과 동작 패널 머리말 양쪽에 쓴다(↻). */
 .tree-remake {

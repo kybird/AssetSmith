@@ -48,7 +48,13 @@ import {
 } from "./studioLogic";
 import { sheetTabs, SHEET_VIEW_LABEL } from "./sheetLogic";
 import { directionsReady, sheetCellSlot } from "./ideationFlow";
-import { seedReuseForm } from "./studioLogic";
+import {
+  identicalBatchWarning,
+  seedReuseForm,
+  variationLocksSeed,
+  type BatchInputs,
+  type VariationMode,
+} from "./studioLogic";
 import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
 type Ins = StudioApi;
@@ -270,9 +276,10 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
   const [negative, setNegative] = useState(genSettings.negative);
   const [seedText, setSeedText] = useState("");
-  // 시드 실험 ('한 장 생성' 카드) — 고정 체크가 복불복↔재현 스위치다: 체크 시 폼
-  // 시드로 재현, 풀면 후보마다 무작위(기본 해제).
-  const [seedLocked, setSeedLocked] = useState(false);
+  // 변형 2단계 ('변형 2단계' 카드, 설계 §2.3) — '시드 고정' 체크박스를 사람 말
+  // 두 갈래로: 미세 변형(같은 시드 — 설명문 한 변수만 수정) / 새로 뽑기(무작위,
+  // 기본 — 복불복이 기본이다). effectiveSeed 계약 불변: fine = 시드 고정.
+  const [variation, setVariation] = useState<VariationMode>("fresh");
   const [widthText, setWidthText] = useState(String(baseDims.width));
   const [heightText, setHeightText] = useState(String(baseDims.height));
   // 다시 그리기 폼의 지역 값 — 캐릭터가 바뀌면 비운다.
@@ -293,13 +300,27 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const applyReuse = () => {
     if (reuse === null) return;
     setSeedText(reuse.seedText);
-    setSeedLocked(reuse.locked);
+    setVariation("fine"); // 재사용은 곧 미세 변형이다 — 같은 시드로 다시 그린다
   };
   const d = character.definition;
   const confirmed = d.basePosePath !== null;
   const promptOk = promptReady(d.description);
   const dimsOk =
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
+  // 변형 — 사람 말 2단계(AC #1). 미세 변형만 시드를 고정한다(effectiveSeed 계약).
+  const locked = variationLocksSeed(variation);
+  // 무의미 배치 경고 (AC #2·#3) — 고정 + 이전 생성과 입력이 같으면 생성 단추 위에
+  // 한 줄 경고(차단이 아니라 경고). 입력이 바뀌면 사라진다(identicalBatchWarning).
+  const batchInputs: BatchInputs = {
+    description: d.description,
+    negative,
+    width: widthText,
+    height: heightText,
+    reference: s.referencePath,
+    seedText,
+    locked,
+  };
+  const batchWarning = identicalBatchWarning(batchInputs, s.lastBatch);
   const basePosePath = d.basePosePath;
   // 마스크 — 칠해 둔 자국 상태·신선도(maskFlow 계약과 같은 판정).
   const maskFresh = maskIsFresh(s.maskForPath, basePosePath);
@@ -339,16 +360,29 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
             disabled={!s.reachable || s.genBusy}
           />
         </label>
-        {/* 시드 고정 ('한 장 생성' 카드 AC #2) — 체크 시 폼 시드로 재현, 풀면
-            후보마다 무작위. 기본은 해제(복불복)다. */}
-        <label className="field small insp-seedlock">
-          <input
-            type="checkbox"
-            checked={seedLocked}
-            onChange={(e) => setSeedLocked(e.currentTarget.checked)}
-          />
-          시드 고정
-        </label>
+        {/* 변형 2단계 ('변형 2단계' 카드 AC #1) — 사람 말 두 갈래: 미세 변형은
+            같은 시드(설명문 한 변수만 수정), 새로 뽑기는 무작위(기본 — 복불복). */}
+        <div className="field small insp-variation" role="radiogroup" aria-label="변형 방식">
+          <span>변형</span>
+          <label className="insp-variation-opt">
+            <input
+              type="radio"
+              name="variation"
+              checked={variation === "fine"}
+              onChange={() => setVariation("fine")}
+            />
+            미세 변형 (같은 시드)
+          </label>
+          <label className="insp-variation-opt">
+            <input
+              type="radio"
+              name="variation"
+              checked={variation === "fresh"}
+              onChange={() => setVariation("fresh")}
+            />
+            새로 뽑기 (무작위)
+          </label>
+        </div>
         <label className="field small">
           <span>크기</span>
           <span className="size-pair">
@@ -392,11 +426,19 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
         <ImagePreview path={s.referencePath.trim()} alt="참고 그림 미리보기" />
       )}
 
+      {/* --- 무의미 배치 경고 ('변형 2단계' 카드 AC #2) — 차단이 아니라 한 줄
+          경고다: 고정 + 이전 생성과 입력이 같으면 같은 그림이 나온다. 입력이
+          바뀌면 사라진다(AC #3 — identicalBatchWarning 순수 판정). --- */}
+      {batchWarning !== null && (
+        <p className="message" role="status">
+          {batchWarning}
+        </p>
+      )}
       {/* --- 생성 단추는 입력 바로 아래 (Case 95) --- */}
       <button
         type="button"
         className="insp-generate"
-        onClick={() => s.generate({ negative, seedText, lockSeed: seedLocked })}
+        onClick={() => s.generate({ negative, seedText, lockSeed: locked, batch: batchInputs })}
         disabled={!s.reachable || s.genBusy || !promptOk || !dimsOk}
       >
         {s.genBusy ? "만드는 중…" : confirmed ? "다시 만들기" : "후보 만들기"}

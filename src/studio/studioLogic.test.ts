@@ -15,6 +15,9 @@ import {
   maskIsFresh,
   parseSeedInput,
   effectiveSeed,
+  identicalBatchWarning,
+  variationLocksSeed,
+  type BatchInputs,
   seedBadge,
   seedReuseForm,
   REGEN_STRENGTHS,
@@ -470,5 +473,73 @@ describe("시드 실험 — 폼 파싱·고정 스위치·배지·재사용 (AC 
     expect(seedReuseForm(0)).toEqual({ seedText: "0", locked: true });
     expect(seedReuseForm(null)).toBeNull(); // 시드를 모르는 후보 — 단추를 내지 않는다
     expect(seedReuseForm(undefined)).toBeNull();
+  });
+});
+
+// ── 변형 2단계 + 무의미 배치 경고 ('변형 2단계' 카드, AC #1·#3) ──────────────────
+
+describe("변형 2단계 — 사람 말 두 갈래(미세 변형/새로 뽑기)", () => {
+  it("미세 변형만 시드를 고정한다 — 새로 뽑기는 무작위(effectiveSeed 계약 불변)", () => {
+    expect(variationLocksSeed("fine")).toBe(true);
+    expect(variationLocksSeed("fresh")).toBe(false);
+    // 스위치가 effectiveSeed 로 그대로 간다 — invoke 계약 불변.
+    expect(effectiveSeed("4821", variationLocksSeed("fine"))).toBe(4821);
+    expect(effectiveSeed("4821", variationLocksSeed("fresh"))).toBeNull();
+  });
+});
+
+describe("무의미 배치 경고 — 고정+입력 동일만 경고한다 (AC #2·#3)", () => {
+  const batch = (over: Partial<BatchInputs> = {}): BatchInputs => ({
+    description: "a knight",
+    negative: "blurry",
+    width: "832",
+    height: "1216",
+    reference: "D:\ref.png",
+    seedText: "4821",
+    locked: true,
+    ...over,
+  });
+
+  it("고정 + 이전 배치와 같으면 경고 문언을 낸다 — 정직하게 '거의 같은 그림'이라 말한다", () => {
+    const w = identicalBatchWarning(batch(), batch());
+    expect(w).toContain("같은 그림이 나올 배치다");
+    expect(w).toContain("새로 뽑기");
+    expect(w).toContain("거의 같은 그림");
+    expect(w).toContain("100% 동일은 아니다"); // Case 93 — GPU 비결정 정직 계약
+  });
+
+  it("입력이 하나라도 바뀌면 경고가 사라진다 (AC #3)", () => {
+    const last = batch();
+    expect(identicalBatchWarning(batch(), last)).not.toBeNull();
+    expect(identicalBatchWarning(batch({ description: "a knight with a cape" }), last)).toBeNull();
+    expect(identicalBatchWarning(batch({ negative: "sharp" }), last)).toBeNull();
+    expect(identicalBatchWarning(batch({ width: "1024" }), last)).toBeNull();
+    expect(identicalBatchWarning(batch({ height: "832" }), last)).toBeNull();
+    expect(identicalBatchWarning(batch({ reference: "D:\다른.png" }), last)).toBeNull();
+    expect(identicalBatchWarning(batch({ seedText: "99" }), last)).toBeNull();
+  });
+
+  it("새로 뽑기(풀림)면 항상 경고가 없다 — 후보마다 다르니 배치가 무의미하지 않다", () => {
+    const last = batch();
+    expect(identicalBatchWarning(batch({ locked: false }), last)).toBeNull();
+  });
+
+  it("고정해도 폼 시드가 없으면 경고가 없다 — null 은 무작위다(effectiveSeed 계약)", () => {
+    expect(identicalBatchWarning(batch({ seedText: "" }), batch())).toBeNull();
+  });
+
+  it("이전 배치가 없거나 이전이 무작위였으면 경고가 없다", () => {
+    expect(identicalBatchWarning(batch(), null)).toBeNull();
+    expect(identicalBatchWarning(batch(), batch({ locked: false }))).toBeNull();
+  });
+
+  it("공백 차이는 변화가 아니다 — trim 뒤 비교한다", () => {
+    const last = batch();
+    expect(identicalBatchWarning(batch({ description: "  a knight  " }), last)).not.toBeNull();
+  });
+
+  it("참고 그림은 경로 문자열만 비교한다 — 내용 비교는 하지 않는다(카드 지시서)", () => {
+    expect(identicalBatchWarning(batch({ reference: "D:\ref.png " }), batch({ reference: "D:\ref.png" }))).not.toBeNull();
+    expect(identicalBatchWarning(batch({ reference: "D:\다른.png" }), batch({ reference: "D:\ref.png" }))).toBeNull();
   });
 });
