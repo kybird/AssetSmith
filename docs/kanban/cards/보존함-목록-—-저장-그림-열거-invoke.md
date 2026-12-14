@@ -1,9 +1,11 @@
 ---
 title: 보존함 목록 — 저장 그림 열거 invoke
-status: todo
+status: doing
 ordinal: 107000
 created: 2026-12-14
 milestone: 한 장 반복 고도화와 보존함
+claimed_by: 재건-작업자1
+claimed_at: 2026-12-14T23:30+09:00
 ---
 
 ## Goal
