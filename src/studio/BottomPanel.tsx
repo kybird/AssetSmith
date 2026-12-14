@@ -9,10 +9,11 @@ import { useState } from "react";
 import { useStudio, type ConsoleEntry, type ExportEntry } from "./CharacterStudio";
 import { useKindStudio } from "./kinds/KindStudio";
 import { Timeline } from "./Timeline";
+import { VaultList } from "./VaultList";
 import { formatClock, humanBytes } from "./studioLogic";
 import type { ScreenId } from "../state/uiStore";
 
-export type BottomTab = "timeline" | "console" | "export";
+export type BottomTab = "timeline" | "console" | "export" | "vault";
 
 type Props = {
   height: number;
@@ -25,6 +26,7 @@ const TABS: { id: BottomTab; label: string }[] = [
   { id: "timeline", label: "타임라인" },
   { id: "console", label: "콘솔" },
   { id: "export", label: "내보내기" },
+  { id: "vault", label: "보존함" },
 ];
 
 function DetailToggle({ detail }: { detail: string }) {
@@ -124,6 +126,22 @@ export function BottomPanel({ height, tab, onTab, screen }: Props) {
         )}
         {tab === "console" && <ConsoleList entries={s.consoleList} />}
         {tab === "export" && <ExportList entries={s.exportList} onReveal={s.reveal} />}
+        {tab === "vault" && (
+          screen === "character" ? (
+            <VaultList
+              onBigView={(label) => s.setBigView({ label, slot: null, cell: null })}
+              onUseReference={(p) => s.setReferencePath(p)}
+              canUseReference={s.character !== null}
+            />
+          ) : (
+            <div className="vault-wrap">
+              <p className="muted bottom-hint">
+                보존함은 캐릭터 화면의 하단 탭에서 쓴다 — 승인 이력 그림을 찾아
+                참고 그림으로 넣는 자리다.
+              </p>
+            </div>
+          )
+        )}
       </div>
     </div>
   );

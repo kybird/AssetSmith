@@ -10,6 +10,7 @@ import {
   applyMarkGenerated,
   applySetClipFps,
 } from "../state/projectStore";
+import type { SavedImageEntry } from "../wire";
 import {
   approvalTransition,
   maskIsFresh,
@@ -48,6 +49,8 @@ import {
   t4ProgressText,
   treeClipStatus,
   treeShowsClip,
+  vaultKindLabel,
+  filterVaultByKind,
   walkHdProgressText,
   TREE_STATUS_LABEL,
   verdictHuman,
@@ -541,5 +544,34 @@ describe("무의미 배치 경고 — 고정+입력 동일만 경고한다 (AC #
   it("참고 그림은 경로 문자열만 비교한다 — 내용 비교는 하지 않는다(카드 지시서)", () => {
     expect(identicalBatchWarning(batch({ reference: "D:\ref.png " }), batch({ reference: "D:\ref.png" }))).not.toBeNull();
     expect(identicalBatchWarning(batch({ reference: "D:\다른.png" }), batch({ reference: "D:\ref.png" }))).toBeNull();
+  });
+});
+
+// ── 보존함 종류 필터 ('보존함 화면' 카드 AC #1) ─────────────────────────────────
+
+describe("보존함 종류 필터 — kind 칩이 정확히 건너뛴다 (AC #1)", () => {
+  const entries: SavedImageEntry[] = [
+    { path: "D:\작업\character_master\기본-100.png", kind: "character_master", label: "기본", mtime_ms: 100, size: 10 },
+    { path: "D:\작업\icon\red_potion-200.png", kind: "icon", label: "red_potion", mtime_ms: 200, size: 20 },
+    { path: "D:\작업\icon\blue_potion-300.png", kind: "icon", label: "blue_potion", mtime_ms: 300, size: 30 },
+  ];
+
+  it("all 은 전부, kind 는 해당 종류만 (최신순 보존)", () => {
+    expect(filterVaultByKind(entries, "all")).toEqual(entries);
+    expect(filterVaultByKind(entries, "icon").map((e) => e.label)).toEqual([
+      "red_potion",
+      "blue_potion",
+    ]);
+  });
+
+  it("모르는 kind 는 빈 목록 — 해당 칩이 없으면 안 보인다", () => {
+    expect(filterVaultByKind(entries, "mystery")).toEqual([]);
+    expect(filterVaultByKind([], "icon")).toEqual([]);
+  });
+
+  it("보존함 종류 사람 말 — 모르는 kind 는 원문 그대로", () => {
+    expect(vaultKindLabel("character_master")).toBe("기준 자세");
+    expect(vaultKindLabel("vfx")).toBe("VFX");
+    expect(vaultKindLabel("mystery")).toBe("mystery");
   });
 });

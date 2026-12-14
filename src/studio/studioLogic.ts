@@ -21,6 +21,7 @@ import {
   type ClipId,
   type ClipSlotId,
 } from "../state/projectStore";
+import type { SavedImageEntry } from "../wire";
 import {
   initialPlayback,
   setFps,
@@ -574,4 +575,34 @@ export type BatchCount = (typeof BATCH_COUNTS)[number];
 /// 후보 수 옵션 판정 — 목록 밖 값은 기본 1 로 되돌린다(loud reject 대신 안전 기본).
 export function isBatchCount(value: number): value is BatchCount {
   return (BATCH_COUNTS as readonly number[]).includes(value);
+}
+
+// --- 보존함 화면 ('보존함 화면 — 하단 탭·크게 보기·참고 그림 대입' 카드) ---------
+// 보존 정책(승인본만 파일) 이후 작업 폴더는 승인 이력이다. list_saved_images
+// invoke(dc73fb3) 결과를 종류 필터로 걸러 그리드에 보여 준다(하단 탭).
+
+
+/// 보존함 종류 칩 — save_result kind 와 1:1(폴더명). 순서는 화면 표기 순서.
+export const VAULT_KINDS: { id: string; label: string }[] = [
+  { id: "character_master", label: "기준 자세" },
+  { id: "character_directions", label: "방향 시트" },
+  { id: "character_walk", label: "걷기" },
+  { id: "icon", label: "아이콘" },
+  { id: "tileset", label: "타일" },
+  { id: "texture", label: "텍스처" },
+  { id: "vfx", label: "VFX" },
+];
+
+/// kind → 사람 말 라벨 — 모르는 kind(옛 데이터)는 원문 그대로.
+export function vaultKindLabel(kind: string): string {
+  return VAULT_KINDS.find((k) => k.id === kind)?.label ?? kind;
+}
+
+/// 종류 필터 — "all" 은 전부, 모르는 kind 는 빈 목록(해당 칩이 없으면 안 보인다).
+export function filterVaultByKind(
+  entries: SavedImageEntry[],
+  kind: string,
+): SavedImageEntry[] {
+  if (kind === "all") return entries;
+  return entries.filter((e) => e.kind === kind);
 }
