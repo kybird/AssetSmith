@@ -863,6 +863,35 @@ body.resizer-active {
   font-size: 0.8rem;
 }
 
+/* 저장소 이식 ('프로젝트 내보내기·불러오기' 카드) — 프로젝트 JSON 파일로
+   배포판 exe ↔ 개발용을 옮긴다(웹 File API — 러스트 0변경). */
+.tree-io {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.tree-io-btn {
+  background: none;
+  border: 1px dashed #3a4356;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: #9fb0cc;
+  font-size: 0.8rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.tree-io-btn:hover {
+  border-color: #5b8def;
+  color: #c7d0de;
+}
+
+.tree-io-input {
+  display: none; /* 단추가 click() 으로 연다 — 입력 요소 자체는 안 보인다 */
+}
+
 .tree-add-form {
   display: flex;
   gap: 4px;

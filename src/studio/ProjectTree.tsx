@@ -8,9 +8,16 @@
 // 같은 방식으로 지운다(removeKindItem). 지우기는 확인 한 번 — 되돌릴 수 없고
 // 승인본·시트 파일은 작업 폴더에 남는다(kindsLogic.REMOVE_CONFIRM_MESSAGE).
 
-import { useState } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import { CLIP_CATALOG, clipLabel, clipSlot, needsRemake, useProjectStore, type ClipSlotId } from "../state/projectStore";
-import { isBigViewSlot, useInspectorStore } from "../state/inspectorStore";
+import { DEFAULT_INSPECTOR_TARGET, isBigViewSlot, useInspectorStore } from "../state/inspectorStore";
+import {
+  applyImportedSave,
+  buildProjectFile,
+  downloadTextFile,
+  parseImportedFile,
+  projectFileName,
+} from "../state/projectIo";
 import { useStudio } from "./CharacterStudio";
 import { useKindStudio } from "./kinds/KindStudio";
 import { KindLibrarySearch } from "./kinds/KindLibrary";
@@ -59,6 +66,41 @@ export function ProjectTree({ onScreen, screen }: Props) {
   const [renameText, setRenameText] = useState("");
   const [confirming, setConfirming] = useState<{ type: "char" | "kind"; id: string } | null>(null);
   const [openKinds, setOpenKinds] = useState<Record<string, boolean>>({});
+  // 저장소 이식 ('프로젝트 내보내기·불러오기' 카드) — 배포판 exe(tauri.localhost)와
+  // 개발용(localhost:1420)은 WebView 저장소가 달라 localStorage 가 통하지 않는다.
+  // 프로젝트 데이터를 JSON 파일 하나로 옮긴다(웹 File API — 러스트 0변경).
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const onExportProject = () => {
+    const st = useProjectStore.getState();
+    const filename = projectFileName(Date.now());
+    downloadTextFile(
+      filename,
+      buildProjectFile({
+        characters: st.characters,
+        selectedCharacterId: st.selectedCharacterId,
+        selectedClipId: st.selectedClipId,
+        kindItems: st.kindItems,
+      }),
+    );
+    setHint(`프로젝트를 내보냈다 — ${filename} (다운로드 저장을 확인한다)`);
+  };
+
+  const onImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // 같은 파일 재선택 허용 — change 가 다시 돌게
+    if (!file) return;
+    const out = parseImportedFile(await file.text());
+    if (!out.ok) {
+      setHint(out.error); // 사람 말 오류 (AC #3)
+      return;
+    }
+    // 적용 — 프로젝트 데이터만(inspectorStore 선택·큰 보기는 초기화: 카드 지시서).
+    useProjectStore.setState(applyImportedSave(out.save));
+    useInspectorStore.getState().setTarget(DEFAULT_INSPECTOR_TARGET);
+    useInspectorStore.getState().setBigView(null);
+    setHint(`프로젝트를 불러왔다 — 캐릭터 ${out.save.characters.length}개 (저장 버전 v${out.save.version} → 현재 스키마로 승격)`);
+  };
 
   const submitAdd = () => {
     const n = name.trim();
@@ -313,6 +355,29 @@ export function ProjectTree({ onScreen, screen }: Props) {
           + 캐릭터 추가
         </button>
       )}
+      {/* 저장소 이식 ('프로젝트 내보내기·불러오기' 카드) — 프로젝트 데이터를
+          JSON 파일 하나로 옮긴다(배포판 exe ↔ 개발용, WebView 저장소 주소가 달라
+          localStorage 는 통하지 않는다). 불러오기는 숨은 파일 입력(웹 File API)을
+          연다 — fs 플러그인·러스트 0변경. */}
+      <div className="tree-io">
+        <button type="button" className="tree-io-btn" onClick={onExportProject}>
+          파일로 내보내기
+        </button>
+        <button
+          type="button"
+          className="tree-io-btn"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          파일에서 불러오기
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="tree-io-input"
+          onChange={onImportFile}
+        />
+      </div>
       {hint && <p className="muted tree-hint">{hint}</p>}
 
       <div className="tree-group">다른 종류</div>
