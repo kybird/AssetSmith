@@ -232,6 +232,103 @@ pub fn save_result_into(
     }
 }
 
+// ── 승인본 PNG 봉투 ('승인본 PNG 봉투 — parameters 청크 기록' 카드) ─────────────
+//
+// 보존 정책(승인본만 파일)이 적용된 뒤 승인본은 '다운로드만으로 완전 복원'이
+// 가능해야 한다(조사: docs/reference/research/2026-12-14-oss-generation-frontend
+// -survey.md — InvokeAI·A1111 은 생성 설정을 PNG 텍스트 청크에 심는다).
+//
+// 계약:
+// - 청크 2개를 iTXt(UTF-8)로 기록한다 — tEXt 는 latin-1 이라 한글 설명문을 못
+//   넣는다(카드 Notes). 키워드는 A1111 호환('parameters')과 내부('assetsmith').
+// - 픽셀 보존: image 크레이트로 디코드→RGBA→png 크레이트 재인코딩(시각 동일,
+//   압축 파라미터만 다를 수 있다 — 픽셀은 동일).
+// - 저장 계약(경로·파일명·create_new 원자 기록) 불변 — 기록 뒤 같은 경로에 청크
+//   추가분만 덮어쓴다. meta 가 없으면 청크 없이 기존 계약 그대로(옛 호출부 호환).
+/// A1111 호환 infotext 한 줄 — prompt → Negative prompt → Seed·Size·Clip·Reference.
+fn parameters_infotext(meta_json: &str, w: u32, h: u32) -> String {
+    let meta: serde_json::Value =
+        serde_json::from_str(meta_json).unwrap_or(serde_json::Value::Null);
+    // 값 추출 — 문자열은 그대로, 숫자(seed 등)는 JSON 표기 그대로(to_string).
+    let get = |k: &str| match meta.get(k) {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) if !other.is_null() => other.to_string(),
+        _ => String::new(),
+    };
+    let mut lines = vec![get("prompt")];
+    let negative = get("negative");
+    if !negative.is_empty() {
+        lines.push(format!("Negative prompt: {negative}"));
+    }
+    lines.push(format!(
+        "Seed: {}, Size: {}x{}, Clip: {}, Reference: {}",
+        get("seed"),
+        w,
+        h,
+        get("clip"),
+        get("referencePath"),
+    ));
+    lines.join("\n")
+}
+
+/// 승인본 PNG 에 iTXt 청크 2개('parameters'·'assetsmith')를 얹어 되돌린다.
+/// 순수 변환 — 파일 읽기·쓰기는 호출부(save_result 래퍼)가 담당한다.
+pub fn write_approval_png_chunks(
+    png_bytes: &[u8],
+    meta_json: &str,
+) -> Result<Vec<u8>, String> {
+    use png::Encoder;
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| format!("승인본 PNG 디코딩 실패: {e}"))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    let parameters_line = parameters_infotext(meta_json, w, h);
+    let mut out = Vec::new();
+    {
+        // 싱크를 참조로 받는다 — finish() 는 () 를 돌려주지만 커서 뒤의 out 에
+        // 완성된 PNG 가 남는다(png 0.18 Writer 는 into_inner 가 없다).
+        let mut encoder = Encoder::new(std::io::Cursor::new(&mut out), w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        // iTXt(UTF-8) — 한글 프롬프트 안전 (tEXt latin-1 한계 회피, 카드 Notes).
+        encoder
+            .add_itxt_chunk("parameters".to_string(), parameters_line)
+            .map_err(|e| format!("parameters 청크 기록 실패: {e}"))?;
+        encoder
+            .add_itxt_chunk("assetsmith".to_string(), meta_json.to_string())
+            .map_err(|e| format!("assetsmith 청크 기록 실패: {e}"))?;
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG 헤더 기록 실패: {e}"))?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|e| format!("PNG 데이터 기록 실패: {e}"))?;
+        writer.finish().map_err(|e| format!("PNG 마무리 실패: {e}"))?;
+    }
+    Ok(out)
+}
+
+/// save_result + 승인 봉투 — 기존 저장 계약(경로·파일명·create_new 원자 기록)
+/// 불변, 승인 저장(마지막 단계)에서만 meta_json 을 받아 iTXt 청크를 얹는다.
+pub fn save_result_with_meta_into(
+    root: &Path,
+    data_url: &str,
+    kind: &str,
+    label: &str,
+    meta_json: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let r = save_result_into(root, data_url, kind, label)?;
+    if let Some(meta) = meta_json {
+        let path = r["path"]
+            .as_str()
+            .ok_or("저장 경로가 없다 (No Silent Fallback)")?;
+        let bytes = std::fs::read(path).map_err(|e| format!("승인본 읽기 실패: {e}"))?;
+        let with_chunks = write_approval_png_chunks(&bytes, meta)?;
+        std::fs::write(path, &with_chunks)
+            .map_err(|e| format!("승인본 청크 기록 실패: {e}"))?;
+    }
+    Ok(r)
+}
 // ── 보존함 목록 ('보존함 목록 — 저장 그림 열거 invoke' 카드) ──────────────────
 //
 // 보존 정책(2026-12-14 — '생성 후보 저장 중단' 카드)이 적용된 뒤 작업 폴더에는
@@ -913,6 +1010,104 @@ mod tests {
         assert!(e.contains("절대 경로"), "{e}");
         // 거절했으니 작업 폴더 밖으로는 아무것도 쓰지 않았다.
         assert!(!root.join("out").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // ── 승인본 PNG 봉투 ('승인본 PNG 봉투 — parameters 청크 기록' 카드) ──────────
+
+    /// png_data_url 로 만든 실제 PNG 바이트 — 봉투 시험의 입력.
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(w, h);
+        for (i, p) in img.pixels_mut().enumerate() {
+            *p = image::Rgba([(i % 256) as u8, 90, 60, 255]);
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    #[test]
+    fn envelope_round_trips_korean_prompt_and_metadata() {
+        // 한글 프롬프트 — iTXt(UTF-8) 라운드트립 증명 (tEXt latin-1 한계 회피).
+        let meta = r#"{"version":2,"clip":"character_master","prompt":"은빛 갑옷의 기사","negative":"blurry","seed":4821,"referencePath":"D:/기사/ref.png","characterName":"기사"}"#;
+        let out = write_approval_png_chunks(&png_bytes(1024, 1024), meta).unwrap();
+        // 픽셀 보존 — 재인코딩 후에도 1024² PNG 다.
+        let img = image::load_from_memory(&out).unwrap();
+        assert_eq!((img.width(), img.height()), (1024, 1024));
+
+        let decoder = png::Decoder::new(std::io::Cursor::new(&out));
+        let mut reader = decoder.read_info().unwrap();
+        let info = reader.info();
+        // 'parameters' iTXt — 한글 프롬프트·Seed·Size·Clip·Reference 가 한 줄에.
+        let parameters = info
+            .utf8_text
+            .iter()
+            .find(|t| t.keyword == "parameters")
+            .expect("parameters 청크가 있어야 한다");
+        assert!(parameters.get_text().unwrap().contains("은빛 갑옷의 기사"), "한글 프롬프트: {}", parameters.get_text().unwrap());
+        assert!(parameters.get_text().unwrap().contains("Negative prompt: blurry"));
+        assert!(parameters.get_text().unwrap().contains("Seed: 4821"));
+        assert!(parameters.get_text().unwrap().contains("Size: 1024x1024"));
+        assert!(parameters.get_text().unwrap().contains("Clip: character_master"));
+        assert!(parameters.get_text().unwrap().contains("D:/기사/ref.png"));
+        // 'assetsmith' iTXt — 내부 JSON 봉투(참조 경로·방법 포함, AC #2).
+        let assetsmith = info
+            .utf8_text
+            .iter()
+            .find(|t| t.keyword == "assetsmith")
+            .expect("assetsmith 청크가 있어야 한다");
+        let env: serde_json::Value = serde_json::from_str(&assetsmith.get_text().unwrap()).unwrap();
+        assert_eq!(env["version"], 2);
+        assert_eq!(env["clip"], "character_master"); // 방법(납품 종류) 포함
+        assert_eq!(env["referencePath"], "D:/기사/ref.png"); // 참조 경로 포함
+        assert_eq!(env["prompt"], "은빛 갑옷의 기사");
+    }
+
+    #[test]
+    fn envelope_survives_save_result_with_meta() {
+        // save_result_with_meta_into — 기존 저장 계약(경로·파일명·kind 폴더) 불변
+        // + 봉투 청크만 추가 (AC #1·#2 통합).
+        let root = tempdir("envelope-save");
+        let meta = r#"{"version":2,"clip":"character_master","prompt":"a knight","negative":"","seed":7,"referencePath":"","characterName":"기사"}"#;
+        let r = save_result_with_meta_into(
+            &root,
+            &png_data_url(32, 32),
+            "character_master",
+            "기본",
+            Some(meta),
+        )
+        .unwrap();
+        let path = r["path"].as_str().unwrap();
+        assert!(Path::new(path).parent().unwrap()
+            == root.join("작업").join("character_master"), "경로 계약 불변: {path}");
+        let bytes = std::fs::read(path).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+        let reader = decoder.read_info().unwrap();
+        let info = reader.info();
+        let parameters = info
+            .utf8_text
+            .iter()
+            .find(|t| t.keyword == "parameters")
+            .expect("parameters 청크");
+        assert!(parameters.get_text().unwrap().contains("a knight"));
+        assert!(parameters.get_text().unwrap().contains("Seed: 7"));
+        let assetsmith = info.utf8_text.iter().find(|t| t.keyword == "assetsmith").expect("assetsmith");
+        // text 접근은 get_text() (iTXt 압축·UTF-8 디코딩)
+        let env: serde_json::Value = serde_json::from_str(&assetsmith.get_text().unwrap()).unwrap();
+        assert_eq!(env["clip"], "character_master");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn envelope_without_meta_keeps_legacy_contract() {
+        // meta 없는 호출부(옛 흐름) — 청크 없이 기존 계약 그대로다.
+        let root = tempdir("envelope-none");
+        let r = save_result_with_meta_into(&root, &png_data_url(32, 32), "icon", "red", None).unwrap();
+        let bytes = std::fs::read(r["path"].as_str().unwrap()).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+        let reader = decoder.read_info().unwrap();
+        assert!(reader.info().utf8_text.is_empty(), "청크가 없어야 한다");
         std::fs::remove_dir_all(&root).ok();
     }
 

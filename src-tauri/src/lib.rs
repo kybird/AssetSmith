@@ -1526,8 +1526,23 @@ fn image_preview(path: String, max_edge: Option<u32>) -> Result<serde_json::Valu
 /// 작업/<kind>/<label>-<시각>.png → {path}. 같은 이름 절대 미덮어쓰기(연번),
 /// kind 화이트리스트·label 살균은 preview.rs가 담당한다.
 #[tauri::command]
-fn save_result(data_url: String, kind: String, label: String) -> Result<serde_json::Value, String> {
-    preview::save_result_into(&kenney_indexer::app_data_dir(), &data_url, &kind, &label)
+/// 승인본 저장 + PNG 봉투 ('승인본 PNG 봉투' 카드) — meta_json(생성 설정 JSON)이
+/// 넘어오면 iTXt 청크 2개('parameters'·'assetsmith')를 기록한다. 승인 3경로만
+/// 넘기는 세션 후보 단계(보존 정책)는 파일을 쓰지 않는다. meta 가 없으면 청크
+/// 없이 기존 계약 그대로(옛 호출부 호환).
+fn save_result(
+    data_url: String,
+    kind: String,
+    label: String,
+    meta_json: Option<String>,
+) -> Result<serde_json::Value, String> {
+    preview::save_result_with_meta_into(
+        &kenney_indexer::app_data_dir(),
+        &data_url,
+        &kind,
+        &label,
+        meta_json.as_deref(),
+    )
 }
 
 /// 보존함 목록 ('보존함 목록 — 저장 그림 열거 invoke' 카드) — 작업 폴더의 저장

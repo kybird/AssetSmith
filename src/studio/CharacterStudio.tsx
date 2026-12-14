@@ -767,7 +767,25 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     const spec = sheetForClip(clipId);
     setApproveBusy(true);
     try {
-      const r = await invoke<{ path: string }>("save_result", { dataUrl, kind: kindForClip(clipId), label });
+      // 승인본 PNG 봉투 ('승인본 PNG 봉투' 카드) — 생성 설정을 iTXt 청크로 기록해
+      // 다운로드만으로 역방향 복원이 가능하게 한다. seed 는 선택 후보의 실제 시드.
+      const envelope = {
+        version: 2,
+        app: "assetsmith",
+        clip: kindForClip(clipId),
+        prompt: character.definition.description,
+        negative: "",
+        seed: (selectedCandidate ?? lastResult)?.seed ?? null,
+        referencePath,
+        characterId: character.id,
+        name: character.name,
+      };
+      const r = await invoke<{ path: string }>("save_result", {
+        dataUrl,
+        kind: kindForClip(clipId),
+        label,
+        metaJson: JSON.stringify(envelope),
+      });
       const ch = characters.find((c) => c.id === character.id) ?? character;
       // 승인 기록 속도·반복은 동작 칸의 값이다 (정정 3건) — 뷰포트 재생 상태
       // (playback)는 미리보기 전용이라 승인에 들어가지 않는다. 칸 값을 두 호출에
@@ -916,10 +934,23 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
     setApproveBusy(true);
     try {
+      const envelope = {
+        version: 2,
+        app: "assetsmith",
+        clip: kindForClip("base"),
+        prompt: character.definition.description,
+        negative: "",
+        seed: null, // 부분 재생성 후보의 실제 시드는 report 의 후보별 값
+        referencePath: character.definition.basePosePath ?? "",
+        characterId: character.id,
+        name: character.name,
+        regen: true,
+      };
       const r = await invoke<{ path: string }>("save_result", {
         dataUrl,
         kind: kindForClip("base"),
         label: clipLabel("base"),
+        metaJson: JSON.stringify(envelope),
       });
       const ch = characters.find((c) => c.id === character.id) ?? character;
       // (정의/파생 분리 — 과도기) 정의 슬롯은 가드가 없다 — 기준 자세 승인 한 번으로
@@ -1364,10 +1395,22 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       (async () => {
         setApproveBusy(true);
         try {
+          const envelope = {
+            version: 2,
+            app: "assetsmith",
+            clip: "character_directions",
+            prompt: character?.definition.description ?? "",
+            negative: "",
+            seed: null, // 단일 방향 결과의 실제 시드는 generateSingleView 반환값
+            referencePath: "",
+            characterId: args.characterId,
+            view: args.view,
+          };
           const r = await invoke<{ path: string }>("save_result", {
             dataUrl: args.dataUrl,
             kind: "character_directions",
             label: `단일 방향 승인`,
+            metaJson: JSON.stringify(envelope),
           });
           useProjectStore.getState().setViewImage(args.characterId, args.view, r.path);
           log(`${args.view} 뷰`, `단일 방향 승인 — 저장: ${r.path} (이 칸만 교체했다)`);
