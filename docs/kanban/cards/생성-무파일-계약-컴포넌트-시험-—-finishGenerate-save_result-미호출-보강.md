@@ -1,9 +1,11 @@
 ---
 title: 생성 무파일 계약 컴포넌트 시험 — finishGenerate save_result 미호출 보강
-status: todo
+status: doing
 ordinal: 119000
 created: 2026-12-14
 milestone: 무소속
+claimed_by: 재건-작업자1
+claimed_at: 2026-12-15T00:20+09:00
 ---
 
 ## Goal
