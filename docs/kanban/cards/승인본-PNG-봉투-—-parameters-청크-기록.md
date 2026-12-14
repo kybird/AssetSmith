@@ -1,9 +1,11 @@
 ---
 title: 승인본 PNG 봉투 — parameters 청크 기록
-status: todo
+status: doing
 ordinal: 118000
 created: 2026-12-14
 milestone: 한 장 생성 UX — 배치와 선택
+claimed_by: 재건-작업자1
+claimed_at: 2026-12-15T00:04+09:00
 ---
 
 ## Goal
