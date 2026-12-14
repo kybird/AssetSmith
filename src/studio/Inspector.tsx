@@ -30,6 +30,7 @@ import {
   type Character,
   type ClipId,
   type ClipSlotId,
+  type ViewName,
 } from "../state/projectStore";
 import { kindLabel } from "./kinds/kindsLogic";
 import {
@@ -548,11 +549,42 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
 /// 머리글(탭)은 SheetCellPanel 이 공용으로 그린다 — 이 컴포넌트는 본문만.
 function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
   const gate = directionsReady(character.definition.basePosePath);
+  // 이 뷰만 다시 그리기 ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드) — 단일 방향
+  // 생성 결과를 기억해(후보 id) 승인 시 방향 시트 4칸이 아니라 **이 뷰 1칸만**
+  // 교체하게 한다. 방향 시트(4방향 한 번에) 흐름과 갈라 놓는다.
+  const [single, setSingle] = useState<{ view: ViewName; candidateId: string } | null>(null);
+  const singleActive =
+    single !== null && single.view === cell && single.candidateId === s.selectedCandidateId;
+  const singleDataUrl =
+    singleActive
+      ? (s.candidates.find((c) => c.id === s.selectedCandidateId)?.dataUrl ?? null)
+      : null;
+  const onRegenerateSingleView = async () => {
+    try {
+      const r = await s.generateSingleView({
+        view: cell as ViewName,
+        referencePath:
+          s.referencePath.trim() !== ""
+            ? s.referencePath.trim()
+            : (character.definition.basePosePath ?? ""),
+        characterPrompt: character.definition.description,
+      });
+      setSingle({ view: cell as ViewName, candidateId: r.candidateId });
+    } catch {
+      // 생성 실패 로그는 컨테이너가 남긴다 — 패널은 상태만 정리한다.
+    }
+  };
+  const onApproveSingleView = () => {
+    if (singleDataUrl === null) return;
+    void s.approveSingleView({ characterId: character.id, view: cell as ViewName, dataUrl: singleDataUrl });
+    setSingle(null);
+  };
   return (
     <>
       <p className="muted">
-        방향 시트(앞·왼·오른·뒤 4행)를 만들어 승인하면 네 뷰 칸이 함께 채워진다 — 뷰포트가
-        시트에서 이 칸의 행을 잘라 보여 준다.
+        방향 시트는 각 방향을 따로 그려 4행 시트로 모은다 — 승인하면 네 뷰 칸이 함께
+        채워지고 뷰포트가 이 칸의 행을 잘라 보여 준다. 한 칸만 다시 그릴 때는 아래
+        '이 뷰만 다시 그리기'를 쓴다.
       </p>
 
       {/* --- 입력 — 기준 자세 게이트 --- */}
@@ -562,34 +594,58 @@ function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; c
         onChange={s.setReferencePath}
         placeholder="D:\game\curated\master-still.png"
         filters={[{ name: "이미지", extensions: ["png"] }]}
-        disabled={!s.reachable || s.genBusy || !gate.ok}
+        disabled={!s.reachable || s.genBusy || s.singleBusy || !gate.ok}
       />
       {!gate.ok && <p className="message">{gate.reason}</p>}
 
-      {/* --- 생성 단추는 입력 바로 아래 (Case 95) --- */}
+      {/* --- 실행 단추는 입력 바로 아래 (Case 95) --- */}
+      {/* 이 뷰만 다시 그리기 — 그 방향 한 장만 생성해 이 칸을 교체한다.
+          기준 한 장 참조 + 해당 방향 고정 문구(t4.rs Direction)로 1024² 1장. */}
       <button
         type="button"
         className="insp-generate"
-        onClick={() => s.generate({ negative: "", seedText: "" })}
-        disabled={!s.reachable || s.genBusy || !gate.ok}
+        onClick={() => void onRegenerateSingleView()}
+        disabled={!s.reachable || s.genBusy || s.singleBusy || !gate.ok}
+        title={`기준 한 장을 참조해 ${SHEET_VIEW_LABEL[cell as ViewName]} 방향 1장만 1024² 로 그린다 — 확정하면 이 칸만 교체된다`}
       >
-        {s.genBusy ? "만드는 중…" : "방향 시트 만들기"}
+        {s.singleBusy ? "이 뷰를 다시 그리는 중…" : "이 뷰만 다시 그리기"}
       </button>
-      {s.progress && s.genBusy && <ProgressBar p={s.progress} />}
-      {s.stageText && s.genBusy && <p className="message">{s.stageText}</p>}
+      {/* 4방향 한 번에 — 문언 정직화 (AC #2): 칸을 골라도 이 단추는 네 방향 전부다. */}
+      <button
+        type="button"
+        onClick={() => s.generate({ negative: "", seedText: "" })}
+        disabled={!s.reachable || s.genBusy || s.singleBusy || !gate.ok}
+        title="앞·왼·오른·뒷 4방향을 한 번에 그려 4행 시트로 모은다"
+      >
+        4방향 한 번에 만들기
+      </button>
+      {s.progress && (s.genBusy || s.singleBusy) && <ProgressBar p={s.progress} />}
+      {s.stageText && (s.genBusy || s.singleBusy) && <p className="message">{s.stageText}</p>}
       {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
 
       {/* --- 후보 비교 + 승인 — 결과는 실행 단추 근처에 (Case 95) --- */}
       <CellCandidates s={s} cell={cell} />
-      <button
-        type="button"
-        className="insp-approve"
-        onClick={s.approve}
-        disabled={!s.lastResult || s.approveBusy || s.genBusy}
-        title="고른 시트를 뷰 4칸의 기록으로 쓴다 — 이전 시트는 파일로 남는다"
-      >
-        {s.approveBusy ? "승인 중…" : "승인 →"}
-      </button>
+      {singleActive ? (
+        <button
+          type="button"
+          className="insp-approve"
+          onClick={onApproveSingleView}
+          disabled={singleDataUrl === null || s.approveBusy || s.genBusy}
+          title={`고른 후보로 ${SHEET_VIEW_LABEL[cell]} 칸만 교체한다 — 다른 뷰 칸과 방향 시트는 그대로다`}
+        >
+          {s.approveBusy ? "승인 중…" : "이 뷰 승인 →"}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="insp-approve"
+          onClick={s.approve}
+          disabled={!s.lastResult || s.approveBusy || s.genBusy}
+          title="고른 시트를 뷰 4칸의 기록으로 쓴다 — 이전 시트는 파일로 남는다"
+        >
+          {s.approveBusy ? "승인 중…" : "승인 →"}
+        </button>
+      )}
     </>
   );
 }

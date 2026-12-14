@@ -1600,6 +1600,94 @@ async fn partial_regen(
 
 // ── T4 4방향 정지 (M3 — 2단계 앵커 + shared 팔레트) ───────────────────
 
+/// T4 컷 생성 1회 — 참조 결합(스테이지1: 마스터 파일, 스테이지2: 앵커 바이트) →
+/// T4DirectionSdxl 템플릿 생성(hassaku SDXL 1024² 정사각) → PNG base64 추출.
+/// 4방향 경로(t4_generate_sheet)와 단일 방향 경로(t4_direction_single)가 같은
+/// 조립을 쓴다('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드 — 계약 불변, 조립만 공유).
+async fn generate_t4_cut(
+    manager: &ComfyManager,
+    app: tauri::AppHandle,
+    item: crate::batch::BatchItem,
+    reference: t4::CutReference,
+    negative: String,
+    seed: Option<u64>,
+) -> Result<t4::Generated, t4::ItemFail> {
+    use base64::Engine;
+    // 참조 결합 — 스테이지1은 마스터 파일(경로가 참조명), 스테이지2는
+    // 앵커 바이트. base 재부착은 드라이버가 구조적으로 못 하게 한다.
+    let reference_name = match &reference {
+        t4::CutReference::Master(path) => manager
+            .upload_reference(path)
+            .await
+            .map_err(|e| t4::ItemFail::Generate {
+                attempts: 1,
+                message: e.message().to_string(),
+                seeds: vec![],
+            })?,
+        t4::CutReference::Anchor(b64) => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| t4::ItemFail::Process {
+                    message: format!("앵커 base64 디코딩 실패: {e}"),
+                })?;
+            manager
+                .upload_reference_bytes(&bytes, "png")
+                .await
+                .map_err(|e| t4::ItemFail::Generate {
+                    attempts: 1,
+                    message: e.message().to_string(),
+                    seeds: vec![],
+                })?
+        }
+    };
+    let mut params = serde_json::Map::new();
+    params.insert("prompt".into(), serde_json::json!(item.prompt));
+    params.insert("negative".into(), serde_json::json!(negative));
+    // 방향 본대 모델 — hassaku(Illustrious, SDXL 계열) 1024² 정사각
+    // (카드 '방향 4장 고해상도', 2026-12-12). klein+4walk 경로는
+    // t5 폴백과 T4Direction 템플릿에 존치된다.
+    params.insert(
+        "ckpt_name".into(),
+        serde_json::json!(comfy::DEFAULT_CHECKPOINT_ILLUSTRIOUS),
+    );
+    params.insert("reference_image".into(), serde_json::json!(reference_name));
+    // 유령 스프라이트 금지 조항(결함 1, 라이브 실측 정정 2026-12-12) —
+    // 템플릿 접미사로 4컷 전부 적용. 후처리 안전망(prune_detached_blobs)과 두 겹.
+    params.insert(
+        "sprite_forbid".into(),
+        serde_json::json!(t4::SPRITE_FORBID_CLAUSE),
+    );
+    // 시드+latent 조합 — latent는 템플릿이 1024² 정사각으로 고정
+    // (참조를 ImageScale 1024²로 정사각화해 VAEEncode), 시드는
+    // 지정 또는 무작위 (하나로 제한 금지 — 둘 다 고정 계약).
+    params.insert(
+        "seed".into(),
+        serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
+    );
+    let generated = manager
+        .generate(TemplateKind::T4DirectionSdxl, params, app, None)
+        .await
+        .map_err(|e| t4::ItemFail::Generate {
+            attempts: e.attempts,
+            message: e.message,
+            seeds: e.seeds,
+        })?;
+    let png = generated
+        .image_data_url
+        .split(',')
+        .nth(1)
+        .map(|s| s.to_string())
+        .ok_or_else(|| t4::ItemFail::Process {
+            message: "생성 결과가 data URL이 아니다".into(),
+        })?;
+    Ok(t4::Generated {
+        png_base64: png,
+        seed: generated.seed,
+        attempts: 1,
+        params: generated.params,
+    })
+}
+
 /// 승인된 마스터 스틸 → 4컷 정지 시트(front/left/right/back).
 /// 스테이지1 앵커는 마스터 참조, 스테이지2는 앵커 참조(base 재부착 금지 —
 /// 드라이버가 CutReference로 강제). 4컷은 shared 팔레트를 공유한다.
@@ -1678,79 +1766,7 @@ async fn t4_generate_sheet(
             let negative = negative.clone();
             let seed = seed;
             async move {
-                // 참조 결합 — 스테이지1은 마스터 파일(경로가 참조명), 스테이지2는
-                // 앵커 바이트. base 재부착은 드라이버가 구조적으로 못 하게 한다.
-                let reference_name = match &reference {
-                    t4::CutReference::Master(path) => manager
-                        .upload_reference(path)
-                        .await
-                        .map_err(|e| t4::ItemFail::Generate {
-                            attempts: 1,
-                            message: e.message().to_string(),
-                            seeds: vec![],
-                        })?,
-                    t4::CutReference::Anchor(b64) => {
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(b64.as_bytes())
-                            .map_err(|e| t4::ItemFail::Process {
-                                message: format!("앵커 base64 디코딩 실패: {e}"),
-                            })?;
-                        manager
-                            .upload_reference_bytes(&bytes, "png")
-                            .await
-                            .map_err(|e| t4::ItemFail::Generate {
-                                attempts: 1,
-                                message: e.message().to_string(),
-                                seeds: vec![],
-                            })?
-                    }
-                };
-                let mut params = serde_json::Map::new();
-                params.insert("prompt".into(), serde_json::json!(item.prompt));
-                params.insert("negative".into(), serde_json::json!(negative));
-                // 방향 본대 모델 — hassaku(Illustrious, SDXL 계열) 1024² 정사각
-                // (카드 '방향 4장 고해상도', 2026-12-12). klein+4walk 경로는
-                // t5 폴백과 T4Direction 템플릿에 존치된다.
-                params.insert(
-                    "ckpt_name".into(),
-                    serde_json::json!(comfy::DEFAULT_CHECKPOINT_ILLUSTRIOUS),
-                );
-                params.insert("reference_image".into(), serde_json::json!(reference_name));
-                // 유령 스프라이트 금지 조항(결함 1, 라이브 실측 정정 2026-12-12) —
-                // 템플릿 접미사로 4컷 전부 적용. 후처리 안전망(prune_detached_blobs)과 두 겹.
-                params.insert(
-                    "sprite_forbid".into(),
-                    serde_json::json!(t4::SPRITE_FORBID_CLAUSE),
-                );
-                // 시드+latent 조합 — latent는 템플릿이 1024² 정사각으로 고정
-                // (참조를 ImageScale 1024²로 정사각화해 VAEEncode), 시드는
-                // 지정 또는 무작위 (하나로 제한 금지 — 둘 다 고정 계약).
-                params.insert(
-                    "seed".into(),
-                    serde_json::json!(seed.unwrap_or_else(comfy::random_seed)),
-                );
-                let generated = manager
-                    .generate(TemplateKind::T4DirectionSdxl, params, app, None)
-                    .await
-                    .map_err(|e| t4::ItemFail::Generate {
-                        attempts: e.attempts,
-                        message: e.message,
-                        seeds: e.seeds,
-                    })?;
-                let png = generated
-                    .image_data_url
-                    .split(',')
-                    .nth(1)
-                    .map(|s| s.to_string())
-                    .ok_or_else(|| t4::ItemFail::Process {
-                        message: "생성 결과가 data URL이 아니다".into(),
-                    })?;
-                Ok(t4::Generated {
-                    png_base64: png,
-                    seed: generated.seed,
-                    attempts: 1,
-                    params: generated.params,
-                })
+                generate_t4_cut(manager, app, item, reference, negative, seed).await
             }
         },
     )
@@ -1773,6 +1789,95 @@ async fn t4_generate_sheet(
         eprintln!("assetsmith: t4 deliverable written to {}", written.display());
     }
     Ok(report)
+}
+
+// ── T4 단일 방향 정지 ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드) ──────────────
+//
+// 뷰 칸(앞·왼·오른·뒷) 하나만 다시 그린다: 기준 한 장(마스터 참조) + Direction
+// 1개 → 1024² 한 장. run_t4 를 방향 1개로 구동한다 — 스테이지1 앵커(마스터
+// 참조)가 곧 결과 컷이고 스테이지2 액션 컷은 요청이 없어 생략된다. 방향 프롬프트
+// 고정 문구(2026-12-12 개정)·게이트(기록 전용)·후처리는 4방향 경로와 같은
+// 코드다. 기존 t4_generate_sheet(4방향 한 번에)는 계약 불변.
+/// 결과 — 단일 방향 1장(1024²)과 실제 생성 시드. 뷰 1칸 교체가 이 그림·시드로
+/// 이뤄진다('한 장 생성' 카드의 시드 배지와 같은 데이터 흐름).
+#[derive(serde::Serialize)]
+struct T4SingleResult {
+    direction: String,
+    seed: u64,
+    image_data_url: String,
+}
+
+#[tauri::command]
+async fn t4_direction_single(
+    state: tauri::State<'_, ComfyManager>,
+    app: tauri::AppHandle,
+    master_still_path: String,
+    character_prompt: String,
+    direction: String,
+    negative: Option<String>,
+    seed: Option<u64>,
+    detail_bias: Option<bool>,
+) -> Result<T4SingleResult, String> {
+    use tauri::Emitter;
+    let master_path = master_still_path.trim().to_string();
+    if master_path.is_empty() {
+        return Err("마스터 스틸 경로가 비어 있다 — 승인된 스틸(또는 샘플)이 필요하다".into());
+    }
+    if !std::path::Path::new(&master_path).is_file() {
+        return Err(format!("마스터 스틸을 못 읽는다: {master_path}"));
+    }
+    let dir = t4::Direction::from_str(direction.trim()).ok_or_else(|| {
+        format!(
+            "모르는 방향 '{}' — front|left|right|back 중 하나다 (loud reject)",
+            direction.trim()
+        )
+    })?;
+    let manager = state.inner();
+    let negative = negative.unwrap_or_else(|| DEFAULT_DIRECTION_NEGATIVE.to_string());
+    let detail_bias = detail_bias.unwrap_or(true);
+    let report = t4::run_t4(
+        &master_path,
+        character_prompt.trim(),
+        &[dir],
+        1024, // HD — 뷰 칸은 기준 한 장과 같은 해상도(카드 '방향 4장 고해상도')
+        "t4-single",
+        "keyboard",
+        detail_bias,
+        |stage, d, phase| {
+            let _ = app.emit(
+                "t4-progress",
+                serde_json::json!({ "stage": stage, "direction": d, "phase": phase }),
+            );
+        },
+        |item, reference| {
+            let manager = manager;
+            let app = app.clone();
+            let negative = negative.clone();
+            let seed = seed;
+            async move {
+                generate_t4_cut(manager, app, item, reference, negative, seed).await
+            }
+        },
+    )
+    .await?;
+    // No Silent Fallback — 성공 컷의 실제 시드와 시트(=이 방향 원본 1024²)를 꺼낸다.
+    let success = report
+        .results
+        .iter()
+        .find(|r| r.status == "success")
+        .ok_or_else(|| "단일 방향 생성이 실패했다 (No Silent Fallback)".to_string())?;
+    let seed_actual = success
+        .seed
+        .ok_or_else(|| "성공 컷에 시드가 없다 (No Silent Fallback)".to_string())?;
+    let sheet_b64 = report
+        .sheet_png_base64
+        .clone()
+        .ok_or_else(|| "납품물이 조립돼 있지 않다 (No Silent Fallback)".to_string())?;
+    Ok(T4SingleResult {
+        direction: dir.as_str().to_string(),
+        seed: seed_actual,
+        image_data_url: format!("data:image/png;base64,{sheet_b64}"),
+    })
 }
 
 #[tauri::command]
@@ -2031,6 +2136,7 @@ pub fn run() {
             partial_regen,
             batch_generate_icons,
             t4_generate_sheet,
+            t4_direction_single,
             t5_generate_walksheet,
             t5_gate_get,
             t5_gate_set,

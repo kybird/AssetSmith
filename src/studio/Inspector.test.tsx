@@ -180,7 +180,11 @@ describe("선택 전환 — 인스펙터 내용이 통째로 바뀐다 (AC #2)",
       <InspectorView s={fakeStudio(knight, "directions")} target={{ kind: "sheetCell", cell: "left" }} />,
     );
     expect(html).toContain("왼쪽 뷰");
-    expect(html).toContain("방향 시트 만들기");
+    // ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드 AC #2) 4방향 단추는 문언을 정직하게:
+    // 이 패널의 단추는 4방향 전부를 그린다.
+    expect(html).toContain("4방향 한 번에 만들기");
+    expect(html).toContain("각 방향을 따로 그려 4행 시트로 모은다");
+    expect(html).toContain("이 뷰만 다시 그리기");
     expect(html).toContain("승인 →");
     expect(html).not.toContain("확정 →");
   });
@@ -265,7 +269,7 @@ describe("착상·시트 흐름 — 칸에서 만들기·후보·확정이 끝�
     );
     expect(html).not.toContain("먼저 기준 자세를 확정한다");
     // 만들기 단추는 잠기지 않았다 — 게이트 통과(disabled 속성이 태그에 없다).
-    expect(html).toContain('<button type="button" class="insp-generate">방향 시트 만들기</button>');
+    expect(html).toContain(">4방향 한 번에 만들기</button>");
     // 승인은 아직 잠겨 있다 — 만들어서 후보가 생기면 열린다.
     expect(html).toContain('class="insp-approve" disabled=""');
   });

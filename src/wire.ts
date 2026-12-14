@@ -94,3 +94,12 @@ export type QueueItemWire = {
   error?: string | null;
   assigned_port?: number | null;
 };
+
+/// 단일 방향 정지 ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드) — t4_direction_single:
+/// 기준 한 장 + Direction 1개 → 1024² 한 장. 실제 생성 시드를 함께 돌려준다
+/// ('한 장 생성' 카드의 시드 배지와 같은 데이터 흐름).
+export type T4SingleResult = {
+  direction: string;
+  seed: number;
+  image_data_url: string;
+};

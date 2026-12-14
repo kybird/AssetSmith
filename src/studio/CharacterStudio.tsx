@@ -48,6 +48,7 @@ import {
   useProjectStore,
   type ClipId,
   type ClipSlotId,
+  type ViewName,
 } from "../state/projectStore";
 import {
   approvalTransition,
@@ -76,7 +77,7 @@ import {
 } from "./studioLogic";
 import { useConsoleStore } from "../state/consoleStore";
 import { useInspectorStore, type BigView, type SheetCell } from "../state/inspectorStore";
-import { cellTarget } from "./sheetLogic";
+import { cellTarget, SHEET_VIEW_LABEL } from "./sheetLogic";
 import { sheetCellSlot } from "./ideationFlow";
 import { maskApplied, maskAfterApprove, maskOnSelectionChange, maskVisible } from "./maskFlow";
 import { SheetView } from "./SheetView";
@@ -85,7 +86,7 @@ import { dimsFor, useGenerationSettings } from "../components/GenerationSettings
 import { MethodsRow } from "../components/MethodCard";
 import { ProgressBar } from "../components/ProgressBar";
 import { BASE_DIMS, CLIP_METHOD, METHOD_CLIP } from "./studioLogic";
-import type { ComfyProgress, GenResult, RegenReportWire } from "../wire";
+import type { ComfyProgress, GenResult, RegenReportWire, T4SingleResult } from "../wire";
 import type { ScreenId } from "../state/uiStore";
 
 // --- 와이어 타입 — 지워진 캐릭터 화면에서 인자 그대로 이식 -------------------
@@ -231,6 +232,20 @@ export type StudioApi = {
   /// 카드). 후보 띠·패널 후보 클릭이 설정하고, 뷰포트 배지·칸 강조가 읽는다.
   bigView: BigView | null;
   setBigView: (bigView: BigView | null) => void;
+  /// 시트 칸 하나만 다시 그리기 ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드) —
+  /// t4_direction_single(기준 한 장 + Direction 1개 → 1024² 1장)을 invoke 하고
+  /// 결과를 후보 띠에 넣어 선택·큰 보기까지 남긴다. 반환: 후보 id·실제 생성 시드.
+  generateSingleView: (args: {
+    view: ViewName;
+    referencePath: string;
+    characterPrompt: string;
+  }) => Promise<{ candidateId: string; seed: number }>;
+  /// 단일 방향 생성 중 — 뷰 패널 단추가 컨테이너 만들기 상태와 별도로 잠긴다.
+  singleBusy: boolean;
+  /// 단일 방향 승인 — save_result 로 기록한 뒤 뷰 1칸만 교체한다(방향 시트 4칸
+  /// 채움과 갈라 놓는다). 승인 단추의 바쁨 상태도 컨테이너가 갖는다.
+  approveSingleView: (args: { characterId: string; view: ViewName; dataUrl: string }) => Promise<void>;
+  setViewImage: (characterId: string, view: ViewName, imagePath: string) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다(정의 패널).
@@ -295,6 +310,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const selectedClipId = useProjectStore((s) => s.selectedClipId);
   // 큰 보기 ('크게 보기에 피드백' 카드) — 후보 클릭(후보 띠·패널)이 남긴 표시 상태.
   const bigView = useInspectorStore((st) => st.bigView);
+  // 단일 방향 생성 중 — 뷰 패널 단추가 컨테이너 만들기 상태와 별도로 잠긴다
+  // ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드).
+  const [singleBusy, setSingleBusy] = useState(false);
   const character = useMemo(
     () => characters.find((c) => c.id === selectedCharacterId) ?? null,
     [characters, selectedCharacterId],
@@ -1065,6 +1083,61 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const openSheetCell = useCallback((cell: SheetCell) => {
     useInspectorStore.getState().setTarget(cellTarget(cell));
   }, []);
+  /// 시트 칸 하나만 다시 그리기 — t4_direction_single 1회(기준 한 장 + Direction
+  /// 1개 → 1024² 1장). 결과를 후보 띠에 넣고 선택·큰 보기까지 남긴다
+  /// ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드 — 후보·확정 패턴은 방향 시트와 동일,
+  /// 승인 시 뷰 1칸만 교체된다: setViewImage).
+  const generateSingleView = useCallback(
+    async (args: { view: ViewName; referencePath: string; characterPrompt: string }) => {
+      setGenBusy(true);
+      setSingleBusy(true);
+      beginDirect(); // 툴바 '만드는 중'
+      setProgress(null);
+      setStageText(`${SHEET_VIEW_LABEL[args.view]} 뷰를 다시 그리는 중…`);
+      log(`${SHEET_VIEW_LABEL[args.view]} 뷰`, "이 뷰만 다시 그리기 시작 — 기준 한 장 참조(1024² 1장)");
+      try {
+        const r = await invoke<T4SingleResult>("t4_direction_single", {
+          masterStillPath: args.referencePath,
+          characterPrompt: args.characterPrompt,
+          direction: args.view,
+          negative: null,
+          seed: null,
+          detailBias: true,
+        });
+        const id = `cand-${++idRef.current}`;
+        const key = `${selectedCharacterId}:${selectedClipId}`;
+        const cand: Candidate = {
+          id,
+          dataUrl: r.image_data_url,
+          label: `${SHEET_VIEW_LABEL[args.view]} 뷰`,
+          seed: r.seed,
+        };
+        setCandidatesMap((m) => ({ ...m, [key]: [...(m[key] ?? []), cand] }));
+        setSelectedCandidateId(id);
+        useInspectorStore.getState().setBigView({
+          label: `${SHEET_VIEW_LABEL[args.view]} 뷰`,
+          slot: "directions",
+          cell: args.view,
+        });
+        log(
+          `${SHEET_VIEW_LABEL[args.view]} 뷰`,
+          `단일 방향 생성 성공 — 시드 ${r.seed} · 확정하면 이 칸만 교체한다`,
+        );
+        setStageText(null);
+        return { candidateId: id, seed: r.seed };
+      } catch (e) {
+        const msg = firstLine(String(e));
+        log(`${SHEET_VIEW_LABEL[args.view]} 뷰`, `단일 방향 생성 실패: ${msg}`, String(e));
+        setStageText(null);
+        throw e;
+      } finally {
+        setGenBusy(false);
+        setSingleBusy(false);
+        endDirect();
+      }
+    },
+    [selectedCharacterId, selectedClipId, log],
+  );
   const selectCharacter = useCallback((id: string) => {
     useProjectStore.getState().selectCharacter(id);
   }, []);
@@ -1127,6 +1200,29 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     selectClip,
     syncSheetCellSlot,
     openSheetCell,
+    generateSingleView,
+    singleBusy,
+    approveSingleView: (args) =>
+      (async () => {
+        setApproveBusy(true);
+        try {
+          const r = await invoke<{ path: string }>("save_result", {
+            dataUrl: args.dataUrl,
+            kind: "character_directions",
+            label: `단일 방향 승인`,
+          });
+          useProjectStore.getState().setViewImage(args.characterId, args.view, r.path);
+          log(`${args.view} 뷰`, `단일 방향 승인 — 저장: ${r.path} (이 칸만 교체했다)`);
+        } catch (e) {
+          log(`${args.view} 뷰`, `단일 방향 승인 실패: ${firstLine(String(e))}`, String(e));
+          throw e;
+        } finally {
+          setApproveBusy(false);
+        }
+      })(),
+    setViewImage: (characterId, view, imagePath) => {
+      useProjectStore.getState().setViewImage(characterId, view, imagePath);
+    },
     bigView,
     setBigView: (b) => {
       useInspectorStore.getState().setBigView(b);

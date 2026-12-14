@@ -13,6 +13,7 @@ import {
   applyMarkGenerated,
   applySetClipFps,
   applySetRequiredClips,
+  applySetViewImage,
   approvedFilePath,
   BASE_SHEET,
   CLIP_CATALOG,
@@ -1150,5 +1151,63 @@ describe("종류별 항목 — 아이콘·타일·텍스처·VFX 목록 (종류 
     const restored = parseProject(json);
     expect(restored.kindItems).toHaveLength(1);
     expect(restored.kindItems[0].id).toBe("k1");
+  });
+});
+
+// ── 단일 방향 승인 — 뷰 1칸만 교체 ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드) ──────
+
+describe("단일 방향 승인 — 뷰 1칸만 교체 (applySetViewImage)", () => {
+  it("해당 뷰의 경로만 바뀌고 나머지 3칸은 그대로다 — 뷰 4칸 중 3칸 불변(카드 지시서)", () => {
+    const c = newCharacter("기사", "a knight");
+    const withSheet = {
+      ...c,
+      definition: {
+        ...c.definition,
+        views: c.definition.views.map((v) => ({ ...v, imagePath: "D:\시트\dir_sheet.png" })),
+      },
+    };
+    const replaced = applySetViewImage(withSheet, "front", "D:\시트\front_new.png");
+    // 교체된 칸 — 새 경로(단일 방향 원본 1024²).
+    expect(replaced.definition.views.find((v) => v.view === "front")?.imagePath).toBe(
+      "D:\시트\front_new.png",
+    );
+    // 나머지 3칸 — 옛 시트 경로 그대로다(전체 시트를 다 그리지 않았다는 증거).
+    expect(replaced.definition.views.find((v) => v.view === "left")?.imagePath).toBe(
+      "D:\시트\dir_sheet.png",
+    );
+    expect(replaced.definition.views.find((v) => v.view === "right")?.imagePath).toBe(
+      "D:\시트\dir_sheet.png",
+    );
+    expect(replaced.definition.views.find((v) => v.view === "back")?.imagePath).toBe(
+      "D:\시트\dir_sheet.png",
+    );
+  });
+
+  it("동작 칸·정의의 다른 필드는 건드리지 않는다 — 승인 경로(approveClip)와 갈라 놓는다", () => {
+    const c = applySetRequiredClips(newCharacter("기사", "a knight"), ["walk"]);
+    const replaced = applySetViewImage(c, "back", "D:\시트\back.png");
+    expect(replaced.clips).toBe(c.clips);
+    expect(replaced.definition.requiredClips).toEqual(["walk"]); // 건드리지 않는다
+    expect(replaced.definition.basePosePath).toBeNull();
+    expect(replaced.definition.version).toBe(c.definition.version); // 승격 없음
+  });
+
+  it("스토어 액션 — 없는 캐릭터 id로 누르면 아무 일도 없다", () => {
+    useProjectStore.setState({
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+    });
+    const id = useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().setViewImage(id, "left", "D:\시트\left.png");
+    expect(
+      useProjectStore.getState().characters[0].definition.views.find((v) => v.view === "left")
+        ?.imagePath,
+    ).toBe("D:\시트\left.png");
+    useProjectStore.getState().setViewImage("없는-id", "left", "x.png");
+    expect(
+      useProjectStore.getState().characters[0].definition.views.find((v) => v.view === "left")
+        ?.imagePath,
+    ).toBe("D:\시트\left.png");
   });
 });

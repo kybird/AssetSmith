@@ -1368,4 +1368,65 @@ mod tests {
     }
 
 
+    /// ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드 AC #3) 단일 방향 구동 — 요청한
+    /// 방향 1개만 생성해 1024² 한 장(=그 방향 원본)을 낸다. 나머지 방향은
+    /// 요청하지 않았으므로 결과·게이트·시트에 등장하지 않는다. 기준 한 장
+    /// 참조(마스터)와 해당 방향 고정 문구(Direction 프롬프트)를 쓴다.
+    #[tokio::test]
+    async fn t4_single_direction_produces_one_cut_of_that_direction() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &[Direction::Left],
+            1024,
+            "t4-single-left",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |item, reference| async move {
+                // 해당 방향 고정 문구 — 왼쪽은 facing left 계열이다(왼=left 매핑).
+                assert!(
+                    item.prompt.contains(Direction::Left.prompt_suffix()),
+                    "프롬프트에 왼쪽 고정 문구가 없다: {}",
+                    item.prompt
+                );
+                // 기준 한 장 참조 — 단일 방향도 마스터를 기준으로 그린다.
+                assert!(matches!(reference, CutReference::Master(_)));
+                Ok(ok_cut(hd_cut_png(false), 7))
+            },
+        )
+        .await
+        .unwrap();
+        // 방향 1개 요청 — 성공 컷·게이트·시트가 그 방향 하나뿐이다.
+        assert_eq!(report.success_count, 1);
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].direction, "left");
+        assert_eq!(report.results[0].reference.as_deref(), Some("master"));
+        assert_eq!(report.results[0].seed, Some(7)); // 실제 생성 시드 (AC #1 배지 근거)
+        assert_eq!(report.gates.len(), 1);
+        assert_eq!(report.gates[0].direction, "left");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(report.sheet_png_base64.as_ref().unwrap())
+            .unwrap();
+        let sheet = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(sheet.width(), 1024, "HD 셀 한 장이 곧 시트다");
+        assert_eq!(sheet.height(), 1024);
+        // manifest — left 상태만 기록된다(나머지 방향 없음).
+        let manifest = report.manifest_json.as_ref().unwrap();
+        assert!(manifest.contains("\"left\""), "left 상태 기록");
+        assert!(!manifest.contains("\"front\""), "요청 안 한 방향은 없다");
+        assert!(!manifest.contains("\"right\""), "요청 안 한 방향은 없다");
+        assert!(!manifest.contains("\"back\""), "요청 안 한 방향은 없다");
+    }
+
+    /// 방향 매핑 — 사람 말 라벨(왼쪽/오른쪽)과 Direction·고정 문구가 어긋나지
+    /// 않는다(카드: 왼=facing left 매핑 실수 주의).
+    #[test]
+    fn direction_mapping_left_right_use_side_profile_wording() {
+        assert_eq!(Direction::from_str("left"), Some(Direction::Left));
+        assert!(Direction::Left.prompt_suffix().contains("facing left"));
+        assert_eq!(Direction::from_str("right"), Some(Direction::Right));
+        assert!(Direction::Right.prompt_suffix().contains("facing right"));
+        assert_eq!(Direction::from_str("앞"), None); // 사람 말은 주소가 아니다
+    }
 }

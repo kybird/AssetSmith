@@ -616,6 +616,28 @@ export function approvedFilePath(
   return clipSlot(character, clipId)?.approvedPath ?? null;
 }
 
+/// 단일 방향 승인 — 뷰 1칸만 교체한다 ('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드).
+/// 방향 시트 승인(applyApprove "directions" — 4칸 채움)과 갈라 놓는다: 이 전이의
+/// 계약은 **나머지 칸의 경로가 그대로인 것**이다(뷰 4칸 중 3칸이 옛 시트 경로 →
+/// viewImage 의 과도기 규약이 풀려 칸별 경로로 읽힌다 — SheetView 가 전체 그림).
+/// 다시 만들 필요(needsRemake)는 뷰 단위에 두지 않는다 — 뷰는 Clip 이 아니라
+/// 정의 필드다(설정 v 승격 표시는 동작 칸에만).
+export function applySetViewImage(
+  character: Character,
+  view: ViewName,
+  imagePath: string,
+): Character {
+  return {
+    ...character,
+    definition: {
+      ...character.definition,
+      views: character.definition.views.map((v) =>
+        v.view === view ? { ...v, imagePath } : v,
+      ),
+    },
+  };
+}
+
 /// '파일 없음' 판정 (카드 AC #2) — 승인 상태인데 승인본 파일이 실제로 없을 때
 /// 트리에 ✓ 대신 '파일 없음'으로 내라는 표시의 근거. 파일 시스템은 이 스토어의
 /// 밖이므로 fileExists 술어를 주입받는다(node 시험에선 스텁).
@@ -964,6 +986,8 @@ type ProjectState = {
   discardClip: (characterId: string, clipId: ClipSlotId) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다.
   setRequiredClips: (characterId: string, clips: ClipId[]) => void;
+  /// 단일 방향 승인 — 뷰 1칸만 교체한다('앞 뷰 칸에서 이 뷰만 다시 그리기' 카드).
+  setViewImage: (characterId: string, view: ViewName, imagePath: string) => void;
   /// 설정 확정 ('확정·동작·내보내기' 카드) — 확정 전이(applyConfirmDefinition)를
   /// 캐릭터에 굽고, 확정 버전을 상태에 남겨 다음 확정의 v 승격 판정에 쓴다.
   confirmDefinition: (characterId: string) => void;
@@ -1066,6 +1090,12 @@ export const useProjectStore = create<ProjectState>()(
             const edited = applyEditDefinition(c, st.confirmedVersions[characterId] ?? null);
             return applySetRequiredClips(edited, clips);
           }),
+        })),
+      setViewImage: (characterId, view, imagePath) =>
+        set((st) => ({
+          characters: st.characters.map((c) =>
+            c.id === characterId ? applySetViewImage(c, view, imagePath) : c,
+          ),
         })),
       confirmDefinition: (characterId) =>
         set((st) => {

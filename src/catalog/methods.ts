@@ -235,6 +235,7 @@ export const KNOWN_COMMANDS = [
   "comfy_generate",
   "batch_generate_icons",
   "t4_generate_sheet",
+  "t4_direction_single",
   "t5_generate_walksheet",
   "walk_generate_hd_sheet",
   "t6_generate_tileset",
