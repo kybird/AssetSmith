@@ -310,6 +310,9 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
         filters={[{ name: "이미지", extensions: ["png", "jpg", "jpeg", "webp"] }]}
         disabled={!s.reachable || s.genBusy}
       />
+      {s.referencePath.trim() !== "" && (
+        <ImagePreview path={s.referencePath.trim()} alt="참고 그림 미리보기" />
+      )}
 
       {/* --- 생성 단추는 입력 바로 아래 (Case 95) --- */}
       <button
