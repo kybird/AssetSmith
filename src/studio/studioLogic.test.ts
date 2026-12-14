@@ -13,6 +13,10 @@ import {
 import {
   approvalTransition,
   maskIsFresh,
+  parseSeedInput,
+  effectiveSeed,
+  seedBadge,
+  seedReuseForm,
   REGEN_STRENGTHS,
   regenDenoise,
   regenPrompt,
@@ -429,5 +433,42 @@ describe("다시 그리기 — 부분 프롬프트·바꾸는 정도·마스크 
     expect(maskIsFresh(null, "D:\작업\a.png")).toBe(false);
     expect(maskIsFresh("D:\작업\a.png", null)).toBe(false);
     expect(maskIsFresh(undefined, undefined)).toBe(false);
+  });
+});
+
+// ── 시드 실험 ('한 장 생성 — 시드 실험 인터페이스' 카드) ─────────────────────────
+
+describe("시드 실험 — 폼 파싱·고정 스위치·배지·재사용 (AC #2·#3)", () => {
+  it("parseSeedInput — 자연수만 인정, 빈 값·음수·소수·NaN 은 없음(null)", () => {
+    expect(parseSeedInput("")).toBeNull();
+    expect(parseSeedInput("  ")).toBeNull();
+    expect(parseSeedInput("4821")).toBe(4821);
+    expect(parseSeedInput(" 0 ")).toBe(0);
+    expect(parseSeedInput("-3")).toBeNull();
+    expect(parseSeedInput("2.5")).toBeNull();
+    expect(parseSeedInput("abc")).toBeNull();
+  });
+
+  it("effectiveSeed — 고정(체크)일 때만 폼 값을 쓰고, 풀면 무조건 무작위(null)", () => {
+    // 풀림 — 폼에 시드가 있어도 후보마다 다르게(AC #2 '풀면 후보마다 다르다').
+    expect(effectiveSeed("4821", false)).toBeNull();
+    // 고정 — 폼 시드 그대로(AC #2 '체크 시 같은 시드로 돈다').
+    expect(effectiveSeed("4821", true)).toBe(4821);
+    expect(effectiveSeed("", true)).toBeNull(); // 고정해도 값이 없으면 무작위
+    expect(effectiveSeed("abc", true)).toBeNull();
+  });
+
+  it("seedBadge — 시드를 아는 후보만 배지 문언을 낸다 (AC #1)", () => {
+    expect(seedBadge(4821)).toBe("seed 4821");
+    expect(seedBadge(0)).toBe("seed 0");
+    expect(seedBadge(null)).toBeNull(); // 시트 배치 후보 — 시드 미노출
+    expect(seedBadge(undefined)).toBeNull();
+  });
+
+  it("seedReuseForm — 선택 후보의 시드를 폼 값으로 대입하고 고정까지 켠다 (AC #3)", () => {
+    expect(seedReuseForm(4821)).toEqual({ seedText: "4821", locked: true });
+    expect(seedReuseForm(0)).toEqual({ seedText: "0", locked: true });
+    expect(seedReuseForm(null)).toBeNull(); // 시드를 모르는 후보 — 단추를 내지 않는다
+    expect(seedReuseForm(undefined)).toBeNull();
   });
 });

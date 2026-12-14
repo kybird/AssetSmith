@@ -37,6 +37,7 @@ import {
   defaultExportCell,
   exportSummary,
   maskIsFresh,
+  seedBadge,
   PROMPT_REQUIRED_MESSAGE,
   promptReady,
   REGEN_STRENGTHS,
@@ -46,6 +47,7 @@ import {
 } from "./studioLogic";
 import { sheetTabs, SHEET_VIEW_LABEL } from "./sheetLogic";
 import { directionsReady, sheetCellSlot } from "./ideationFlow";
+import { seedReuseForm } from "./studioLogic";
 import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
 type Ins = StudioApi;
@@ -205,6 +207,8 @@ function CellCandidates({ s, cell }: { s: Ins; cell: SheetCell }) {
             title={`${c.label} — 눌러 크게 본다`}
           >
             <img src={c.dataUrl} alt={c.label} />
+            {/* 시드 배지 ('한 장 생성' 카드 AC #1) — 후보별 실제 생성 시드. */}
+            {seedBadge(c.seed) !== null && <span className="cand-seed">{seedBadge(c.seed)}</span>}
           </button>
         ))}
       </div>
@@ -265,6 +269,9 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
   const [negative, setNegative] = useState(genSettings.negative);
   const [seedText, setSeedText] = useState("");
+  // 시드 실험 ('한 장 생성' 카드) — 고정 체크가 복불복↔재현 스위치다: 체크 시 폼
+  // 시드로 재현, 풀면 후보마다 무작위(기본 해제).
+  const [seedLocked, setSeedLocked] = useState(false);
   const [widthText, setWidthText] = useState(String(baseDims.width));
   const [heightText, setHeightText] = useState(String(baseDims.height));
   // 다시 그리기 폼의 지역 값 — 캐릭터가 바뀌면 비운다.
@@ -272,10 +279,21 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const [strength, setStrength] = useState<RegenStrength>("much");
   const [regenCount, setRegenCount] = useState(2);
   const [regenSeedText, setRegenSeedText] = useState("");
+  const [regenSeedLocked, setRegenSeedLocked] = useState(false);
   useEffect(() => {
     setPartPrompt("");
     setRegenSeedText("");
+    setRegenSeedLocked(false);
   }, [character.id]);
+  // 시드 재사용 ('한 장 생성' 카드 AC #3) — 선택 후보의 시드를 폼에 대입·고정.
+  // 착상 폼과 부분 재생성 폼이 같은 선택 후보의 시드를 쓴다.
+  const selectedCand = s.candidates.find((c) => c.id === s.selectedCandidateId) ?? null;
+  const reuse = seedReuseForm(selectedCand?.seed ?? null);
+  const applyReuse = () => {
+    if (reuse === null) return;
+    setSeedText(reuse.seedText);
+    setSeedLocked(reuse.locked);
+  };
   const d = character.definition;
   const confirmed = d.basePosePath !== null;
   const promptOk = promptReady(d.description);
@@ -320,6 +338,16 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
             disabled={!s.reachable || s.genBusy}
           />
         </label>
+        {/* 시드 고정 ('한 장 생성' 카드 AC #2) — 체크 시 폼 시드로 재현, 풀면
+            후보마다 무작위. 기본은 해제(복불복)다. */}
+        <label className="field small insp-seedlock">
+          <input
+            type="checkbox"
+            checked={seedLocked}
+            onChange={(e) => setSeedLocked(e.currentTarget.checked)}
+          />
+          시드 고정
+        </label>
         <label className="field small">
           <span>크기</span>
           <span className="size-pair">
@@ -339,6 +367,18 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
           </span>
         </label>
       </div>
+      {/* 이 시드로 다시 ('한 장 생성' 카드 AC #3) — 선택 후보의 시드를 폼에
+          대입하고 고정까지 켠다. 시드를 모르는 후보(시트 배치)면 단추가 없다. */}
+      {reuse !== null && (
+        <button
+          type="button"
+          className="seed-reuse-btn"
+          onClick={applyReuse}
+          title={`선택 후보의 시드 ${reuse.seedText} 를 시드 칸에 대입하고 고정한다`}
+        >
+          이 시드로 다시 ({reuse.seedText})
+        </button>
+      )}
       <BrowseField
         label="참고 그림 경로 (선택 — 넣으면 생김새를 고정하는 참조 방식)"
         value={s.referencePath}
@@ -355,7 +395,7 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
       <button
         type="button"
         className="insp-generate"
-        onClick={() => s.generate({ negative, seedText })}
+        onClick={() => s.generate({ negative, seedText, lockSeed: seedLocked })}
         disabled={!s.reachable || s.genBusy || !promptOk || !dimsOk}
       >
         {s.genBusy ? "만드는 중…" : confirmed ? "다시 만들기" : "후보 만들기"}
@@ -452,11 +492,34 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
                 disabled={!s.reachable || s.genBusy}
               />
             </label>
+            {/* 시드 고정 ('한 장 생성' 카드 AC #2) — 부분 재생성도 같은 스위치다. */}
+            <label className="field small insp-seedlock">
+              <input
+                type="checkbox"
+                checked={regenSeedLocked}
+                onChange={(e) => setRegenSeedLocked(e.currentTarget.checked)}
+              />
+              시드 고정
+            </label>
           </div>
+          {/* 이 시드로 다시 (AC #3) — 선택 후보의 시드를 부분 재생성 시드에 대입·고정. */}
+          {reuse !== null && (
+            <button
+              type="button"
+              className="seed-reuse-btn"
+              onClick={() => {
+                setRegenSeedText(reuse.seedText);
+                setRegenSeedLocked(reuse.locked);
+              }}
+              title={`선택 후보의 시드 ${reuse.seedText} 를 부분 재생성 시드에 대입하고 고정한다`}
+            >
+              이 시드로 다시 ({reuse.seedText})
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
-              s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText })
+              s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText, lockSeed: regenSeedLocked })
             }
             disabled={!s.reachable || s.genBusy}
           >
@@ -549,10 +612,17 @@ function ClipPanel({ s, character, clipId }: { s: Ins; character: Character; cli
   const [strength, setStrength] = useState<RegenStrength>("much");
   const [regenCount, setRegenCount] = useState(2);
   const [regenSeedText, setRegenSeedText] = useState("");
+  // 시드 실험 ('한 장 생성' 카드) — 동작 칸의 부분 재생성도 같은 스위치를 쓴다.
+  const [regenSeedLocked, setRegenSeedLocked] = useState(false);
   useEffect(() => {
     setPartPrompt("");
     setRegenSeedText("");
+    setRegenSeedLocked(false);
   }, [character.id]);
+  // 시드 재사용 ('한 장 생성' 카드 AC #3) — 선택 후보의 시드를 부분 재생성 시드에
+  // 대입·고정한다(후보 띠는 이 동작 칸의 것이다).
+  const selectedCand = s.candidates.find((c) => c.id === s.selectedCandidateId) ?? null;
+  const reuse = seedReuseForm(selectedCand?.seed ?? null);
   // 다시 그리기 섹션 — 마스크를 확정하면 그 자리로 굴려 보낸다.
   const regenRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -811,10 +881,33 @@ function ClipPanel({ s, character, clipId }: { s: Ins; character: Character; cli
                     disabled={!s.reachable || s.genBusy}
                   />
                 </label>
+                {/* 시드 고정 ('한 장 생성' 카드 AC #2) — 부분 재생성도 같은 스위치다. */}
+                <label className="field small insp-seedlock">
+                  <input
+                    type="checkbox"
+                    checked={regenSeedLocked}
+                    onChange={(e) => setRegenSeedLocked(e.currentTarget.checked)}
+                  />
+                  시드 고정
+                </label>
               </div>
+              {/* 이 시드로 다시 (AC #3) — 선택 후보의 시드를 부분 재생성 시드에 대입·고정. */}
+              {reuse !== null && (
+                <button
+                  type="button"
+                  className="seed-reuse-btn"
+                  onClick={() => {
+                    setRegenSeedText(reuse.seedText);
+                    setRegenSeedLocked(reuse.locked);
+                  }}
+                  title={`선택 후보의 시드 ${reuse.seedText} 를 부분 재생성 시드에 대입하고 고정한다`}
+                >
+                  이 시드로 다시 ({reuse.seedText})
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText })}
+                onClick={() => s.regeneratePart({ partPrompt, strength, count: regenCount, seedText: regenSeedText, lockSeed: regenSeedLocked })}
                 disabled={!s.reachable || s.genBusy}
               >
                 {s.genBusy ? "다시 그리는 중…" : "이 부분만 다시 그리기"}

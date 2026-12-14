@@ -459,3 +459,41 @@ export function gateVerdictText(verdict: unknown): string {
   if (verdict === "Fail") return "미달";
   return "판별 불가";
 }
+
+// --- 시드 실험 ('한 장 생성 — 시드 실험 인터페이스' 카드) -----------------------
+// 이미지 생성은 반복(복불복)이 본질 — 앱의 역할은 반복을 싸게 만드는 것이다.
+// 후보마다 실제 시드를 보이고, 시드를 고정해 설명문 한 변수만 바꿔 실험하게 한다.
+// invoke 계약(comfy_generate params.seed 옵션·partial_regen seed 옵션)은 불변 —
+// 프론트가 "넘길까/안 넘길까"만 정한다(안 넘기면 뒷단이 후보마다 무작위).
+
+/** 폼 시드 입력 파싱 — 자연수(0 포준)만 인정, 그 밖은 없음(null = 무작위). */
+export function parseSeedInput(text: string): number | null {
+  const t = text.trim();
+  if (t === "") return null;
+  const n = Number(t);
+  if (!Number.isSafeInteger(n) || n < 0) return null;
+  return n;
+}
+
+/** 이번 생성에 실제로 넘길 시드 — **고정(locked)일 때만** 폼 값을 쓴다.
+ *  풀려 있으면 무조건 null(안 넘김 = 뒷단이 후보마다 무작위) — 시드 고정 체크가
+ *  곧 복불복↔재현 실험의 스위치다(카드 AC #2). */
+export function effectiveSeed(text: string, locked: boolean): number | null {
+  if (!locked) return null;
+  return parseSeedInput(text);
+}
+
+/** 후보 썸네일 시드 배지 문언 — 시드를 모르는 후보(시트 배치 등)는 배지가 없다. */
+export function seedBadge(seed: number | null | undefined): string | null {
+  if (seed === null || seed === undefined) return null;
+  return `seed ${seed}`;
+}
+
+/** '이 시드로 다시' — 선택 후보의 시드를 폼에 대입하는 값(고정까지 켠다).
+ *  시드를 모르는 후보면 null(단추를 내지 않는다). */
+export function seedReuseForm(
+  selectedSeed: number | null | undefined,
+): { seedText: string; locked: true } | null {
+  if (selectedSeed === null || selectedSeed === undefined) return null;
+  return { seedText: String(selectedSeed), locked: true };
+}

@@ -52,6 +52,7 @@ import {
 import {
   approvalTransition,
   defaultExportCell,
+  effectiveSeed,
   exportFailedNote,
   exportPlan,
   exportSavedNote,
@@ -65,6 +66,7 @@ import {
   referenceFillMessage,
   regenDenoise,
   regenPrompt,
+  seedBadge,
   t4ProgressText,
   validExportCellSizes,
   walkHdProgressText,
@@ -205,7 +207,7 @@ export type StudioApi = {
   setMaskForPath: (p: string | null) => void;
   // 다시 그리기(부분 재생성) — 마스크 칠한 부분만 후보로 만들고, 고른 후보를
   // 새 승인본으로 승인한다(원본 승인본은 파일로 남는다).
-  regeneratePart: (args: { partPrompt: string; strength: RegenStrength; count: number; seedText: string }) => void;
+  regeneratePart: (args: { partPrompt: string; strength: RegenStrength; count: number; seedText: string; lockSeed?: boolean }) => void;
   approveRegen: () => void;
   discardRegenCandidate: () => void;
   // 후보 띠 — 이번 작업에서 나온 결과(클릭하면 크게 본다)
@@ -250,7 +252,7 @@ export type StudioApi = {
   stageText: string | null;
   verdict: Verdict | null;
   lastResult: Candidate | null;
-  generate: (args: { negative: string; seedText: string }) => void;
+  generate: (args: { negative: string; seedText: string; lockSeed?: boolean }) => void;
   approve: () => void;
   discard: () => void;
   // 내보내기 — 출력 폴더(비우면 앱 데이터 작업 폴더)·동작 속도(동작 칸 기록값)
@@ -550,7 +552,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     }
   }
 
-  async function generate(args: { negative: string; seedText: string }) {
+  async function generate(args: { negative: string; seedText: string; lockSeed?: boolean }) {
     if (!character) {
       log("만들기", "먼저 트리에서 캐릭터를 고르거나 추가한다");
       return;
@@ -586,7 +588,10 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
           width: dims.width,
           height: dims.height,
         };
-        if (args.seedText.trim() !== "") params.seed = Number(args.seedText);
+        // 시드 실험 ('한 장 생성' 카드) — 고정 체크일 때만 폼 시드를 넘긴다.
+        // 안 넘기면 뒷단이 후보마다 무작위(복불복) — invoke 계약 불변(seed 옵션).
+        const fixedSeed = effectiveSeed(args.seedText, args.lockSeed === true);
+        if (fixedSeed !== null) params.seed = fixedSeed;
         if (referencePath.trim() !== "") params.reference_image = referencePath.trim();
         const r = await invoke<GenResult>("comfy_generate", { template: "t3_master_still", params });
         await finishGenerate(r.image_data_url, r.seed, {
@@ -750,6 +755,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     strength: RegenStrength;
     count: number;
     seedText: string;
+    lockSeed?: boolean;
   }) {
     if (!character) return;
     const basePath = character.definition.basePosePath;
@@ -774,14 +780,17 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
       log(REGEN_LABEL, "프롬프트가 비어 있다 — 캐릭터 프롬프트 또는 이 부분에 넣을 것을 쓴다");
       return;
     }
-    const seedNum = args.seedText.trim() !== "" ? Number(args.seedText) : null;
+    // 시드 실험 ('한 장 생성' 카드) — 고정 체크일 때만 폼 시드로 재현, 풀면 무작위.
+    const seedNum = effectiveSeed(args.seedText, args.lockSeed === true);
     setGenBusy(true);
     beginDirect(); // 툴바 '만드는 중'
     setProgress(null);
     setStageText("부분을 다시 그리는 중…");
     log(
       REGEN_LABEL,
-      `다시 그리기 시작 — 넓이 ${maskResult.areaPercent.toFixed(1)}% · 후보 ${args.count}장 (첫 회는 모델 로드로 수십 초)`,
+      `다시 그리기 시작 — 넓이 ${maskResult.areaPercent.toFixed(1)}% · 후보 ${args.count}장${
+        seedNum !== null ? ` · 시드 ${seedNum} 고정` : ""
+      } (첫 회는 모델 로드로 수십 초)`,
     );
     try {
       const r = await invoke<RegenReportWire>("partial_regen", {
@@ -1342,6 +1351,11 @@ export function CharacterCenter() {
                   title={`${c.label} — 눌러 크게 본다`}
                 >
                   <img src={c.dataUrl} alt={c.label} />
+                  {/* 시드 배지 ('한 장 생성' 카드 AC #1) — 후보별 실제 생성 시드.
+                      시트 배치 후보(t4·t5)는 시드가 안 넘어와 배지가 없다. */}
+                  {seedBadge(c.seed) !== null && (
+                    <span className="cand-seed">{seedBadge(c.seed)}</span>
+                  )}
                 </button>
               ))}
             </div>

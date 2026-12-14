@@ -546,3 +546,61 @@ describe("후보 띠 문언 — 막연한 '곧 이 칸의 기준이 된다'를 �
     expect(html).not.toContain("곧 이 칸의 기준이 된다");
   });
 });
+
+// ── 시드 실험 ('한 장 생성 — 시드 실험 인터페이스' 카드) ─────────────────────────
+
+describe("시드 실험 — 시드 배지·고정 체크·이 시드로 다시 (AC #1·#2·#3)", () => {
+  const seededCand = { id: "cand-1", dataUrl: "data:image/png;base64,AAAA", label: "기본", seed: 4821 };
+  const noSeedCand = { id: "cand-2", dataUrl: "data:image/png;base64,BBBB", label: "기본", seed: null };
+
+  it("후보 썸네일에 실제 생성 시드 배지가 뜬다 (AC #1)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "base", {
+          candidates: [seededCand, noSeedCand],
+          selectedCandidateId: "cand-1",
+        })}
+        target={{ kind: "sheetCell", cell: "basePose" }}
+      />,
+    );
+    // 시드를 아는 후보에만 배지 — 시트 배치 등 시드 미노출 후보는 배지가 없다.
+    expect(html).toContain("cand-seed");
+    expect(html).toContain("seed 4821");
+    expect(html).not.toContain("seed 0");
+  });
+
+  it("시드 고정 체크박스가 기본 해제로 렌더된다 (AC #2)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+    );
+    expect(html).toContain("시드 고정");
+    expect(html).not.toContain("checked"); // 기본 해제 — 복불복이 기본이다
+  });
+
+  it("선택 후보의 시드로 '이 시드로 다시'가 렌더된다 — 단추에 시드가 보인다 (AC #3)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "base", {
+          candidates: [seededCand],
+          selectedCandidateId: "cand-1", // 후보 선택 상태
+        })}
+        target={{ kind: "sheetCell", cell: "basePose" }}
+      />,
+    );
+    expect(html).toContain("이 시드로 다시 (4821)");
+    expect(html).not.toContain("곧 이 칸의 기준이 된다");
+  });
+
+  it("시드를 모르는 후보가 선택돼 있으면 '이 시드로 다시' 단추가 없다 (AC #3 — 시트 배치)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "base", {
+          candidates: [noSeedCand],
+          selectedCandidateId: "cand-2",
+        })}
+        target={{ kind: "sheetCell", cell: "basePose" }}
+      />,
+    );
+    expect(html).not.toContain("이 시드로 다시");
+  });
+});
