@@ -232,6 +232,121 @@ pub fn save_result_into(
     }
 }
 
+// ── 보존함 목록 ('보존함 목록 — 저장 그림 열거 invoke' 카드) ──────────────────
+//
+// 보존 정책(2026-12-14 — '생성 후보 저장 중단' 카드)이 적용된 뒤 작업 폴더에는
+// **승인본만** 남는다. 보존함 = 승인 이력 브라우저의 뒷단: 작업/<kind>/ 폴더의
+// 저장 그림을 기본 메타(경로·종류·라벨·수정 시각·크기)와 함께 최신순으로 열거한다.
+// (조사 근거: docs/reference/research/2026-12-14-oss-generation-frontend-survey.md
+// — A1111 의 파일 우선 인덱스 패턴. 사이드카 계약이 이미 있어 파일 열거+기본 메타
+// 가 충분하다 — DB 행은 만들지 않는다.)
+//
+// 계약:
+// - 루트는 주입(app_data_dir — preview 모듈 관습), **존재하지 않는 폴더·빈 결과는
+//   오류가 아니라 빈 목록**(AC #2 — 부재는 상태다).
+// - kind 는 save_result 의 RESULT_KINDS 화이트리스트만 훑는다(kind 로 경로를
+//   조립하므로 목록 밖 폴더는 열거 대상이 아니다 — 경로 탈출 방지와 같은 근거).
+// - 파일은 .png 만(저장 계약이 만드는 유일한 확장자), mtime 최신순, 상한 후
+//   절단(최신 우선).
+// - 라벨은 파일명 접두어만: 저장 이름 규약(`<label>-<밀리초>[-연번]`)의 꼬리
+//   숫자 런을 벗기고 남는 접두어. 문자열 연산만 — 한글 라벨(작업\character_master
+//   \기본-*.png)도 유니코드 안전(카드 지시서).
+// - 기존 저장 계약(save_result 경로·이름 규칙)·이미지 변환 invoke 불변 — 읽기만
+//   추가된다. 기존 파일(과거 생성 후보 포함)은 삭제하지 않는다(사용자 데이터).
+
+/// 열거 상한 — 카드 예시값(500). 초과 시 mtime 최신 우선으로 절단한다.
+pub(crate) const LIST_SAVED_CAP: usize = 500;
+
+/// 보존함 항목 — 저장 그림 한 장의 기본 메타.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct SavedImageEntry {
+    pub path: String,
+    /// 폴더명 = save_result kind(character_master·character_walk·icon…).
+    pub kind: String,
+    /// 파일명 접두어(저장 이름 규약의 시각·연번 꼬리 제거).
+    pub label: String,
+    /// 수정 시각 — 유닛스 밀리초(메타를 못 읽으면 0).
+    pub mtime_ms: u128,
+    /// 파일 크기(바이트).
+    pub size: u64,
+}
+
+/// 파일명 접두어 — 저장 이름 규약(`<label>-<밀리초>[-연번]`)의 꼬리 숫자 런을
+/// 벗긴 접두어. 숫자 런이 없는 이름(수동 복사본 등)은 스템 전체가 라벨이다.
+fn label_prefix(stem: &str) -> String {
+    // 저장 이름 규약의 꼬리는 최대 두 런이다: [-연번][-밀리초] — 뒤에서부터
+    // 숫자 런→'-' 를 두 번 벗기면 접두어(라벨)가 남는다. 라벨 안의 하이픈은
+    // 남는다(꼬리가 아니라 접두어의 일부).
+    let mut cur = stem.to_string();
+    for _ in 0..2 {
+        let stripped = cur.trim_end_matches(|c: char| c.is_ascii_digit());
+        let stripped = stripped.strip_suffix('-').unwrap_or(stripped);
+        if stripped.is_empty() || stripped == cur {
+            break;
+        }
+        cur = stripped.to_string();
+    }
+    if cur.is_empty() {
+        stem.to_string()
+    } else {
+        cur
+    }
+}
+
+fn entry_mtime_ms(path: &Path) -> u128 {
+    path.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// 작업 폴더의 저장 그림 열거 본체 — lib.rs 명령 래퍼가 소비한다(디렉터리 주입 —
+/// preview 모듈 관습). kind 폴더 순서는 RESULT_KINDS 순, 파일은 mtime 최신순 정렬
+/// 후 limit 으로 절단한다(최신 우선 — AC #1).
+pub fn list_saved_images_into(root: &Path, limit: usize) -> Result<Vec<SavedImageEntry>, String> {
+    let work = root.join("작업");
+    let mut collected: Vec<SavedImageEntry> = Vec::new();
+    for kind in RESULT_KINDS {
+        let dir = work.join(kind);
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            // 부재·읽기 실패 폴더는 건너뛴다 — 부재는 상태다, 오류가 아니다(AC #2).
+            Err(_) => continue,
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            let ok_ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+            if !ok_ext || !path.is_file() {
+                continue;
+            }
+            let meta = match path.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            collected.push(SavedImageEntry {
+                path: path.display().to_string(),
+                kind: (*kind).to_string(),
+                label: label_prefix(&stem),
+                mtime_ms: entry_mtime_ms(&path),
+                size: meta.len(),
+            });
+        }
+    }
+    // mtime 최신순 — 같은 밀리초면 경로 역순으로 재현 가능한 순서를 유지한다.
+    collected.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then(b.path.cmp(&a.path)));
+    collected.truncate(limit);
+    Ok(collected)
+}
+
 /// save_unity_deliverable 본체 — Unity 납품 3종(시트·meta·manifest)을 한 묶음으로
 /// 기록한다 (재작업 5건: 시트 PNG만 따로 저장하고 meta·manifest를 버리던 흐름을
 /// 대체한다 — Unity 에서 시트 자르기·PPU·피벗이 든 .meta가 핵심 납품물이다).
@@ -364,6 +479,22 @@ mod tests {
     }
 
     /// 메모리에서 작은 PNG data_url 만들기 — save_result 입력 픽스처.
+    /// 열거 시험용 — 작업/<kind>/<이름>.png 를 쓰고 수정 시각을 지정한다.
+    fn seed_saved_png(root: &Path, kind: &str, name: &str, at_ms: u64) -> PathBuf {
+        let dir = root.join("작업").join(kind);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, b"png bytes").unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let at = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_millis(at_ms);
+        file.set_modified(at).unwrap();
+        path
+    }
+
     fn png_data_url(w: u32, h: u32) -> String {
         let mut img = image::RgbaImage::new(w, h);
         for (i, p) in img.pixels_mut().enumerate() {
@@ -783,5 +914,86 @@ mod tests {
         // 거절했으니 작업 폴더 밖으로는 아무것도 쓰지 않았다.
         assert!(!root.join("out").exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    // ── 보존함 목록 ('보존함 목록 — 저장 그림 열거 invoke' 카드) ──────────────────
+
+    #[test]
+    fn lists_saved_images_newest_first_with_metadata() {
+        let root = tempdir("vault-order");
+        // 옛 것부터 기록 — mtime 은 지정값으로 굳힌다(빠른 디스크 정렬 불신).
+        seed_saved_png(&root, "character_master", "기본-100.png", 1_000);
+        seed_saved_png(&root, "icon", "red_potion-300.png", 3_000);
+        seed_saved_png(&root, "character_master", "기본-200.png", 2_000);
+        let list = list_saved_images_into(&root, 500).unwrap();
+        assert_eq!(list.len(), 3, "세 장 모두 열거된다");
+        // 최신순 (AC #1) — icon(3000) → 기본-200(2000) → 기본-100(1000).
+        assert_eq!(list[0].kind, "icon");
+        assert_eq!(list[0].label, "red_potion");
+        assert_eq!(list[1].kind, "character_master");
+        assert_eq!(list[1].label, "기본"); // 한글 라벨 — 접두어 파싱 유니코드 안전
+        assert_eq!(list[2].label, "기본");
+        // 메타 — 경로·mtime·size.
+        assert!(list[0].path.contains("작업").then_some(()).is_some() || list[0].path.contains("작업"));
+        assert!(list[0].path.ends_with("red_potion-300.png"));
+        assert_eq!(list[0].mtime_ms, 3_000);
+        assert_eq!(list[2].mtime_ms, 1_000);
+        assert!(list[0].size > 0);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn lists_skip_missing_dirs_and_non_png_files() {
+        // 부재 폴더 — 작업/ 자체가 없어도 빈 목록(오류 아니다, AC #2).
+        let empty_root = tempdir("vault-empty");
+        let none = list_saved_images_into(&empty_root, 500).unwrap();
+        assert!(none.is_empty());
+        std::fs::remove_dir_all(&empty_root).ok();
+
+        let root = tempdir("vault-skip");
+        // 작업 폴더는 있지만 비었다 — 빈 목록(AC #2).
+        std::fs::create_dir_all(root.join("작업").join("character_master")).unwrap();
+        let empty = list_saved_images_into(&root, 500).unwrap();
+        assert!(empty.is_empty());
+
+        // 목록 밖 폴더·비-png 파일·폴더 엔트리는 열거하지 않는다.
+        seed_saved_png(&root, "character_master", "기본-500.png", 5_000);
+        std::fs::create_dir_all(root.join("누구나")).unwrap();
+        std::fs::write(root.join("누구나").join("x.png"), b"x").unwrap();
+        std::fs::write(root.join("작업").join("character_master").join("노트.txt"), b"t")
+            .unwrap();
+        std::fs::write(
+            root.join("작업")
+                .join("character_master")
+                .join("대문자.PNG"),
+            b"p",
+        )
+        .unwrap(); // 확장자 대소문자 무시 — png 다
+        let list = list_saved_images_into(&root, 500).unwrap();
+        assert_eq!(list.len(), 2, "기본-500 + 대문자.PNG 만: {list:?}");
+        assert!(list.iter().all(|e| e.kind == "character_master"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn limit_keeps_newest_first() {
+        let root = tempdir("vault-cap");
+        seed_saved_png(&root, "icon", "a-1.png", 1_000);
+        seed_saved_png(&root, "icon", "b-2.png", 2_000);
+        seed_saved_png(&root, "icon", "c-3.png", 3_000);
+        let list = list_saved_images_into(&root, 2).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].label, "c"); // 최신 우선 절단 (카드: 초과 시 최신 우선)
+        assert_eq!(list[1].label, "b");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn label_prefix_keeps_hyphenated_labels_and_handles_bare_stems() {
+        assert_eq!(label_prefix("기본-1700000000000"), "기본");
+        assert_eq!(label_prefix("red_potion-1700000000000-3"), "red_potion"); // 연번
+        assert_eq!(label_prefix("a-b-1700000000000"), "a-b"); // 라벨 안 하이픈 보존
+        assert_eq!(label_prefix("memo"), "memo"); // 규약 꼬리가 없는 수동 복사본
+        assert_eq!(label_prefix("1700000000000"), "1700000000000"); // 접두어가 없는 이름 — 전체 보존
     }
 }

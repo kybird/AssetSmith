@@ -103,3 +103,13 @@ export type T4SingleResult = {
   seed: number;
   image_data_url: string;
 };
+
+/// 보존함 항목 ('보존함 목록 — 저장 그림 열거 invoke' 카드) — list_saved_images:
+/// 작업 폴더의 저장 그림(승인본)을 기본 메타와 함께 mtime 최신순으로 열거한다.
+export type SavedImageEntry = {
+  path: string;
+  kind: string;
+  label: string;
+  mtime_ms: number;
+  size: number;
+};

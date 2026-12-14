@@ -1530,6 +1530,16 @@ fn save_result(data_url: String, kind: String, label: String) -> Result<serde_js
     preview::save_result_into(&kenney_indexer::app_data_dir(), &data_url, &kind, &label)
 }
 
+/// 보존함 목록 ('보존함 목록 — 저장 그림 열거 invoke' 카드) — 작업 폴더의 저장
+/// 그림을 기본 메타(경로·kind·라벨·mtime·size)와 함께 mtime 최신순으로 열거한다.
+/// 보존 정책(승인본만 파일)이 적용된 뒤 작업 폴더는 승인 이력이므로, 이 목록이
+/// 보존함 브라우저의 뒷단이다. 부재 폴더·빈 결과는 오류가 아니라 빈 목록이다.
+/// 러스트 상태 없음 — 파일 시스템 열거만 한다(저장 계약·파일명 규칙 불변).
+#[tauri::command]
+fn list_saved_images() -> Result<Vec<preview::SavedImageEntry>, String> {
+    preview::list_saved_images_into(&kenney_indexer::app_data_dir(), preview::LIST_SAVED_CAP)
+}
+
 /// Unity 납품 3종 저장 — unity_generate_deliverable 결과(시트 PNG·meta·manifest)를
 /// 한 묶음으로 기록한다. 실제 기록은 unity_meta::write_deliverable 을 재사용
 /// (<base>/curated/ 아래 sheet.png·sheet.png.meta·manifest.json). target_dir 가
@@ -2151,6 +2161,7 @@ pub fn run() {
             kenney_stats,
             image_preview,
             save_result,
+            list_saved_images,
             save_unity_deliverable,
             queue_gpu_plan,
             queue_list,
