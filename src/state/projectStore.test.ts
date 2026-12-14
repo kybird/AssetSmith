@@ -1211,3 +1211,41 @@ describe("단일 방향 승인 — 뷰 1칸만 교체 (applySetViewImage)", () =
     ).toBe("D:\시트\left.png");
   });
 });
+
+// ── 보존 정책 — 생성 무저장·승인 시에만 기록 ('생성 후보 저장 중단' 카드) ──────────
+
+describe("보존 정책 — 만듦은 파일 경로를 기록하지 않는다 (AC #1)", () => {
+  it("markGenerated(null) — 상태는 만듦이 되지만 경로는 null(세션 후보)이다", () => {
+    const c = newCharacter("기사", "");
+    const made = applyMarkGenerated(c, "walk", null, WALK_SHEET);
+    expect(made.clips.walk.status).toBe("generated"); // 상태 전이(트리 ◐)는 유지
+    expect(made.clips.walk.generatedPath).toBeNull(); // 파일 없음 — 승인 시에만 기록
+    expect(made.clips.walk.sheet).toEqual(WALK_SHEET); // 규격 기록은 유지(뷰포트 재생)
+  });
+
+  it("만듦(null 경로) 뒤 승인하면 승인본 경로가 기록된다 — 상태 전이는 그대로 통한다", () => {
+    const made = applyMarkGenerated(newCharacter("기사", ""), "walk", null, WALK_SHEET);
+    const approved = applyApprove(made, "walk", "D:\승인\walk_ok.png", WALK_SHEET, 10, "pingpong");
+    expect(approved.clips.walk.status).toBe("approved");
+    expect(approved.clips.walk.approvedPath).toBe("D:\승인\walk_ok.png");
+    expect(approved.clips.walk.madeForVersion).toBe(1);
+  });
+
+  it("경로가 넘어오는 구호(옛 흐름·감사)도 그대로 받는다 — 시그니처 string 호환", () => {
+    const made = applyMarkGenerated(newCharacter("기사", ""), "walk", "D:\옛\g.png", WALK_SHEET);
+    expect(made.clips.walk.generatedPath).toBe("D:\옛\g.png");
+  });
+
+  it("승인본 교체(재생성 만듦)도 null 경로를 기록한다 — approvedPath 는 이미 비워 둔다", () => {
+    const approved = characterWith("walk", {
+      status: "approved",
+      generatedPath: "D:\옛\g.png",
+      approvedPath: "D:\옛\a.png",
+    });
+    // '파일 없음' 예외(정정 4건) — 보호할 승인본이 없어 다시 만들 수 있다.
+    const remake = applyMarkGenerated(approved, "walk", null, WALK_SHEET, () => false);
+    expect(remake.clips.walk.status).toBe("generated");
+    expect(remake.clips.walk.generatedPath).toBeNull();
+    expect(remake.clips.walk.approvedPath).toBeNull(); // 옛 승인본 파일은 디스크에 남는다
+  });
+});

@@ -391,10 +391,14 @@ function withClip(character: Character, clipId: ClipId, clip: Clip): Character {
   return { ...character, clips: { ...character.clips, [clipId]: clip } };
 }
 
-/// 만듦 처리 — 없음→만듦. 생성 결과 경로·시트 규격을 기록한다.
+/// 만듦 처리 — 없음→만듦. 시트 규격을 기록하고, 생성 결과 경로가 있으면 함께
+/// 기록한다. **보존 정책(2026-12-14, '생성 후보 저장 중단' 카드)**: 생성 시점엔
+/// 파일을 쓰지 않는다 — 만듦 기록의 경로는 null(세션 후보는 data URL 로 메모리에
+///만 살아 있다)이고, **파일은 승인 시에만** 남는다(save_result — 승인 저장 계약
+/// 불변). 승인본 경로가 넘어오는 구호(옛 흐름·감사)도 그대로 받는다(string).
 /// 가드: '준비 중' 동작은 기록을 만들지 않는다. 승인된 동작을 만듦으로 되돌리는
 /// 것도 금지 — 되돌림은 버리기로만 간다 (카드 지시서).
-/// 만듦 상태에서 다시 만들면(재생성) 경로·규격을 덮어쓴다 — 아직 승인 전이라 허용.
+/// 만듦 상태에서 다시 만들면(재생성) 규격을 덮어쓴다 — 아직 승인 전이라 허용.
 /// 예외(정정 4건): 승인 상태여도 승인본 파일이 실제로 없으면('파일 없음') 보호할
 /// 승인본이 없으므로 다시 만들 수 있다 — fileExists 술어를 넘긴 호출부만 이
 /// 예외를 얻는다(미주입은 보수적으로 잠긴다 — 기존 계약 유지).
@@ -403,7 +407,7 @@ function withClip(character: Character, clipId: ClipId, clip: Clip): Character {
 export function applyMarkGenerated(
   character: Character,
   clipId: ClipSlotId,
-  generatedPath: string,
+  generatedPath: string | null,
   sheet: SheetSpec | null,
   fileExists?: (path: string) => boolean,
 ): Character {
@@ -417,7 +421,7 @@ export function applyMarkGenerated(
     return withClip(character, clipId, {
       ...clip,
       status: "generated",
-      generatedPath,
+      generatedPath, // null = 세션 후보(파일 없음 — 보존 정책)
       sheet: sheet ?? defaultSheetFor(clipId),
       approvedPath: null,
     });
@@ -425,7 +429,7 @@ export function applyMarkGenerated(
   return withClip(character, clipId, {
     ...clip,
     status: "generated",
-    generatedPath,
+    generatedPath, // null = 세션 후보(파일 없음 — 보존 정책, 승인 시에만 기록)
     sheet: sheet ?? defaultSheetFor(clipId),
   });
 }
@@ -970,7 +974,7 @@ type ProjectState = {
   markGenerated: (
     characterId: string,
     clipId: ClipSlotId,
-    generatedPath: string,
+    generatedPath: string | null,
     sheet: SheetSpec | null,
     fileExists?: (path: string) => boolean,
   ) => void;

@@ -555,19 +555,14 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setCandidatesMap((m) => ({ ...m, [clipKey]: [...(m[clipKey] ?? []), cand] }));
     setSelectedCandidateId(cand.id);
     setVerdictMap((vm) => ({ ...vm, [clipKey]: v }));
-    try {
-      const r = await invoke<{ path: string }>("save_result", {
-        dataUrl,
-        kind: kindForClip(clipId),
-        label,
-      });
-      // fileExists 술어 전달 — 승인본 파일이 없던 칸('파일 없음')은 다시 만들 수
-      // 있다(정정 4건). 살아 있는 승인본은 여전히 잠긴다.
-      useProjectStore.getState().markGenerated(ch.id, clipId, r.path, sheetForClip(clipId), fileExists);
-      log(label, `생성 성공 — 저장: ${r.path}`);
-    } catch (e) {
-      log(label, `생성 성공 — 후보 저장은 실패: ${firstLine(String(e))}`, String(e));
-    }
+    // 보존 정책 ('생성 후보 저장 중단' 카드, 2026-12-14): 생성 성공 시 파일을
+    // 쓰지 않는다 — 후보는 data URL 로 후보 띠(메모리)에만 살고, **파일은
+    // 승인(확정) 시에만** 기록된다(save_result — 승인 저장 계약 불변). 만듦
+    // 기록은 경로 null(세션 후보)로 남겨 상태 전이(없음→만듦→승인)와 트리 ◐ 를
+    // 유지한다. fileExists 술어 전달 — 승인본 파일이 없던 칸('파일 없음')은 다시
+    // 만들 수 있다(정정 4건). 살아 있는 승인본은 여전히 잠긴다.
+    useProjectStore.getState().markGenerated(ch.id, clipId, null, sheetForClip(clipId), fileExists);
+    log(label, "생성 성공 — 후보로 담았다 (파일 없음 · 확정 시에만 기록)");
   }
 
   async function generate(args: { negative: string; seedText: string; lockSeed?: boolean }) {
