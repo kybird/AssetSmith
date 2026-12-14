@@ -467,6 +467,9 @@ pub struct WalkHdReport {
     /// HD 트랙은 양자화하지 않는다 — 항상 0(내보내기 축소 단계 몫).
     pub shared_palette_size: usize,
     pub frames_success: usize,
+    /// 성공 프레임의 실제 생성 시드 — 프레임 순서 그대로.
+    /// ('시트 후보 시드 노출' 카드 — 시트 후보 배지의 근거. 실패 프레임은 제외.)
+    pub seeds: Vec<u64>,
     pub cell_size: usize,
     /// 프레임 생성 구간(추출 제외) 소요 — §9 실측(10~13s/장) 대조용.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -751,6 +754,12 @@ where
     };
     let deliverable = crate::unity_meta::generate_deliverable(&req)?;
     on_progress("done", "—", "—");
+    // seeds 를 먼저 계산(빌림)한 뒤 frames 를 이동시킨다 — 순서 계약.
+    let seeds: Vec<u64> = frames
+        .iter()
+        .filter(|f| f.status == "success")
+        .filter_map(|f| f.seed)
+        .collect();
     Ok(WalkHdReport {
         rows: rows_qa,
         registration,
@@ -758,6 +767,7 @@ where
         skeleton_source: source_provenance.to_string(),
         shared_palette_size: 0,
         frames_success,
+        seeds,
         cell_size,
         generation_ms,
         sheet_png_base64: Some(base64::engine::general_purpose::STANDARD.encode(&deliverable.sheet_png)),

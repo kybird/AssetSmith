@@ -108,6 +108,8 @@ type T4ReportWire = {
   gates: T4GateWire[];
   shared_palette_size: number;
   success_count: number;
+  /// 성공 컷의 실제 생성 시드 — 방향 순서 ('시트 후보 시드 노출' 카드).
+  seeds: number[];
   cell_size: number;
   sheet_png_base64?: string | null;
 };
@@ -139,6 +141,8 @@ type WalkHdWire = {
   skeleton_source: string;
   shared_palette_size: number;
   frames_success: number;
+  /// 성공 프레임의 실제 생성 시드 — 프레임 순서 ('시트 후보 시드 노출' 카드).
+  seeds: number[];
   cell_size: number;
   generation_ms?: number | null;
   sheet_png_base64?: string | null;
@@ -691,13 +695,18 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
           outputDir: null,
         });
         if (!r.sheet_png_base64) throw new Error(`시트가 비었다 — 성공 ${r.success_count}/4`);
-        await finishGenerate(`data:image/png;base64,${r.sheet_png_base64}`, null, {
-          human:
-            r.success_count === 4
-              ? "사용 가능 — 4방향 정지 4컷이 모두 성공했다"
-              : `일부 실패 — 성공 ${r.success_count}/4`,
+        // 시트 후보 시드 ('시트 후보 시드 노출' 카드) — 4컷 각각의 실제 시드 중
+        // 배지 대표는 앵커(첫 방향) 시드다. 전체 목록은 verdict detail 이 소유.
+        await finishGenerate(
+          `data:image/png;base64,${r.sheet_png_base64}`,
+          r.seeds?.[0] ?? null,
+          {
+            human:
+              r.success_count === 4
+                ? "사용 가능 — 4방향 정지 4컷이 모두 성공했다"
+                : `일부 실패 — 성공 ${r.success_count}/4`,
           detail: JSON.stringify(
-            { results: r.results, gates: r.gates, shared_palette_size: r.shared_palette_size },
+            { seeds: r.seeds, results: r.results, gates: r.gates, shared_palette_size: r.shared_palette_size },
             null,
             2,
           ),
@@ -730,7 +739,12 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
           outputDir: null,
         });
         if (!r.sheet_png_base64) throw new Error("시트가 비었다");
-        await finishGenerate(`data:image/png;base64,${r.sheet_png_base64}`, null, {
+        // 시트 후보 시드 ('시트 후보 시드 노출' 카드) — 16프레임 각각의 실제
+        // 시드 중 배지 대표는 첫 성공 프레임 시드다.
+        await finishGenerate(
+          `data:image/png;base64,${r.sheet_png_base64}`,
+          r.seeds?.[0] ?? null,
+          {
           human:
             r.frames_success === 16
               ? `사용 가능 — 걷기 HD 16프레임이 모두 성공했다 (뼈대 소스: ${r.skeleton_source.startsWith("t5") ? "4walk 폴백" : "제공 시트"})`

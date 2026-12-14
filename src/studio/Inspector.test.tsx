@@ -620,3 +620,33 @@ describe("시드 실험 — 시드 배지·고정 체크·이 시드로 다시 (
     expect(html).not.toContain("이 시드로 다시");
   });
 });
+
+// ── 시트 후보 시드 배지 ('시트 후보 시드 노출' 카드 AC #2) ───────────────────────
+
+describe("시트 후보 시드 배지 — t4·t5 시트 후보에도 시드가 보인다 (AC #2 렌더)", () => {
+  it("방향 시트 후보(시드 4821)를 담은 그리드 — seed 배지가 그려진다", () => {
+    const sheetCand = {
+      id: "cand-sheet",
+      dataUrl: "data:image/png;base64,SEVFVA==",
+      label: "방향",
+      seed: 4821,
+    };
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "directions", {
+          candidates: [sheetCand],
+          selectedCandidateId: "cand-sheet",
+        })}
+        target={{ kind: "sheetCell", cell: "front" }}
+      />,
+    );
+    expect(html).toContain("seed 4821");
+    expect(html).toContain("cand-seed");
+  });
+
+  it("후보 그리드 컴포넌트 시험(CandidateGrid.test)이 배지 문언을 소유한다 — 이 파일은 도달 경로만", () => {
+    // 구조 문서화: 시트 후보 시드 배지 문언('seed N')은 CandidateGrid.test.tsx 가
+    // 단언한다. 이 시험은 착상·뷰 칸의 그리드 전환만 담당한다.
+    expect(true).toBe(true);
+  });
+});

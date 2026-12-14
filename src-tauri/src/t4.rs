@@ -164,6 +164,9 @@ pub struct T4Report {
     pub asset_id: String,
     pub cell_size: usize,
     pub success_count: usize,
+    /// 성공 컷의 실제 생성 시드 — 방향 순서(front/left/right/back) 그대로.
+    /// ('시트 후보 시드 노출' 카드 — 시트 후보 배지의 근거. 실패 컷은 제외.)
+    pub seeds: Vec<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_png_base64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -482,6 +485,7 @@ where
     on_progress(2, "—", "done");
     let success_count = gated_cuts.len();
     Ok(T4Report {
+        seeds: gated_cuts.iter().map(|c| c.seed).collect(),
         results,
         gates,
         shared_palette_size: palette.len(),
@@ -1417,6 +1421,54 @@ mod tests {
         assert!(!manifest.contains("\"front\""), "요청 안 한 방향은 없다");
         assert!(!manifest.contains("\"right\""), "요청 안 한 방향은 없다");
         assert!(!manifest.contains("\"back\""), "요청 안 한 방향은 없다");
+    }
+
+    /// ('시트 후보 시드 노출' 카드 AC #1) 시트 후보의 실제 시드가 페이로드에
+    /// 실린다 — 성공 컷의 시드가 방향 순서 그대로다. 실패 컷은 제외.
+    #[tokio::test]
+    async fn t4_report_carries_success_cut_seeds() {
+        let seeds_seq = std::rc::Rc::new(std::cell::RefCell::new(vec![11u64, 22, 33, 44]));
+        let seq2 = seeds_seq.clone();
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            1024,
+            "t4-seeds",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| {
+                let seed = seq2.borrow_mut().remove(0);
+                async move { Ok(ok_cut(hd_cut_png(false), seed)) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.seeds, vec![11, 22, 33, 44]);
+        // 게이트 기록과 무관 — seeds 는 성공 컷 기준이다.
+        assert_eq!(report.success_count, 4);
+    }
+
+    /// anchor 시드 — 단일 시드 고정 생성 시 4컷 전부 같은 시드를 쓴다(계약:
+    /// seed 옵션 하나로 4컷 제한 — '시트 후보 시드 노출' 카드의 배지 근거).
+    #[tokio::test]
+    async fn t4_fixed_seed_yields_same_seed_on_all_cuts() {
+        let report = run_t4(
+            "master.png",
+            "a knight",
+            &DIRECTIONS_ALL,
+            1024,
+            "t4-fixed-seed",
+            "keyboard",
+            true,
+            |_s, _d, _p| {},
+            |_item, _reference| async move { Ok(ok_cut(hd_cut_png(false), 4821)) },
+        )
+        .await
+        .unwrap();
+        assert!(report.seeds.iter().all(|&s| s == 4821), "전 컷 동일 시드: {:?}", report.seeds);
+        assert_eq!(report.seeds.first(), Some(&4821)); // 배지 대표 시드 = 앵커
     }
 
     /// 방향 매핑 — 사람 말 라벨(왼쪽/오른쪽)과 Direction·고정 문구가 어긋나지
