@@ -222,6 +222,9 @@ export type StudioApi = {
   /// projectStore 의 선택(후보 띠·기준 경로·승인의 키)만 그 칸의 슬롯으로
   /// 맞춘다 ('착상·시트 흐름' 카드 — 칸에서 만들기가 열린다).
   syncSheetCellSlot: (cell: SheetCell) => void;
+  /// 시트 칸 열기 — 머리글 탭 클릭이 뷰포트 칸 클릭과 같은 전환으로 가게 하는
+  /// 통로('시트 칸 머리글을 탭으로' 카드): setTarget(cellTarget(cell)).
+  openSheetCell: (cell: SheetCell) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다(정의 패널).
@@ -1038,6 +1041,11 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const syncSheetCellSlot = useCallback((cell: SheetCell) => {
     useProjectStore.setState({ selectedClipId: sheetCellSlot(cell) });
   }, []);
+  /// 시트 칸 열기 — 머리글 탭 클릭 = 뷰포트 칸 클릭과 같은 전환(같은 store, 같은
+  /// cellTarget). 슬롯 동기는 SheetCellPanel 의 cell 변경 효과가 한다.
+  const openSheetCell = useCallback((cell: SheetCell) => {
+    useInspectorStore.getState().setTarget(cellTarget(cell));
+  }, []);
   const selectCharacter = useCallback((id: string) => {
     useProjectStore.getState().selectCharacter(id);
   }, []);
@@ -1099,6 +1107,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     clipId,
     selectClip,
     syncSheetCellSlot,
+    openSheetCell,
     selectCharacter,
     updatePrompt,
     setRequiredClips: (characterId, clips) => {

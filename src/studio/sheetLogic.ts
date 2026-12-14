@@ -75,3 +75,50 @@ export function viewImage(
 export function cellTarget(cell: SheetCell): { kind: "sheetCell"; cell: SheetCell } {
   return { kind: "sheetCell", cell };
 }
+
+// --- 머리글 탭 ('시트 칸 머리글을 탭으로' 카드) --------------------------------
+
+/// 시트 머리글 탭 한 항목 — 칸 전환 버튼(이름)과 표시 전용 상태 배지의 짝.
+export type SheetTab = {
+  /// 이 탭이 여는 칸 — 클릭이 setTarget(cellTarget(cell)) 로 간다(뷰포트 칸 클릭과
+  /// 같은 전환, AC #1).
+  cell: SheetCell;
+  /// 탭 문언 — 기준 자세 · 앞 뷰 · 왼쪽 뷰 · 오른쪽 뷰 · 뒷면 뷰.
+  label: string;
+  /// 지금 열려 있는 칸인지 — 머리글 강조(AC #3).
+  selected: boolean;
+  /// 상태 배지 문언 — 표시 전용(눌러도 선택이 아니다, AC #2).
+  statusMark: string;
+  /// 배지 뜻 툴팁 — 마우스를 올리면 나온다(AC #2).
+  statusTooltip: string;
+};
+
+/// 시트 머리글 탭 목록 — 기준 자세 + 뷰 4칸, 고정 순서. 상태는 칸 종류별로 다르다:
+/// 기준 자세는 확정(정의 basePosePath), 뷰는 채움(방향 시트 승인으로 imagePath).
+export function sheetTabs(character: Character, currentCell: SheetCell): SheetTab[] {
+  const baseFilled = character.definition.basePosePath !== null;
+  const tabs: SheetTab[] = [
+    {
+      cell: "basePose",
+      label: "기준 자세",
+      selected: currentCell === "basePose",
+      statusMark: baseFilled ? "✓ 확정" : "○ 없음",
+      statusTooltip: baseFilled
+        ? "확정 = 기준 자세가 기록됐다"
+        : "없음 = 아직 기준 자세가 없다 — 착상 폼에서 만든다",
+    },
+  ];
+  for (const view of VIEW_ORDER) {
+    const filled = character.definition.views.find((v) => v.view === view)?.imagePath != null;
+    tabs.push({
+      cell: view,
+      label: `${SHEET_VIEW_LABEL[view]} 뷰`,
+      selected: currentCell === view,
+      statusMark: filled ? "✓ 채움" : "○ 비었음",
+      statusTooltip: filled
+        ? "채움 = 방향 시트 승인으로 이 칸이 채워졌다"
+        : "비었음 = 아직 이 칸의 그림이 없다 — 방향 칸에서 만든다",
+    });
+  }
+  return tabs;
+}

@@ -53,6 +53,7 @@ function fakeStudio(
     discard: () => {},
     syncSheetCellSlot: () => {},
     confirmDefinition: () => {},
+    openSheetCell: () => {},
     lastResult: null,
     verdict: null,
     progress: null,
@@ -461,5 +462,70 @@ describe("동작 패널 — 옛 버전 승인본에 '다시 만들 필요'가 �
       <InspectorView s={fakeStudio(fresh, "walk")} target={targetClip} />,
     );
     expect(html).not.toContain("다시 만들 필요");
+  });
+});
+
+// ── 시트 머리글 탭 ('시트 칸 머리글을 탭으로' 카드) ──────────────────────────────
+
+describe("시트 머리글 탭 — 칸 전환 탭·상태 배지·선택 강조 (AC #2·#3)", () => {
+  it("5개 탭(기준 자세·앞·왼·오른·뒷 뷰)이 role=tab 버튼으로 렌더된다", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+    );
+    expect(html).toContain('role="tablist"');
+    // 탭은 버튼이다 — 문언은 유지(기준 자세·앞 뷰·왼쪽 뷰·오른쪽 뷰·뒷면 뷰).
+    for (const label of ["기준 자세", "앞 뷰", "왼쪽 뷰", "오른쪽 뷰", "뒷면 뷰"]) {
+      expect(html).toContain(`>${label}</button>`);
+    }
+    expect((html.match(/role="tab"/g) ?? []).length).toBe(5);
+  });
+
+  it("지금 열려 있는 칸의 탭만 강조된다 — aria-selected·--on 클래스 (AC #3)", () => {
+    const baseOpen = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+    );
+    expect(baseOpen).toContain('aria-selected="true"');
+    expect(baseOpen).toContain("insp-tab--on");
+    expect((baseOpen.match(/aria-selected="true"/g) ?? []).length).toBe(1); // 하나만
+    expect(baseOpen).toContain('aria-selected="false"'); // 나머지 4개는 꺼져 있다
+
+    const leftOpen = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "directions")} target={{ kind: "sheetCell", cell: "left" }} />,
+    );
+    // '왼쪽 뷰' 탭만 켜진다 — 그 버튼 요소 안에 aria-selected="true"·--on 이 함께 있다.
+    const leftButton = leftOpen.split("</button>").find((chunk) => chunk.includes("왼쪽 뷰")) ?? "";
+    expect(leftButton).toContain('aria-selected="true"');
+    expect(leftButton).toContain("insp-tab--on");
+  });
+
+  it("상태 배지는 버튼 밖의 표시 전용 span 이다 — 툴팁이 붙고 눌러도 선택이 아니다 (AC #2)", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+    );
+    // 배지는 span(title 툴팁) — 버튼이 아니다(버튼이면 눌러서 선택이 된다).
+    expect(html).toContain('<span class="insp-tab-status" title="확정 = 기준 자세가 기록됐다">✓ 확정</span>');
+    expect(html).not.toContain(">✓ 확정</button>");
+    // 배지 span 이 버튼 안에 중첩돼 있지 않다 — 배지 뒤에 닫는 </button> 이 먼저 온다.
+    const idx = html.indexOf("✓ 확정");
+    const before = html.slice(Math.max(0, idx - 120), idx);
+    expect(before).toContain("</button>");
+    expect(before).not.toContain("<button");
+    // 뷰가 비었으면 뷰 배지는 '비었음' — 뜻 툴팁이 붙는다.
+    expect(html).toContain("비었음 = 아직 이 칸의 그림이 없다 — 방향 칸에서 만든다");
+  });
+
+  it("채워진 뷰의 배지는 '✓ 채움' — 뜻 툴팁이 계약 문언대로 붙는다 (AC #2)", () => {
+    const filled: Character = {
+      ...knight,
+      definition: {
+        ...knight.definition,
+        views: knight.definition.views.map((v) => ({ ...v, imagePath: "D:\\시트\\dir.png" })),
+      },
+    };
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(filled, "base")} target={{ kind: "sheetCell", cell: "basePose" }} />,
+    );
+    expect(html).toContain('title="채움 = 방향 시트 승인으로 이 칸이 채워졌다"');
+    expect(html).toContain(">✓ 채움</span>");
   });
 });

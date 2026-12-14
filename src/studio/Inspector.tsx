@@ -44,7 +44,7 @@ import {
   validExportCellSizes,
   type RegenStrength,
 } from "./studioLogic";
-import { SHEET_VIEW_LABEL } from "./sheetLogic";
+import { sheetTabs } from "./sheetLogic";
 import { directionsReady } from "./ideationFlow";
 import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
@@ -211,13 +211,45 @@ function SheetCellPanel({ s, character, cell }: { s: Ins; character: Character; 
     s.syncSheetCellSlot(cell);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cell, character.id]);
-  if (cell === "basePose") return <BasePosePanel s={s} character={character} />;
-  return <ViewCellPanel s={s} character={character} cell={cell} />;
+  // 머리글 탭 ('시트 칸 머리글을 탭으로' 카드) — 겉모습이 탭 같은데 정적 텍스트였던
+  // insp-node 를 칸 전환 탭으로: 기준 자세 + 뷰 4칸, 클릭이 뷰포트 칸 클릭과 같은
+  // 전환(openSheetCell — setTarget(cellTarget)). 상태 배지(✓확정·✓채움·○)는 표시
+  // 전용(버튼 밖, 툴팁) — 눌러도 선택이 아니다(AC #2). 선택 칸은 강조(AC #3).
+  const tabs = sheetTabs(character, cell);
+  return (
+    <div className="inspector">
+      <div className="insp-node insp-tabs-row">
+        <span className="insp-node-kind">시트</span>
+        <div className="insp-tabs" role="tablist" aria-label="설정 시트 칸 전환">
+          {tabs.map((tab) => (
+            <span key={tab.cell} className="insp-tab-item">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab.selected}
+                className={"insp-tab" + (tab.selected ? " insp-tab--on" : "")}
+                onClick={() => s.openSheetCell(tab.cell)}
+                title={`${tab.label} — 이 칸의 조작을 연다`}
+              >
+                {tab.label}
+              </button>
+              {/* 상태 배지 — 버튼 밖의 표시 전용 요소: 눌러도 선택이 아니다(AC #2). */}
+              <span className="insp-tab-status" title={tab.statusTooltip}>
+                {tab.statusMark}
+              </span>
+            </span>
+          ))}
+        </div>
+      </div>
+      {cell === "basePose" ? <BasePosePanel s={s} character={character} /> : <ViewCellPanel s={s} character={character} />}
+    </div>
+  );
 }
 
-/// 기준 자세 칸 — 착상(설명·참고 그림·시드·크기) → 후보 비교 → 확정.
+/// 기준 자세 칸 본문 — 착상(설명·참고 그림·시드·크기) → 후보 비교 → 확정.
 /// 확정된 뒤에는 부분 다시 그리기(마스크) 흐름이 같은 패널에서 이어진다
 /// ('눈자리 마스크' 카드 — 칠하기·후보·확정이 한 자리, AC #2).
+/// 머리글(탭)은 SheetCellPanel 이 공용으로 그린다 — 이 컴포넌트는 본문만.
 function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   const [genSettings] = useGenerationSettings();
   const baseDims = dimsFor(genSettings, "character-still", BASE_DIMS) ?? BASE_DIMS;
@@ -243,12 +275,7 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
   // 마스크 — 칠해 둔 자국 상태·신선도(maskFlow 계약과 같은 판정).
   const maskFresh = maskIsFresh(s.maskForPath, basePosePath);
   return (
-    <div className="inspector">
-      <div className="insp-node">
-        <span className="insp-node-kind">시트 · 착상</span>
-        <span className="insp-node-name">기준 자세</span>
-        <span className="tree-status">{confirmed ? "✓ 확정" : "○ 없음"}</span>
-      </div>
+    <>
       <p className="muted">
         설명 한 줄로 후보를 만들어 고른다 — 고른 한 장이 이 캐릭터의 기준 자세가 되고
         방향 뷰·걷기의 기준이 된다.
@@ -438,23 +465,18 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
       >
         기본 칸 열기 — 재생·내보내기
       </button>
-    </div>
+    </>
   );
 }
 
 /// 방향 뷰 칸 — 기준 자세(확정)로 방향 시트 4행을 만들고 승인으로 칸을 채운다.
 /// 네 뷰 칸은 모두 같은 방향 시트로 채워진다(과도기 규약 — 뷰포트가 행별로 자른다).
-function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
+/// 방향 뷰 칸 본문 — 기준 자세(확정)로 방향 시트 4행을 만들고 승인으로 칸을 채운다.
+/// 머리글(탭)은 SheetCellPanel 이 공용으로 그린다 — 이 컴포넌트는 본문만.
+function ViewCellPanel({ s, character }: { s: Ins; character: Character }) {
   const gate = directionsReady(character.definition.basePosePath);
-  const filled = character.definition.views.find((x) => x.view === cell)?.imagePath != null;
-  const isView = cell !== "basePose";
   return (
-    <div className="inspector">
-      <div className="insp-node">
-        <span className="insp-node-kind">시트</span>
-        <span className="insp-node-name">{isView ? `${SHEET_VIEW_LABEL[cell]} 뷰` : "뷰"}</span>
-        <span className="tree-status">{filled ? "✓ 채움" : "○ 비었음"}</span>
-      </div>
+    <>
       <p className="muted">
         방향 시트(앞·왼·오른·뒤 4행)를 만들어 승인하면 네 뷰 칸이 함께 채워진다 — 뷰포트가
         시트에서 이 칸의 행을 잘라 보여 준다.
@@ -495,7 +517,7 @@ function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; c
       >
         {s.approveBusy ? "승인 중…" : "승인 →"}
       </button>
-    </div>
+    </>
   );
 }
 

@@ -315,6 +315,53 @@ body.resizer-active {
   padding-bottom: 6px;
 }
 
+/* 시트 머리글 탭 ('시트 칸 머리글을 탭으로' 카드) — 겉모습이 탭인 정적 텍스트를
+   칸 전환 탭으로: 기준 자세 + 뷰 4칸, 선택 칸 강조. 상태 배지는 버튼 밖 표시
+   전용 요소(눌러도 선택이 아니다 — AC #2). */
+.insp-tabs-row {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.insp-tabs {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.insp-tab-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.insp-tab {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 2px 6px;
+  cursor: pointer;
+  color: #9aa4b2;
+  font-weight: 700;
+  font-size: 0.8rem;
+}
+
+.insp-tab:hover {
+  color: #c7d0de;
+}
+
+.insp-tab--on {
+  color: #5b8def;
+  border-bottom-color: #5b8def;
+}
+
+.insp-tab-status {
+  font-size: 0.7rem;
+  color: #77808f;
+  cursor: default; /* 표시 전용 — 눌러도 선택이 아니다(AC #2) */
+}
+
 .insp-node-kind {
   color: #77808f;
   font-size: 0.72rem;

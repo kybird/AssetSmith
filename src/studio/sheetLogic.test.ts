@@ -11,6 +11,7 @@ import {
   isIncubating,
   SHEET_VIEW_LABEL,
   sheetCropStyle,
+  sheetTabs,
   viewImage,
 } from "./sheetLogic";
 
@@ -124,5 +125,56 @@ describe("칸 클릭 → 선택 이벤트 → 인스펙터 전환 (AC #2)", () =
     expect(front).toEqual({ panel: "sheetCell", cell: "front" });
     expect(left).toEqual({ panel: "sheetCell", cell: "left" });
     expect(front).not.toEqual(left);
+  });
+});
+
+// ── 머리글 탭 ('시트 칸 머리글을 탭으로' 카드) ──────────────────────────────────
+
+describe("시트 머리글 탭 — 칸 전환 탭 + 표시 전용 상태 배지 (AC #1·#2·#3)", () => {
+  it("기준 자세 + 뷰 4칸, 고정 순서다 — 라벨은 사람 말(뒷단 영문 없다)", () => {
+    const tabs = sheetTabs(knightWithSheet(), "basePose");
+    expect(tabs.map((t) => t.cell)).toEqual(["basePose", "front", "left", "right", "back"]);
+    expect(tabs.map((t) => t.label)).toEqual([
+      "기준 자세",
+      "앞 뷰",
+      "왼쪽 뷰",
+      "오른쪽 뷰",
+      "뒷면 뷰",
+    ]);
+  });
+
+  it("지금 열려 있는 칸만 selected 다 (AC #3 — 머리글 강조)", () => {
+    const open = sheetTabs(knightWithSheet(), "left");
+    expect(open.filter((t) => t.selected).map((t) => t.cell)).toEqual(["left"]);
+    const openBase = sheetTabs(knightWithSheet(), "basePose");
+    expect(openBase.filter((t) => t.selected).map((t) => t.cell)).toEqual(["basePose"]);
+  });
+
+  it("기준 자세 배지는 확정/없음 — 뜻 툴팁이 계약 문언대로 붙는다 (AC #2)", () => {
+    const filled = sheetTabs(knightWithSheet(), "basePose")[0];
+    expect(filled.statusMark).toBe("✓ 확정");
+    expect(filled.statusTooltip).toContain("확정 = 기준 자세가 기록됐다");
+    const empty = sheetTabs(onion, "basePose")[0];
+    expect(empty.statusMark).toBe("○ 없음");
+    expect(empty.statusTooltip).toContain("아직 기준 자세가 없다");
+  });
+
+  it("뷰 배지는 채움/비었음 — '채움 = 방향 시트 승인으로 이 칸이 채워졌다' (AC #2)", () => {
+    const tabs = sheetTabs(knightWithSheet(), "front");
+    const viewTabs = tabs.filter((t) => t.cell !== "basePose");
+    for (const t of viewTabs) {
+      expect(t.statusMark).toBe("✓ 채움");
+      expect(t.statusTooltip).toBe("채움 = 방향 시트 승인으로 이 칸이 채워졌다");
+    }
+    const emptyViews = sheetTabs(onion, "front").filter((t) => t.cell !== "basePose");
+    for (const t of emptyViews) {
+      expect(t.statusMark).toBe("○ 비었음");
+    }
+  });
+
+  it("탭 클릭이 남기는 대상은 cellTarget 과 같다 — 뷰포트 칸 클릭과 같은 전환 (AC #1)", () => {
+    for (const tab of sheetTabs(knightWithSheet(), "basePose")) {
+      expect(cellTarget(tab.cell)).toEqual({ kind: "sheetCell", cell: tab.cell });
+    }
   });
 });
