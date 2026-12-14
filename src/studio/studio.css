@@ -472,6 +472,113 @@ body.resizer-active {
   font-weight: 700;
 }
 
+/* --- 보존함 (하단 탭 — '보존함 화면' 카드; 검토자가 CSS 누락 발견 → 보강) --- */
+.vault-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.vault-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vault-chip {
+  border: 1px solid #3a414d;
+  border-radius: 999px;
+  background: #1c2028;
+  color: #b9c2cf;
+  padding: 3px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.vault-chip--on {
+  border-color: #7aa2f7;
+  color: #e6ebf3;
+  background: #25304a;
+}
+
+.vault-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-content: flex-start;
+  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 96px;
+}
+
+.vault-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 150px;
+  padding: 6px;
+  border: 1px solid #2c3340;
+  border-radius: 8px;
+  background: #15181e;
+  cursor: pointer;
+}
+
+.vault-thumb--on {
+  border-color: #7aa2f7;
+  background: #1d2433;
+}
+
+.vault-thumb img {
+  width: 128px;
+  height: 128px;
+  object-fit: contain;
+  background: #0d0f13;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+
+.vault-thumb-kind {
+  font-size: 11px;
+  color: #8b96a5;
+}
+
+.vault-thumb-label {
+  font-size: 12px;
+  color: #d7dde6;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-thumb-meta {
+  font-size: 11px;
+  color: #6c7684;
+}
+
+.vault-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-use-btn {
+  border: 1px solid #3a414d;
+  border-radius: 8px;
+  background: #1c2028;
+  color: #d7dde6;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+.vault-use-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .sheet-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
