@@ -10,7 +10,7 @@
 
 import { useState } from "react";
 import { CLIP_CATALOG, clipLabel, clipSlot, needsRemake, useProjectStore, type ClipSlotId } from "../state/projectStore";
-import { useInspectorStore } from "../state/inspectorStore";
+import { isBigViewSlot, useInspectorStore } from "../state/inspectorStore";
 import { useStudio } from "./CharacterStudio";
 import { useKindStudio } from "./kinds/KindStudio";
 import { KindLibrarySearch } from "./kinds/KindLibrary";
@@ -48,6 +48,8 @@ export function ProjectTree({ onScreen, screen }: Props) {
   const removeKindItem = useProjectStore((st) => st.removeKindItem);
   // 인스펙터 대상 — 설정 노드의 '지금 보고 있다' 표시에 쓴다(껍데기 전용 상태).
   const inspectorTarget = useInspectorStore((st) => st.target);
+  // 큰 보기 — 이 칸의 후보를 크게 보고 있으면 트리 칸도 강조한다(AC #3).
+  const bigView = useInspectorStore((st) => st.bigView);
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
@@ -247,6 +249,8 @@ export function ProjectTree({ onScreen, screen }: Props) {
                     clip !== null &&
                     isClip &&
                     needsRemake(clip, c.definition.version);
+                  // 큰 보기 중 강조 (AC #3) — 이 칸의 슬롯에서 나온 후보를 크게 보고 있다.
+                  const bigViewRow = isBigViewSlot(bigView, info.id) && c.id === s.character?.id;
                   return (
                     <button
                       key={info.id}
@@ -254,6 +258,7 @@ export function ProjectTree({ onScreen, screen }: Props) {
                       className={
                         "tree-clip" +
                         (info.ready ? "" : " tree-clip--dim") +
+                        (bigViewRow ? " tree-clip--bigview" : "") +
                         (info.ready &&
                         c.id === s.character?.id &&
                         info.id === s.clipId &&

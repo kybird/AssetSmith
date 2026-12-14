@@ -170,3 +170,53 @@ describe("마스크 — 시트 안 동작, 자국은 확정 뒤에도 칸에 남
     expect(html).not.toContain("다시 그릴 부분 고르기");
   });
 });
+
+// ── 큰 보기 중 강조 ('크게 보기에 피드백' 카드 AC #3) ───────────────────────────
+
+describe("큰 보기 중인 시트 칸 강조 (AC #3)", () => {
+  it("bigViewCell 이 기준 자세면 그 칸에 강조 클래스가 붙는다", () => {
+    const html = renderToStaticMarkup(
+      <SheetView
+        character={knightWithSheet()}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={noop}
+        bigViewCell="basePose"
+      />,
+    );
+    expect(html).toContain("sheet-cell--bigview");
+    // 강조는 강조당한 칸의 태그 안에 있다 — 클래스 뒤 같은 태그에서 data-cell 을 본다.
+    const after = html.split("sheet-cell--bigview")[1] ?? "";
+    const tagRest = after.slice(0, after.indexOf(">"));
+    expect(tagRest).toContain('data-cell="basePose"'); // 기준 자세 칸에 찍혔다
+    expect((html.match(/sheet-cell--bigview/g) ?? []).length).toBe(1); // 한 칸만
+  });
+
+  it("bigViewCell 이 뷰(왼쪽)면 그 뷰 칸에만 강조가 붙는다", () => {
+    const html = renderToStaticMarkup(
+      <SheetView
+        character={knightWithSheet()}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={noop}
+        bigViewCell="left"
+      />,
+    );
+    const after = html.split("sheet-cell--bigview")[1] ?? "";
+    const tagRest = after.slice(0, after.indexOf(">"));
+    expect(tagRest).toContain('data-cell="left"');
+    expect(tagRest).not.toContain('data-cell="basePose"');
+  });
+
+  it("큰 보기 중이 아니면 강조가 없다", () => {
+    const html = renderToStaticMarkup(
+      <SheetView
+        character={knightWithSheet()}
+        onCellClick={noCellClick}
+        onOpenDefinition={noop}
+        onOpenBaseClip={noop}
+      />,
+    );
+    expect(html).not.toContain("sheet-cell--bigview");
+  });
+});

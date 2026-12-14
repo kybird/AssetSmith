@@ -529,3 +529,20 @@ describe("시트 머리글 탭 — 칸 전환 탭·상태 배지·선택 강조 
     expect(html).toContain(">✓ 채움</span>");
   });
 });
+
+// ── 크게 보기 피드백 ('크게 보기에 피드백' 카드 AC #2) ───────────────────────────
+
+describe("후보 띠 문언 — 막연한 '곧 이 칸의 기준이 된다'를 폐기한다 (AC #2)", () => {
+  it("기준 자세 칸 후보 띠 — 실제 동작을 말한다(큰 보기는 뷰포트에, 확정은 이 패널)", () => {
+    // 후보가 있어야 후보 띠(그리고 그 문언)가 그려진다.
+    const cand = { id: "cand-1", dataUrl: "data:image/png;base64,AAAA", label: "기본", seed: 7 };
+    const html = renderToStaticMarkup(
+      <InspectorView
+        s={fakeStudio(knight, "base", { candidates: [cand], lastResult: cand })}
+        target={{ kind: "sheetCell", cell: "basePose" }}
+      />,
+    );
+    expect(html).toContain("큰 보기는 뷰포트에, 확정은 이 패널에서 한다");
+    expect(html).not.toContain("곧 이 칸의 기준이 된다");
+  });
+});

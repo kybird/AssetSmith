@@ -44,8 +44,8 @@ import {
   validExportCellSizes,
   type RegenStrength,
 } from "./studioLogic";
-import { sheetTabs } from "./sheetLogic";
-import { directionsReady } from "./ideationFlow";
+import { sheetTabs, SHEET_VIEW_LABEL } from "./sheetLogic";
+import { directionsReady, sheetCellSlot } from "./ideationFlow";
 import { inspectorPanelFor, toggleRequiredClip } from "./inspectorLogic";
 
 type Ins = StudioApi;
@@ -181,8 +181,18 @@ function DefinitionPanel({ s, character }: { s: Ins; character: Character }) {
 
 /// 후보 띠 — 같은 배치(한 번의 생성으로 나온 후보들)를 나란히 비교한다.
 /// 칸을 눌러 크게 고르고(고르는 항목), 확정 단추가 고른 후보를 기록한다.
-function CellCandidates({ s }: { s: Ins }) {
+/// ('크게 보기에 피드백' 카드) 누르면 큰 보기 배지가 뷰포트에 뜬다 — 무엇을
+/// 크게 보는지 화면이 말한다. 막연한 '곧 이 칸의 기준이 된다'는 폐기.
+function CellCandidates({ s, cell }: { s: Ins; cell: SheetCell }) {
   if (s.candidates.length === 0) return <p className="muted">만들면 후보가 여기에 모인다 — 같은 배치로 나온 후보를 나란히 비교한다.</p>;
+  // 큰 보기 라벨·슬롯 — 이 패널의 칸이 곧 큰 보기의 이름이 된다.
+  const bigViewLabel = cell === "basePose" ? "기준 자세" : `${SHEET_VIEW_LABEL[cell]} 뷰`;
+  const bigViewSlot = sheetCellSlot(cell);
+  const toggle = (id: string | null) => {
+    s.selectCandidate(id);
+    // 큰 보기 표시 — 선택이 해제되면(null) 배지도 내린다.
+    s.setBigView(id === null ? null : { label: bigViewLabel, slot: bigViewSlot, cell: cell === "basePose" ? "basePose" : cell });
+  };
   return (
     <>
       <div className="candidate-strip insp-candidates">
@@ -191,14 +201,14 @@ function CellCandidates({ s }: { s: Ins }) {
             key={c.id}
             type="button"
             className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
-            onClick={() => s.selectCandidate(c.id === s.selectedCandidateId ? null : c.id)}
-            title={c.label}
+            onClick={() => toggle(c.id === s.selectedCandidateId ? null : c.id)}
+            title={`${c.label} — 눌러 크게 본다`}
           >
             <img src={c.dataUrl} alt={c.label} />
           </button>
         ))}
       </div>
-      <p className="muted">눌러 크게 본다 — 곧 이 칸의 기준이 된다.</p>
+      <p className="muted">눌러 크게 본다 — 큰 보기는 뷰포트에, 확정은 이 패널에서 한다.</p>
     </>
   );
 }
@@ -241,7 +251,7 @@ function SheetCellPanel({ s, character, cell }: { s: Ins; character: Character; 
           ))}
         </div>
       </div>
-      {cell === "basePose" ? <BasePosePanel s={s} character={character} /> : <ViewCellPanel s={s} character={character} />}
+      {cell === "basePose" ? <BasePosePanel s={s} character={character} /> : <ViewCellPanel s={s} character={character} cell={cell} />}
     </div>
   );
 }
@@ -357,7 +367,7 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
       {!dimsOk && <p className="message">크기는 16 이상의 숫자여야 한다.</p>}
 
       {/* --- 후보 비교 + 확정 — 결과는 실행 단추 근처에 (Case 95) --- */}
-      <CellCandidates s={s} />
+      <CellCandidates s={s} cell="basePose" />
       <button
         type="button"
         className="insp-approve"
@@ -473,7 +483,7 @@ function BasePosePanel({ s, character }: { s: Ins; character: Character }) {
 /// 네 뷰 칸은 모두 같은 방향 시트로 채워진다(과도기 규약 — 뷰포트가 행별로 자른다).
 /// 방향 뷰 칸 본문 — 기준 자세(확정)로 방향 시트 4행을 만들고 승인으로 칸을 채운다.
 /// 머리글(탭)은 SheetCellPanel 이 공용으로 그린다 — 이 컴포넌트는 본문만.
-function ViewCellPanel({ s, character }: { s: Ins; character: Character }) {
+function ViewCellPanel({ s, character, cell }: { s: Ins; character: Character; cell: SheetCell }) {
   const gate = directionsReady(character.definition.basePosePath);
   return (
     <>
@@ -507,7 +517,7 @@ function ViewCellPanel({ s, character }: { s: Ins; character: Character }) {
       {!s.reachable && <p className="muted">ComfyUI 기동 후 생성 가능 — 설정에서 기동한다.</p>}
 
       {/* --- 후보 비교 + 승인 — 결과는 실행 단추 근처에 (Case 95) --- */}
-      <CellCandidates s={s} />
+      <CellCandidates s={s} cell={cell} />
       <button
         type="button"
         className="insp-approve"

@@ -73,7 +73,7 @@ import {
   type WalkHdProgress,
 } from "./studioLogic";
 import { useConsoleStore } from "../state/consoleStore";
-import { useInspectorStore, type SheetCell } from "../state/inspectorStore";
+import { useInspectorStore, type BigView, type SheetCell } from "../state/inspectorStore";
 import { cellTarget } from "./sheetLogic";
 import { sheetCellSlot } from "./ideationFlow";
 import { maskApplied, maskAfterApprove, maskOnSelectionChange, maskVisible } from "./maskFlow";
@@ -225,6 +225,10 @@ export type StudioApi = {
   /// 시트 칸 열기 — 머리글 탭 클릭이 뷰포트 칸 클릭과 같은 전환으로 가게 하는
   /// 통로('시트 칸 머리글을 탭으로' 카드): setTarget(cellTarget(cell)).
   openSheetCell: (cell: SheetCell) => void;
+  /// 큰 보기 — 후보를 크게 보는 동안 '무엇을 크게 보는지'('크게 보기에 피드백'
+  /// 카드). 후보 띠·패널 후보 클릭이 설정하고, 뷰포트 배지·칸 강조가 읽는다.
+  bigView: BigView | null;
+  setBigView: (bigView: BigView | null) => void;
   selectCharacter: (id: string) => void;
   updatePrompt: (text: string) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다(정의 패널).
@@ -287,6 +291,8 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
   const characters = useProjectStore((s) => s.characters);
   const selectedCharacterId = useProjectStore((s) => s.selectedCharacterId);
   const selectedClipId = useProjectStore((s) => s.selectedClipId);
+  // 큰 보기 ('크게 보기에 피드백' 카드) — 후보 클릭(후보 띠·패널)이 남긴 표시 상태.
+  const bigView = useInspectorStore((st) => st.bigView);
   const character = useMemo(
     () => characters.find((c) => c.id === selectedCharacterId) ?? null,
     [characters, selectedCharacterId],
@@ -408,6 +414,9 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     setSelectedCandidateId(null);
     setProgress(null);
     setStageText(null);
+    // 큰 보기도 선택과 함께 끝난다 — 후보가 바뀌었는데 옛 배지가 남으면 거짓말이다
+    // ('크게 보기에 피드백' 카드).
+    useInspectorStore.getState().setBigView(null);
     setMaskOpen(false); // 편집 창은 닫는다 — 칠한 자국(상태)은 유지 판정에 따른다
     // 자국 유지 ('눈자리 마스크' 카드 — Case 96): 캐릭터가 바뀌면 지우고, 같은
     // 캐릭터의 칸 왕복(동작 칸·정의 패널)은 그대로 둔다. 표시는 maskVisible 이
@@ -723,6 +732,7 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     useProjectStore.getState().discardClip(character.id, clipId);
     setCandidatesMap((m) => ({ ...m, [clipKey]: [] }));
     setSelectedCandidateId(null);
+    useInspectorStore.getState().setBigView(null); // 크게 보던 후보도 함께 사라진다
     setVerdictMap((vm) => {
       const n = { ...vm };
       delete n[clipKey];
@@ -1108,6 +1118,10 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     selectClip,
     syncSheetCellSlot,
     openSheetCell,
+    bigView,
+    setBigView: (b) => {
+      useInspectorStore.getState().setBigView(b);
+    },
     selectCharacter,
     updatePrompt,
     setRequiredClips: (characterId, clips) => {
@@ -1221,6 +1235,8 @@ export function CharacterCenter() {
             onCellClick={(cell) => {
               useInspectorStore.getState().setTarget(cellTarget(cell));
             }}
+            // 큰 보기 중인 시트 칸 강조 (AC #3) — 후보가 그 칸의 슬롯에서 나왔다.
+            bigViewCell={s.bigView?.cell ?? null}
             onOpenDefinition={() => {
               useInspectorStore.getState().setTarget({ kind: "definition" });
             }}
@@ -1291,14 +1307,23 @@ export function CharacterCenter() {
         />
       )}
       {!sheetMode && s.statusLine !== "" && <p className="muted vp-status">{s.statusLine}</p>}
+      {/* 큰 보기 배지 ('크게 보기에 피드백' 카드) — 후보를 눌러 크게 보는 동안
+          무엇을 보는지 화면이 말한다(타임라인 탭만 바뀌고 끝이 아니다). */}
+      {s.bigView && (
+        <div className="bigview-badge" role="status">
+          큰 보기 — {s.bigView.label}
+        </div>
+      )}
       {!sheetMode && (
         <div className="candidate-strip-wrap">
           <div className="candidate-head">
             <span className="tree-note">후보 {s.candidates.length}</span>
             <span className="muted">
-              {s.candidates.length > 0
-                ? "눌러 크게 본다 · 승인은 오른쪽 인스펙터에서"
-                : "이번에 만든 결과가 여기에 모인다"}
+              {s.bigView
+                ? `큰 보기 중 — ${s.bigView.label} · 승인은 오른쪽 인스펙터에서`
+                : s.candidates.length > 0
+                  ? "눌러 크게 본다 · 큰 보기는 뷰포트에, 승인은 오른쪽 인스펙터에서"
+                  : "이번에 만든 결과가 여기에 모인다"}
             </span>
           </div>
           {s.candidates.length > 0 && (
@@ -1308,8 +1333,13 @@ export function CharacterCenter() {
                   key={c.id}
                   type="button"
                   className={c.id === s.selectedCandidateId ? "candidate-thumb candidate-thumb--on" : "candidate-thumb"}
-                  onClick={() => s.selectCandidate(c.id === s.selectedCandidateId ? null : c.id)}
-                  title={c.label}
+                  onClick={() => {
+                    const next = c.id === s.selectedCandidateId ? null : c.id;
+                    s.selectCandidate(next);
+                    // 큰 보기 표시 — 슬롯 이름이 곧 배지 문언이다. 해제하면 내린다.
+                    s.setBigView(next === null ? null : { label: clipLabel(s.clipId), slot: s.clipId, cell: null });
+                  }}
+                  title={`${c.label} — 눌러 크게 본다`}
                 >
                   <img src={c.dataUrl} alt={c.label} />
                 </button>

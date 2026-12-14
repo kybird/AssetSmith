@@ -37,6 +37,8 @@ type Props = {
     canPaint: boolean;
     onPaint: () => void;
   };
+  /// 큰 보기 중인 시트 칸 ('크게 보기에 피드백' 카드 AC #3) — 해당 칸에 강조 클래스.
+  bigViewCell?: SheetCell | null;
 };
 
 type Loaded = { url: string } | "error";
@@ -92,7 +94,7 @@ function CellImage({
   );
 }
 
-export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBaseClip, mask }: Props) {
+export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBaseClip, mask, bigViewCell }: Props) {
   const d = character.definition;
 
   // 칸에 필요한 경로 — 기준 자세 + 뷰들의 고유 경로(과도기엔 뷰들이 시트 1장을 공유).
@@ -141,7 +143,9 @@ export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBase
         <div className="sheet-cell-wrap">
           <button
             type="button"
-            className="sheet-cell"
+            className={
+              "sheet-cell" + (bigViewCell === "basePose" ? " sheet-cell--bigview" : "")
+            }
             data-cell="basePose"
             onClick={() => onCellClick("basePose")}
             title="기준 자세 — 이 칸의 조작을 연다"
@@ -183,7 +187,9 @@ export function SheetView({ character, onCellClick, onOpenDefinition, onOpenBase
             <button
               key={view}
               type="button"
-              className="sheet-cell"
+              className={
+                "sheet-cell" + (bigViewCell === view ? " sheet-cell--bigview" : "")
+              }
               data-cell={view}
               onClick={() => onCellClick(view)}
               title={`${SHEET_VIEW_LABEL[view]} 뷰 — 이 칸의 조작을 연다`}
