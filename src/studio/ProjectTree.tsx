@@ -9,13 +9,13 @@
 // 승인본·시트 파일은 작업 폴더에 남는다(kindsLogic.REMOVE_CONFIRM_MESSAGE).
 
 import { useState } from "react";
-import { CLIP_CATALOG, clipLabel, clipSlot, useProjectStore, type ClipSlotId } from "../state/projectStore";
+import { CLIP_CATALOG, clipLabel, clipSlot, needsRemake, useProjectStore, type ClipSlotId } from "../state/projectStore";
 import { useInspectorStore } from "../state/inspectorStore";
 import { useStudio } from "./CharacterStudio";
 import { useKindStudio } from "./kinds/KindStudio";
 import { KindLibrarySearch } from "./kinds/KindLibrary";
 import { kindLabel, REMOVE_CONFIRM_MESSAGE } from "./kinds/kindsLogic";
-import { approvedCount, READY_COUNT, treeClipStatus, TREE_STATUS_LABEL } from "./studioLogic";
+import { approvedCount, READY_COUNT, treeClipStatus, treeShowsClip, TREE_STATUS_LABEL } from "./studioLogic";
 import type { ScreenId } from "../state/uiStore";
 
 type Props = {
@@ -232,8 +232,21 @@ export function ProjectTree({ onScreen, screen }: Props) {
                 </button>
                 {CLIP_CATALOG.map((info) => {
                   // (정의/파생 분리) 기본·방향은 정의 슬롯 보기(clipSlot)로 읽는다.
+                  // ('확정·동작·내보내기' 카드) 동작 칸은 **필요 동작 목록이 정한다**
+                  // (treeShowsClip — 체크하지 않은 동작은 칸이 아예 생기지 않는다,
+                  // 설계 §1 ④ · 고정 8칸 폐지). 기본·방향은 시트의 칸이므로 항상 나온다.
+                  const isClip = info.id !== "base" && info.id !== "directions";
+                  if (!treeShowsClip(info.id, c.definition.requiredClips)) {
+                    return null;
+                  }
                   const clip = clipSlot(c, info.id);
                   const status = clip ? treeClipStatus(clip, s.verifiedExists) : "none";
+                  // '다시 만들 필요' — 설정 v2 같은 확정 뒤 옛 승인본(needsRemake).
+                  // 기본·방향은 정의 슬롯이라 needsRemake 대상이 아니다(정의가 곧 근원).
+                  const remake =
+                    clip !== null &&
+                    isClip &&
+                    needsRemake(clip, c.definition.version);
                   return (
                     <button
                       key={info.id}
@@ -249,10 +262,19 @@ export function ProjectTree({ onScreen, screen }: Props) {
                           : "")
                       }
                       onClick={() => onClipClick(c.id, info.id, info.ready)}
-                      title={TREE_STATUS_LABEL[status]}
+                      title={
+                        remake
+                          ? `${TREE_STATUS_LABEL[status]} — 설정 v${c.definition.version} 과 달라 다시 만들어야 한다`
+                          : TREE_STATUS_LABEL[status]
+                      }
                     >
                       <StatusMark status={status} />
                       <span className="tree-label">{info.label}</span>
+                      {remake && (
+                        <span className="tree-remake" role="status" title={`설정 v${c.definition.version} 이전 승인본 — 다시 만들 필요`}>
+                          ↻
+                        </span>
+                      )}
                     </button>
                   );
                 })}

@@ -7,7 +7,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   applyApprove,
+  applyConfirmDefinition,
   applyDiscard,
+  applyEditDefinition,
   applyMarkGenerated,
   applySetClipFps,
   applySetRequiredClips,
@@ -17,11 +19,13 @@ import {
   DEFAULT_CHARACTER_SPEC,
   DEFAULT_CLIP_FPS,
   DEFAULT_LOOP,
+  DEFAULT_PALETTE,
   DIRECTIONS_SHEET,
   emptyProjectSave,
   isApprovedFileMissing,
   isClipReady,
   mergePersisted,
+  needsRemake,
   nextClipFor,
   newCharacter,
   parseProject,
@@ -431,6 +435,170 @@ describe("필요 동작 목록 기록 — 정의(definition.requiredClips)", () 
     expect(useProjectStore.getState().characters[0].definition.requiredClips).toEqual(["walk", "sit"]);
     useProjectStore.getState().setRequiredClips("없는-id", ["death"]);
     expect(useProjectStore.getState().characters[0].definition.requiredClips).toEqual(["walk", "sit"]);
+  });
+});
+
+// ── 설정 확정·'다시 만들 필요' ('확정·동작·내보내기' 카드, 설계 §1 ③④) ──────────
+
+describe("설정 확정 — 버전 승격·팔레트 고정 (AC #1)", () => {
+  it("첫 확정은 버전을 그대로 v1 로 둔다 — 새 캐릭터의 '설정 v1'이 곧 첫 확정본", () => {
+    const c = newCharacter("기사", "a knight");
+    const confirmed = applyConfirmDefinition(c);
+    expect(confirmed.definition.version).toBe(1);
+  });
+
+  it("같은 버전을 다시 확정하면 승격하지 않는다 — 화면 재클릭이 v 를 올리지 않는다", () => {
+    const c = newCharacter("기사", "a knight");
+    const first = applyConfirmDefinition(c); // v1 확정
+    const again = applyConfirmDefinition(first); // confirmedVersion=1, version=1
+    expect(again.definition.version).toBe(1);
+  });
+
+  it("수정(applyEditDefinition)이 미확정 v+1 을 만들고 확정이 그 번호를 굳힌다 — 버전 **번호** 판정", () => {
+    const c = newCharacter("기사", "a knight");
+    // 아직 확정한 적 없다(null) — 수정은 번호를 올리지 않는다(v1 편집 중).
+    expect(applyEditDefinition(c, null).definition.version).toBe(1);
+    // 확정 뒤(v1) 수정 — 미확정 v2.
+    const edited = applyEditDefinition(c, 1);
+    expect(edited.definition.version).toBe(2);
+    // 확정이 그 번호를 굳힌다(v2).
+    const confirmed = applyConfirmDefinition(edited);
+    expect(confirmed.definition.version).toBe(2);
+    // 다시 수정 — v3, 확정 — v3. 같은 규칙이 이어진다.
+    const edited3 = applyEditDefinition(confirmed, 2);
+    expect(applyConfirmDefinition(edited3).definition.version).toBe(3);
+  });
+
+  it("확정은 비었던 팔레트를 고정한다 — 이미 있으면 그대로 둔다 (설계 §1 ③)", () => {
+    const empty = newCharacter("기사", "");
+    const confirmed = applyConfirmDefinition(empty);
+    expect(confirmed.definition.palette).toEqual(DEFAULT_PALETTE);
+    expect(confirmed.definition.palette.length).toBeGreaterThan(0);
+    const withPalette = {
+      ...empty,
+      definition: { ...empty.definition, palette: ["#123456"] },
+    };
+    expect(applyConfirmDefinition(withPalette).definition.palette).toEqual(["#123456"]);
+  });
+});
+
+describe("'다시 만들 필요' — 승인본의 설정 버전(madeForVersion) 판정 (AC #1)", () => {
+  it("승인 시점의 설정 버전이 기록된다 — madeForVersion", () => {
+    const c = newCharacter("기사", "");
+    const made = applyMarkGenerated(c, "walk", "g.png", WALK_SHEET);
+    const approved = applyApprove(made, "walk", "a.png", WALK_SHEET, 8, "loop");
+    expect(approved.clips.walk.madeForVersion).toBe(1); // 지금 정의는 v1
+  });
+
+  it("버전이 다르면 다시 만들어야 한다 — 같으면 아니다 (버전 번호 판정)", () => {
+    const approved: Clip = {
+      status: "approved",
+      generatedPath: null,
+      approvedPath: "a.png",
+      sheet: null,
+      fps: 8,
+      loop: "loop",
+      madeForVersion: 1,
+    };
+    expect(needsRemake(approved, 1)).toBe(false);
+    expect(needsRemake(approved, 2)).toBe(true); // 설정 v2 확정 — 옛 승인본
+  });
+
+  it("빈 칸은 '다시'가 아니라 '처음'이다 — madeForVersion 없는 옛 칸은 옛 확정본으로 본다", () => {
+    const none: Clip = { status: "none", generatedPath: null, approvedPath: null, sheet: null, fps: 8, loop: "loop" };
+    expect(needsRemake(none, 2)).toBe(false);
+    const legacy: Clip = { ...none, status: "approved", approvedPath: "a.png" }; // 필드 없음(마이그레이션분)
+    expect(needsRemake(legacy, 2)).toBe(false);
+  });
+
+  it("승격 시나리오 — v1 확정·승인 → 설정 수정(v2)·확정 → 옛 승인본에 다시 만들 필요", () => {
+    const c = newCharacter("기사", "a knight");
+    const made = applyMarkGenerated(c, "walk", "g.png", WALK_SHEET);
+    const v1 = applyApprove(made, "walk", "walk_v1.png", WALK_SHEET, 8, "loop");
+    expect(needsRemake(v1.clips.walk, 1)).toBe(false);
+    // 설명문 수정(applyEditDefinition — 미확정 v2) → 확정이 v2 를 굳힌다.
+    const edited = applyEditDefinition(
+      {
+        ...v1,
+        definition: { ...v1.definition, description: "a knight with a crimson cape" },
+      },
+      1,
+    );
+    const v2 = applyConfirmDefinition(edited);
+    expect(v2.definition.version).toBe(2);
+    expect(needsRemake(v2.clips.walk, v2.definition.version)).toBe(true); // 옛 승인본
+  });
+
+  it("저장·복원 왕복으로 madeForVersion 이 보존된다", () => {
+    const c = newCharacter("기사", "");
+    const approved = applyApprove(
+      applyMarkGenerated(c, "walk", "g.png", WALK_SHEET),
+      "walk",
+      "a.png",
+      WALK_SHEET,
+      8,
+      "loop",
+    );
+    const save: ProjectSave = {
+      version: PROJECT_SAVE_VERSION,
+      characters: [approved],
+      selectedCharacterId: approved.id,
+      selectedClipId: "walk",
+      kindItems: [],
+    };
+    const restored = parseProject(serializeProject(save));
+    expect(restored.characters[0].clips.walk.madeForVersion).toBe(1);
+  });
+});
+
+describe("설정 확정 — 스토어 액션(confirmDefinition)", () => {
+  beforeEach(() => {
+    useProjectStore.setState({
+      characters: [],
+      selectedCharacterId: null,
+      selectedClipId: "base",
+    });
+  });
+
+  it("확정하면 팔레트가 고정되고, 같은 버전 재확정은 v 를 올리지 않는다", () => {
+    const id = useProjectStore.getState().addCharacter("기사", "a knight");
+    useProjectStore.getState().confirmDefinition(id);
+    const st1 = useProjectStore.getState();
+    expect(st1.characters[0].definition.palette.length).toBeGreaterThan(0);
+    expect(st1.confirmedVersions[id]).toBe(1);
+    // 재확정(설정 변경 없음) — 승격 없음.
+    useProjectStore.getState().confirmDefinition(id);
+    expect(useProjectStore.getState().characters[0].definition.version).toBe(1);
+  });
+
+  it("첫 확정 전 편집은 v 를 올리지 않는다 — '설정 v1'이 곧 첫 확정본", () => {
+    const id = useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().setCharacterPrompt(id, "a knight");
+    useProjectStore.getState().setRequiredClips(id, ["walk"]);
+    const st = useProjectStore.getState();
+    expect(st.characters[0].definition.version).toBe(1);
+    expect(st.characters[0].definition.description).toBe("a knight");
+    expect(st.characters[0].definition.requiredClips).toEqual(["walk"]);
+  });
+
+  it("설명문을 고치고(v2 미확정) 다시 확정하면 v2 가 굳고 confirmedVersions 도 따라간다", () => {
+    const id = useProjectStore.getState().addCharacter("기사", "a knight");
+    useProjectStore.getState().confirmDefinition(id); // v1 확정
+    useProjectStore.getState().setCharacterPrompt(id, "a knight in crimson armor");
+    // 수정만으로 v2(미확정) — 트리에 '다시 만들 필요' 판정의 근거.
+    expect(useProjectStore.getState().characters[0].definition.version).toBe(2);
+    useProjectStore.getState().confirmDefinition(id);
+    const st = useProjectStore.getState();
+    expect(st.characters[0].definition.version).toBe(2);
+    expect(st.characters[0].definition.description).toBe("a knight in crimson armor");
+    expect(st.confirmedVersions[id]).toBe(2);
+  });
+
+  it("없는 캐릭터 id로 확정을 눌러도 아무 일도 없다", () => {
+    useProjectStore.getState().addCharacter("기사", "");
+    useProjectStore.getState().confirmDefinition("없는-id");
+    expect(useProjectStore.getState().characters[0].definition.version).toBe(1);
+    expect(useProjectStore.getState().characters[0].definition.palette).toEqual([]);
   });
 });
 

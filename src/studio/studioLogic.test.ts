@@ -40,6 +40,7 @@ import {
   sheetSize,
   t4ProgressText,
   treeClipStatus,
+  treeShowsClip,
   walkHdProgressText,
   TREE_STATUS_LABEL,
   verdictHuman,
@@ -150,6 +151,28 @@ describe("트리 상태 표시 — 없음·만듦·승인 ✓·파일 없음", (
     expect(approvedCount(c)).toBe(0);
     const t = approvalTransition(c, "base", "b.png", null);
     expect(approvedCount(t.character)).toBe(1);
+  });
+});
+
+describe("트리 동작 칸 — 필요 동작 목록이 정한다 ('확정·동작·내보내기' 카드, 설계 §1 ④)", () => {
+  it("체크한 동작만 칸이 생긴다 — 체크하지 않은 동작은 칸이 아예 없다(고정 8칸 폐지)", () => {
+    const required = ["walk", "sit"] as const;
+    expect(treeShowsClip("walk", required)).toBe(true);
+    expect(treeShowsClip("sit", required)).toBe(true);
+    expect(treeShowsClip("death", required)).toBe(false); // 체크 안 함
+    expect(treeShowsClip("skill", required)).toBe(false);
+  });
+
+  it("기본·방향은 시트의 칸(정의 슬롯)이다 — 목록과 무관하게 항상 나온다", () => {
+    expect(treeShowsClip("base", [])).toBe(true);
+    expect(treeShowsClip("directions", [])).toBe(true);
+    expect(treeShowsClip("base", ["walk"])).toBe(true);
+  });
+
+  it("필요 동작 목록이 비었으면 동작 칸은 하나도 없다 — 시트 칸(기본·방향)만", () => {
+    for (const id of ["walk", "death", "sit", "lie", "sleep", "skill"] as const) {
+      expect(treeShowsClip(id, [])).toBe(false);
+    }
   });
 });
 

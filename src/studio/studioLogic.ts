@@ -18,6 +18,7 @@ import {
   READY_CLIP_ORDER,
   type Character,
   type Clip,
+  type ClipId,
   type ClipSlotId,
 } from "../state/projectStore";
 import {
@@ -27,6 +28,18 @@ import {
   type Playback,
   type SheetSpec,
 } from "./playback";
+
+// --- 트리 칸 목록 — 필요 동작 목록이 정한다 ('확정·동작·내보내기' 카드) -----------
+
+/** 트리에 동작 칸을 그릴지 — 체크한 동작만 칸이 생긴다(설계 §1 ④, 고정 8칸 폐지).
+ *  기본·방향은 시트의 칸(정의 슬롯)이므로 목록과 무관하게 항상 나온다. */
+export function treeShowsClip(
+  id: ClipSlotId,
+  requiredClips: readonly ClipId[],
+): boolean {
+  if (id === "base" || id === "directions") return true;
+  return requiredClips.includes(id);
+}
 
 // --- 트리 상태 표시 ---------------------------------------------------------
 

@@ -48,6 +48,9 @@ export type Clip = {
   sheet: SheetSpec | null;
   fps: number;
   loop: LoopMode;
+  /// 이 승인본을 만들 때의 설정 버전 — needsRemake 판정('확정·동작·내보내기'
+  /// 카드): 정의 version 이 이 값과 달라지면 다시 만들어야 한다.
+  madeForVersion?: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -471,6 +474,8 @@ export function applyApprove(
     sheet: sheet ?? defaultSheetFor(clipId),
     fps,
     loop,
+    // 승인 시점의 설정 버전 — '다시 만들 필요' 판정(needsRemake)의 근거.
+    madeForVersion: character.definition.version,
   });
 }
 
@@ -530,6 +535,76 @@ export function applySetRequiredClips(
     ...character,
     definition: { ...character.definition, requiredClips: cleaned },
   };
+}
+
+/// 설정 확정 전이 ('확정·동작·내보내기' 카드, 설계 §1 ③) — 화면 상 확정 단추가
+/// 눌릴 때 정의를 굳는다. 계약:
+/// - **버전 판정은 버전 번호로 한다**(카드 지시서 — 깊이 비교는 오탐). 수정
+///   이벤트(applyEditDefinition — 수정 함수들이 씀)가 version 을 올려 '미확정 수정'
+///   상태를 만들고, 확정은 그 번호를 그대로 둔다. 같은 번호를 다시 확정하면(화면
+///   재클릭) 아무 변화가 없다 — 승격은 수정이 일으키고 확정이 확정한다.
+/// - **팔레트 고정**: 확정 시점에 팔레트가 비었으면 기본 팔레트를 굳는다(확정 후에는
+///   색 표가 변하지 않는다는 §1 ③ 계약). 이미 있으면 그대로 둔다.
+/// - 필요 동작 목록·설명문 등 나머지 필드는 화면이 고친 대로 간다 — 확정은
+///   '지금 상태를 vN 으로 굳는다'지 필드를 되돌리는 게 아니다.
+/// 확정된 버전 기록(confirmedVersions — 스토어 상태)이 다음 수정의 승격 판정에
+/// 쓰인다: null(확정한 적 없음)이면 수정이 번호를 올리지 않는다(v1 편집 중).
+export function applyConfirmDefinition(character: Character): Character {
+  return {
+    ...character,
+    definition: {
+      ...character.definition,
+      palette:
+        character.definition.palette.length > 0
+          ? character.definition.palette
+          : [...DEFAULT_PALETTE],
+    },
+  };
+}
+
+/// 설정 수정 전이 — 수정(설명문·필요 동작 목록·규격·팔레트)은 version 을 1 올려
+/// '미확정 수정' 상태로 만든다(설계 §1: "설정을 고치면 v2"). 확정(confirmDefinition)
+/// 이 그 번호를 굳힌다 — 이 둘의 합성이 v1(수정)→v2(확정) 흐름이다. 첫 확정 전
+/// 수정(신규 캐릭터, 아직 확정한 적 없음: confirmedVersion null)은 번호를 올리지
+/// 않는다 — '설정 v1'이 곧 첫 확정본이라는 규약을 지킨다.
+export function applyEditDefinition(
+  character: Character,
+  confirmedVersion: number | null,
+): Character {
+  if (confirmedVersion === null) return character; // 아직 확정한 적 없다 — v1 편집 중
+  return {
+    ...character,
+    definition: {
+      ...character.definition,
+      version: character.definition.version + 1,
+    },
+  };
+}
+
+/// 기본 팔레트 — 확정 시점에 팔레트가 비었을 때 굳는 값(색 표가 비어 있는
+/// '설정 v1'은 계약상 성립하지 않는다 — 확정에서 고정한다, 설계 §1 ③).
+/// 자산 팔레트 규격과 무관한 화면 기본값이다(색 추출은 뒷단 팔레트 카드 몫).
+export const DEFAULT_PALETTE: string[] = [
+  "#d94f4f",
+  "#d9a44f",
+  "#5bbf6a",
+  "#3f62d9",
+  "#9a5bd9",
+];
+
+/// '다시 만들 필요' 판정 (설계 §1 — 설정을 고치면 그 캐릭터의 동작들에 표시).
+/// 계약(카드 지시서): **버전 번호로만 판정한다** — 동작의 madeForVersion 이 지금
+/// 정의 version 과 다르면 다시 만들어야 한다(깊이 비교 금지 — 오탐). 동작 칸에
+/// madeForVersion 이 없으면(이 카드 이전에 만든 칸·마이그레이션 승격분) 아직
+/// 확정본이 없다는 뜻으로 본다(=다시 만들 필요 없음, 칸이 비어 있으면 어차피
+/// 만들어야 한다).
+export function needsRemake(
+  clip: Pick<Clip, "status"> & { madeForVersion?: number },
+  definitionVersion: number,
+): boolean {
+  if (clip.status === "none") return false; // 빈 칸 — '다시'가 아니라 '처음'이다
+  if (clip.madeForVersion === undefined) return false;
+  return clip.madeForVersion !== definitionVersion;
 }
 
 /// 승인본 파일 경로 — 승인 전이면 null (workStore.masterPathFor 와 같은 역할).
@@ -636,6 +711,12 @@ function coerceClip(raw: unknown): Clip {
         ? r.fps
         : base.fps,
     loop: r.loop === "once" || r.loop === "pingpong" ? r.loop : base.loop,
+    // 승인 시점 설정 버전 복원 — 옛 저장(이 필드 없음)은 undefined 로 두면
+    // needsRemake 가 '옛 확정본'으로 본다(판정 계약대로).
+    madeForVersion:
+      typeof r.madeForVersion === "number" && Number.isInteger(r.madeForVersion)
+        ? r.madeForVersion
+        : undefined,
   };
 }
 
@@ -883,6 +964,11 @@ type ProjectState = {
   discardClip: (characterId: string, clipId: ClipSlotId) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다.
   setRequiredClips: (characterId: string, clips: ClipId[]) => void;
+  /// 설정 확정 ('확정·동작·내보내기' 카드) — 확정 전이(applyConfirmDefinition)를
+  /// 캐릭터에 굽고, 확정 버전을 상태에 남겨 다음 확정의 v 승격 판정에 쓴다.
+  confirmDefinition: (characterId: string) => void;
+  /// 캐릭터별 마지막 확정 버전 — 없으면 한 번도 확정하지 않았다(null).
+  confirmedVersions: Record<string, number | null>;
   selectCharacter: (id: string | null) => void;
   selectClip: (clipId: ClipSlotId) => void;
   /// 종류 항목 추가 — 새 항목 id 를 돌려준다.
@@ -905,6 +991,9 @@ export const useProjectStore = create<ProjectState>()(
       selectedCharacterId: null,
       selectedClipId: "base",
       kindItems: [],
+      // 캐릭터별 마지막 확정 버전 — 세션 전용(저장 스키마 밖: 확정하지 않은 채
+      // 다시 켜면 v 승격 판정이 첫 확정부터 다시 시작된다 — 안전 방향).
+      confirmedVersions: {},
       addCharacter: (name, prompt) => {
         const character = newCharacter(name, prompt);
         // 새 캐릭터는 늘 '기본' 동작부터 연다 — 앞 캐릭터의 동작 선택(예: 걷기)을
@@ -930,11 +1019,16 @@ export const useProjectStore = create<ProjectState>()(
         })),
       setCharacterPrompt: (id, prompt) =>
         set((st) => ({
-          characters: st.characters.map((c) =>
-            c.id === id
-              ? { ...c, definition: { ...c.definition, description: prompt } }
-              : c,
-          ),
+          characters: st.characters.map((c) => {
+            if (c.id !== id) return c;
+            // 설정 수정 — 확정한 적 있는 캐릭터면 version 이 올라간다(미확정 수정,
+            // '확정·동작·내보내기' 카드). 확정 단추가 그 번호를 굳힌다.
+            const edited = applyEditDefinition(c, st.confirmedVersions[id] ?? null);
+            return {
+              ...edited,
+              definition: { ...edited.definition, description: prompt },
+            };
+          }),
         })),
       markGenerated: (characterId, clipId, generatedPath, sheet, fileExists) =>
         set((st) => ({
@@ -966,10 +1060,29 @@ export const useProjectStore = create<ProjectState>()(
         })),
       setRequiredClips: (characterId, clips) =>
         set((st) => ({
-          characters: st.characters.map((c) =>
-            c.id === characterId ? applySetRequiredClips(c, clips) : c,
-          ),
+          characters: st.characters.map((c) => {
+            if (c.id !== characterId) return c;
+            // 필요 동작 목록도 설정 수정 — 확정 뒤 고치면 version 이 올라간다.
+            const edited = applyEditDefinition(c, st.confirmedVersions[characterId] ?? null);
+            return applySetRequiredClips(edited, clips);
+          }),
         })),
+      confirmDefinition: (characterId) =>
+        set((st) => {
+          const target = st.characters.find((c) => c.id === characterId);
+          if (!target) return {}; // 없는 id — 아무 일도 없다
+          const confirmed = applyConfirmDefinition(target);
+          return {
+            characters: st.characters.map((c) =>
+              c.id === characterId ? confirmed : c,
+            ),
+            // 확정 버전 기록 — 다음 수정의 승격 판정(수정→미확정 v+1)에 쓴다.
+            confirmedVersions: {
+              ...st.confirmedVersions,
+              [characterId]: confirmed.definition.version,
+            },
+          };
+        }),
       selectCharacter: (id) => set({ selectedCharacterId: id }),
       selectClip: (clipId) => set({ selectedClipId: clipId }),
       addKindItem: (entry) => {

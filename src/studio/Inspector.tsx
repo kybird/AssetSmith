@@ -25,6 +25,7 @@ import {
   clipLabel,
   clipSlot,
   isApprovedFileMissing,
+  needsRemake,
   type AssetKindId,
   type Character,
   type ClipId,
@@ -147,6 +148,24 @@ function DefinitionPanel({ s, character }: { s: Ins; character: Character }) {
         </div>
         <p className="muted">동작을 만들려면 트리에서 동작 칸을 고른다.</p>
       </div>
+
+      {/* --- 확정 — 입력들 바로 아래(Case 95): 지금 상태를 설정 v{N} 으로 굳는다.
+              다시 확정하면 v 가 올라가고(버전 번호로만 판정) 옛 동작 승인본에
+              '다시 만들 필요'가 붙는다(설계 §1 ③). --- */}
+      <button
+        type="button"
+        className="insp-generate"
+        onClick={() => s.confirmDefinition(character.id)}
+        disabled={!promptReady(d.description)}
+        title="설명문·규격·필요 동작 목록을 지금 값으로 굳는다 — 비었던 팔레트는 고정된다"
+      >
+        설정 확정
+      </button>
+      {!promptReady(d.description) && <p className="message">확정하려면 설명문이 있어야 한다.</p>}
+      <p className="muted">
+        확정하면 색 표가 고정된다 — 수정하고 다시 확정하면 v{d.version + 1} 이 되고, 이전
+        버전으로 만든 동작들에 다시 만들 필요가 표시된다.
+      </p>
     </div>
   );
 }
@@ -522,6 +541,14 @@ function ClipPanel({ s, character, clipId }: { s: Ins; character: Character; cli
     Number(widthText) >= 16 && Number(heightText) >= 16 && Number.isFinite(Number(widthText));
   const isBase = clipId === "base";
   const regenPossible = isBase && baseApprovedPath !== null && !fileMissing;
+  // '다시 만들 필요' ('확정·동작·내보내기' 카드) — 동작 칸만: 이 승인본을 만든 설정
+  // 버전(madeForVersion)이 지금 정의 버전과 다르다. 기본·방향은 정의 슬롯이라 대상
+  // 아니다(정의가 곧 근원). 버전 번호로만 판정한다(카드 지시서 — 깊이 비교 오탐).
+  const remake =
+    !isBase &&
+    clipId !== "directions" &&
+    clip !== null &&
+    needsRemake(clip, character.definition.version);
 
   return (
     <div className="inspector">
@@ -531,6 +558,15 @@ function ClipPanel({ s, character, clipId }: { s: Ins; character: Character; cli
         <span className="tree-status" title={`상태: ${status}${fileMissing ? " · 승인본 파일 없음" : ""}`}>
           {fileMissing ? "파일 없음" : status === "approved" ? "✓ 승인" : status === "generated" ? "◐ 만듦" : "○ 없음"}
         </span>
+        {remake && (
+          <span
+            className="tree-remake"
+            role="status"
+            title={`설정 v${character.definition.version} 이전에 만든 승인본 — 다시 만들어야 한다`}
+          >
+            ↻ 다시 만들 필요
+          </span>
+        )}
       </div>
 
       {/* --- 입력 — 실행 단추는 이 입력 바로 아래에 있다 (Case 95, AC #3) --- */}

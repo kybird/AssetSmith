@@ -52,6 +52,7 @@ function fakeStudio(
     approve: () => {},
     discard: () => {},
     syncSheetCellSlot: () => {},
+    confirmDefinition: () => {},
     lastResult: null,
     verdict: null,
     progress: null,
@@ -388,5 +389,77 @@ describe("부분 다시 그리기 — 기준 자세 칸에서 한 자리로 끝�
       <InspectorView s={fakeStudio(fresh, "base")} target={target} />,
     );
     expect(incubatingHtml).not.toContain("이 부분만 다시 그리기");
+  });
+});
+
+// ── 설정 확정·'다시 만들 필요' 표시 ('확정·동작·내보내기' 카드) ──────────────────
+
+describe("정의 패널 — 확정 단추는 입력들 바로 아래에 있다 (AC #1, Case 95)", () => {
+  it("설명문·규격·팔레트·필요 동작 목록 뒤에 확정 단추, 그 아래 승격 안내", () => {
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(knight, "base")} target={targetDefinition} />,
+    );
+    const iDescription = html.indexOf("설명문");
+    const iRequired = html.indexOf("필요 동작 목록");
+    const iConfirm = html.indexOf("설정 확정");
+    const iGuide = html.indexOf("확정하면 색 표가 고정된다");
+    expect(iDescription).toBeGreaterThan(-1);
+    expect(iRequired).toBeGreaterThan(iDescription);
+    expect(iConfirm).toBeGreaterThan(iRequired); // 실행 단추는 입력들 바로 아래
+    expect(iGuide).toBeGreaterThan(iConfirm); // 결과 안내는 그 근처
+    // 승격 안내가 다음 버전(v2) 을 말한다.
+    expect(html).toContain("v2");
+  });
+
+  it("설명문이 비었으면 확정이 잠기 고 이유를 말한다", () => {
+    const blank = newCharacter("미완성", "");
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(blank, "base")} target={targetDefinition} />,
+    );
+    expect(html).toContain("확정하려면 설명문이 있어야 한다");
+  });
+});
+
+describe("동작 패널 — 옛 버전 승인본에 '다시 만들 필요'가 표시된다 (AC #1)", () => {
+  it("madeForVersion ≠ 정의 version 인 승인본 — ↻ 배지와 안내가 머리말에 붙는다", () => {
+    const v2Char: Character = {
+      ...knight,
+      definition: { ...knight.definition, version: 2 },
+      clips: {
+        ...knight.clips,
+        walk: {
+          ...knight.clips.walk,
+          status: "approved",
+          approvedPath: "D:\작업\walk_v1.png",
+          sheet: { rows: 4, cols: 4, cell: 1024 },
+          madeForVersion: 1, // v1 시절 승인본 — 지금 정의는 v2
+        },
+      },
+    };
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(v2Char, "walk")} target={targetClip} />,
+    );
+    expect(html).toContain("다시 만들 필요");
+    expect(html).toContain("설정 v2 이전에 만든 승인본");
+  });
+
+  it("버전이 같으면 배지가 없다 — 최신 승인본", () => {
+    const fresh: Character = {
+      ...knight,
+      clips: {
+        ...knight.clips,
+        walk: {
+          ...knight.clips.walk,
+          status: "approved",
+          approvedPath: "D:\작업\walk_ok.png",
+          sheet: { rows: 4, cols: 4, cell: 1024 },
+          madeForVersion: knight.definition.version,
+        },
+      },
+    };
+    const html = renderToStaticMarkup(
+      <InspectorView s={fakeStudio(fresh, "walk")} target={targetClip} />,
+    );
+    expect(html).not.toContain("다시 만들 필요");
   });
 });

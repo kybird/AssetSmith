@@ -226,6 +226,8 @@ export type StudioApi = {
   updatePrompt: (text: string) => void;
   /// 필요 동작 목록 기록 — 정의(definition.requiredClips)에 쓴다(정의 패널).
   setRequiredClips: (characterId: string, clips: ClipId[]) => void;
+  /// 설정 확정 ('확정·동작·내보내기' 카드) — 버전 승격(v1→v2)·팔레트 고정.
+  confirmDefinition: (characterId: string) => void;
   addCharacter: (name: string) => void;
   verified: Record<string, boolean>;
   /** 트리 '파일 없음' 판정 — isApprovedFileMissing 에 연결하는 파일 존재 술어. */
@@ -1101,6 +1103,19 @@ export function StudioProvider({ reachable, children }: { reachable: boolean; ch
     updatePrompt,
     setRequiredClips: (characterId, clips) => {
       useProjectStore.getState().setRequiredClips(characterId, clips);
+    },
+    confirmDefinition: (characterId) => {
+      const before = useProjectStore.getState().characters.find((c) => c.id === characterId);
+      const beforeVersion = before?.definition.version ?? 0;
+      useProjectStore.getState().confirmDefinition(characterId);
+      const after = useProjectStore.getState().characters.find((c) => c.id === characterId);
+      const afterVersion = after?.definition.version ?? 0;
+      // 확정 콘솔 — v 승격 여부를 사람 말로(승격이면 옛 동작에 다시 만들 필요가 생긴다).
+      if (afterVersion > beforeVersion) {
+        log("정의", `설정을 확정했다 — v${beforeVersion} → v${afterVersion} · 이전 동작 승인본은 다시 만들어야 한다`);
+      } else {
+        log("정의", `설정을 확정했다 — v${afterVersion} · 팔레트를 고정했다`);
+      }
     },
     addCharacter,
     verified,
